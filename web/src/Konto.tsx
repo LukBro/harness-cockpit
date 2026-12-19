@@ -1,5 +1,5 @@
-import { useState, type CSSProperties, type FormEvent } from "react";
-import type { Profil } from "./api";
+import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
+import type { KonfiguracjaKonta, Profil, ResetPrzyjety } from "./api";
 
 export type Ja = Profil;
 
@@ -88,13 +88,135 @@ async function komunikatBledu(r: Response): Promise<string> {
   return KOMUNIKAT_OGOLNY;
 }
 
-export function Konto({ onZalogowano }: { onZalogowano: () => void }) {
+// Token resetu z fragmentu (#reset=...), nie z query: fragment nie trafia do logow serwera.
+// Czytany raz przy ladowaniu modulu i od razu usuwany z paska — drugi efekt StrictMode widzialby pusty hash.
+export function wytnijTokenResetu(): string | null {
+  const m = /^#reset=([A-Za-z0-9_-]+)$/.exec(window.location.hash);
+  if (!m) return null;
+  history.replaceState(null, "", window.location.pathname + window.location.search);
+  return m[1];
+}
+
+async function wyslijJson(url: string, body: object): Promise<Response> {
+  // Zwykly fetch: 401 przy resecie to wygasniecie linku, nie sesji.
+  return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+}
+
+function NoweHaslo({ token, poResecie }: { token: string; poResecie: () => void }) {
+  const [nowe, setNowe] = useState("");
+  const [blad, setBlad] = useState<string | null>(null);
+  const [gotowe, setGotowe] = useState(false);
+  const [zajety, setZajety] = useState(false);
+
+  async function wyslij(e: FormEvent) {
+    e.preventDefault();
+    setZajety(true);
+    setBlad(null);
+    try {
+      const r = await wyslijJson("/api/konto/reset/potwierdz", { token, nowe_haslo: nowe });
+      if (r.ok) setGotowe(true);
+      else setBlad(await komunikatBledu(r));
+    } catch {
+      setBlad(KOMUNIKAT_SIEC);
+    } finally {
+      setZajety(false);
+    }
+  }
+
+  return (
+    <main style={{ fontFamily: "system-ui", maxWidth: 360, margin: "40px auto" }}>
+      <h1 style={{ fontSize: 20 }}>Harness Cockpit</h1>
+      <h2 style={{ fontSize: 16 }}>Nowe hasło</h2>
+      {gotowe ? (
+        <>
+          <p role="status">Hasło zmienione. Możesz się zalogować.</p>
+          <button type="button" onClick={poResecie}>
+            Przejdź do logowania
+          </button>
+        </>
+      ) : (
+        <form onSubmit={wyslij}>
+          <label htmlFor="konto-reset-nowe" style={stylPole}>
+            Nowe hasło
+            <input
+              id="konto-reset-nowe"
+              type="password"
+              value={nowe}
+              onChange={(e) => setNowe(e.target.value)}
+              required
+              style={{ display: "block", width: "100%" }}
+            />
+          </label>
+          {blad && (
+            <p role="alert" style={stylBlad}>
+              {blad}
+            </p>
+          )}
+          <button type="submit" disabled={zajety}>
+            Ustaw nowe hasło
+          </button>{" "}
+          <button type="button" onClick={poResecie}>
+            Wróć do logowania
+          </button>
+        </form>
+      )}
+    </main>
+  );
+}
+
+export function Konto({
+  onZalogowano,
+  tokenResetu = null,
+  poResecie = () => {},
+}: {
+  onZalogowano: () => void;
+  tokenResetu?: string | null;
+  poResecie?: () => void;
+}) {
   const [rejestracja, setRejestracja] = useState(false);
+  const [prosbaResetu, setProsbaResetu] = useState(false);
+  const [komunikatResetu, setKomunikatResetu] = useState<string | null>(null);
+  const [resetDostepny, setResetDostepny] = useState(false);
+
+  useEffect(() => {
+    let anulowano = false;
+    // Blad albo brak odpowiedzi = brak linku: nie obiecujemy resetu, ktorego serwer nie wykona.
+    fetch("/api/konto/konfiguracja")
+      .then(async (r) => {
+        if (!r.ok) return;
+        const k: KonfiguracjaKonta = await r.json();
+        if (!anulowano) setResetDostepny(k.reset_hasla === true);
+      })
+      .catch(() => {});
+    return () => {
+      anulowano = true;
+    };
+  }, []);
   const [email, setEmail] = useState("");
   const [haslo, setHaslo] = useState("");
   const [zespol, setZespol] = useState("");
   const [blad, setBlad] = useState<string | null>(null);
   const [wysylam, setWysylam] = useState(false);
+
+  async function poprosOReset(e: FormEvent) {
+    e.preventDefault();
+    setWysylam(true);
+    setBlad(null);
+    setKomunikatResetu(null);
+    try {
+      const r = await wyslijJson("/api/konto/reset", { email });
+      if (!r.ok) {
+        setBlad(await komunikatBledu(r));
+        return;
+      }
+      const p: ResetPrzyjety = await r.json();
+      setKomunikatResetu(p.komunikat);
+    } catch {
+      setBlad(KOMUNIKAT_SIEC);
+    } finally {
+      setWysylam(false);
+    }
+  }
 
   async function wyslij(e: FormEvent) {
     e.preventDefault();
@@ -120,6 +242,49 @@ export function Konto({ onZalogowano }: { onZalogowano: () => void }) {
     } finally {
       setWysylam(false);
     }
+  }
+
+  if (tokenResetu) return <NoweHaslo token={tokenResetu} poResecie={poResecie} />;
+
+  if (prosbaResetu) {
+    return (
+      <main style={{ fontFamily: "system-ui", maxWidth: 360, margin: "40px auto" }}>
+        <h1 style={{ fontSize: 20 }}>Harness Cockpit</h1>
+        <h2 style={{ fontSize: 16 }}>Zapomniałem hasła</h2>
+        <form onSubmit={poprosOReset}>
+          <label htmlFor="konto-reset-email" style={stylPole}>
+            E-mail
+            <input
+              id="konto-reset-email"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              style={{ display: "block", width: "100%" }}
+            />
+          </label>
+          {blad && (
+            <p role="alert" style={stylBlad}>
+              {blad}
+            </p>
+          )}
+          {komunikatResetu && <p role="status">{komunikatResetu}</p>}
+          <button type="submit" disabled={wysylam}>
+            Wyślij link
+          </button>{" "}
+          <button
+            type="button"
+            onClick={() => {
+              setProsbaResetu(false);
+              setBlad(null);
+              setKomunikatResetu(null);
+            }}
+          >
+            Wróć do logowania
+          </button>
+        </form>
+      </main>
+    );
   }
 
   return (
@@ -178,6 +343,19 @@ export function Konto({ onZalogowano }: { onZalogowano: () => void }) {
         >
           {rejestracja ? "Mam już konto" : "Załóż konto"}
         </button>
+        {resetDostepny && !rejestracja && (
+          <p>
+            <button
+              type="button"
+              onClick={() => {
+                setProsbaResetu(true);
+                setBlad(null);
+              }}
+            >
+              Zapomniałem hasła
+            </button>
+          </p>
+        )}
       </form>
     </main>
   );

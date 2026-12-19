@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
-import { fetchZSesja, Konto, odswiezSesje, PanelKonta, ustawPowrotDoLogowania, ustawToken } from "./Konto";
+import { fetchZSesja, Konto, odswiezSesje, PanelKonta, ustawPowrotDoLogowania, ustawToken, wytnijTokenResetu } from "./Konto";
+import { Ustawienia } from "./Ustawienia";
 import type { Katalog, RunnerZespolu } from "./api";
 import { KOMUNIKAT_SIEC, opisOffline, PODPOWIEDZ_OFFLINE_ID, PODPOWIEDZ_OFFLINE, WidokRunu, type StanRunnera } from "./WidokRunu";
 
+// Raz przy ladowaniu modulu: efekty StrictMode odpalaja sie dwa razy, a hash znika po pierwszym odczycie.
+const TOKEN_RESETU_Z_ADRESU = wytnijTokenResetu();
 const ODSWIEZANIE_RUNNEROW_MS = 5000;
 const KOMUNIKAT_TRYB_ODCZYTU = "Runner offline — tryb tylko do odczytu";
 const KOMUNIKAT_KATALOG_PUSTY = "Katalog jeszcze nie odświeżony";
@@ -56,7 +59,8 @@ function useStanRunnera(): StanRunnera {
 // Bramka: bez sesji ekran logowania, z sesja dotychczasowy widok runu.
 // Stan "ladowanie" nie pokazuje nic, zeby nie mignal zly ekran przed odpowiedzia "ja".
 export function App() {
-  const [stan, setStan] = useState<"ladowanie" | "gosc" | "blad" | { email: string }>("ladowanie");
+  const [stan, setStan] = useState<"ladowanie" | "gosc" | "blad" | { email: string; rola: string }>("ladowanie");
+  const [tokenResetu, setTokenResetu] = useState<string | null>(TOKEN_RESETU_Z_ADRESU);
   const [komunikatLogowania, setKomunikatLogowania] = useState<string | null>(null);
 
   useEffect(() => {
@@ -65,7 +69,7 @@ export function App() {
     // Wspolne odswiezenie: podwojny efekt StrictMode dostaje ten sam token i ta sama odpowiedz.
     odswiezSesje().then(
       (ja) => {
-        if (!anulowano && ja) setStan({ email: ja.email });
+        if (!anulowano && ja) setStan({ email: ja.email, rola: ja.rola });
       },
       () => {
         if (!anulowano) setStan("blad");
@@ -87,11 +91,13 @@ export function App() {
     setKomunikatLogowania(null);
     setStan("ladowanie");
     odswiezSesje().then(
-      (ja) => setStan(ja ? { email: ja.email } : "gosc"),
+      (ja) => setStan(ja ? { email: ja.email, rola: ja.rola } : "gosc"),
       () => setStan("blad"),
     );
   }
 
+  // Link z listu dziala takze przy aktywnej sesji: przed bramka sesji.
+  if (tokenResetu) return <Konto onZalogowano={poZalogowaniu} tokenResetu={tokenResetu} poResecie={() => setTokenResetu(null)} />;
   if (stan === "ladowanie") return <main />;
   if (stan === "blad") {
     return (
@@ -112,19 +118,32 @@ export function App() {
       </>
     );
   }
-  return <WidokZalogowany email={stan.email} poWygasnieciuSesji={poWygasnieciuSesji} />;
+  return <WidokZalogowany email={stan.email} rola={stan.rola} poWygasnieciuSesji={poWygasnieciuSesji} />;
 }
 
 // Osobny komponent, bo hook stanu runnera nie moze stac za wczesnymi return w App.
-function WidokZalogowany({ email, poWygasnieciuSesji }: { email: string; poWygasnieciuSesji: () => void }) {
+function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; rola: string; poWygasnieciuSesji: () => void }) {
   const stanRunnera = useStanRunnera();
+  const [widok, setWidok] = useState<"run" | "ustawienia">("run");
   return (
     <>
       <PanelKonta email={email} />
-      {stanRunnera === "offline" && <PasekTrybuOdczytu />}
-      <WidokRunu poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} />
-      <Definicje stanRunnera={stanRunnera} />
-      <PanelRunnerow />
+      <nav style={{ fontFamily: "system-ui", maxWidth: 720, margin: "16px auto 0" }}>
+        <button type="button" onClick={() => setWidok("run")} aria-pressed={widok === "run"}>
+          Run
+        </button>{" "}
+        <button type="button" onClick={() => setWidok("ustawienia")} aria-pressed={widok === "ustawienia"}>
+          Ustawienia
+        </button>
+      </nav>
+      {/* Run zostaje zamontowany (strumien zdarzen, formularz): ukrywamy stylem. */}
+      <div style={{ display: widok === "run" ? "block" : "none" }}>
+        {stanRunnera === "offline" && <PasekTrybuOdczytu />}
+        <WidokRunu poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} />
+        <Definicje stanRunnera={stanRunnera} />
+        <PanelRunnerow />
+      </div>
+      {widok === "ustawienia" && <Ustawienia rola={rola} />}
     </>
   );
 }
