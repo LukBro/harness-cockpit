@@ -24,3 +24,4 @@ export type KonfiguracjaKonta = Schemat["KonfiguracjaKonta"];
 export type ResetPrzyjety = Schemat["ResetPrzyjety"];
 export type UstawieniaPoczty = Schemat["UstawieniaPoczty"];
 export type PocztaTestowaWyslana = Schemat["PocztaTestowaWyslana"];
+export type PominiecieIn = Schemat["PominiecieIn"];
