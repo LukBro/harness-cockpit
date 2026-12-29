@@ -145,7 +145,8 @@ przed testami i przed review. Wymagane jednoczesnie:
 
 - `MONOLYNX_AUTOCOMMIT=true`, `MONOLYNX_AUTOPUSH=true` i `MONOLYNX_AUTOMR=true`
   (z linii konfiguracji skilla),
-- dzialajace `glab`: komenda `glab --version` konczy sie kodem 0.
+- dzialajace `gh` (repo jest na GitHubie, PR zaklada `tools/oddaj_pr.sh`): komenda
+  `gh --version` konczy sie kodem 0.
 
 Ktorys warunek niespelniony:
 

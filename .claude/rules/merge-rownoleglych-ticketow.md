@@ -2,8 +2,8 @@
 
 Git łączy bez konfliktu kod, który razem nie działa (HAR-174, HAR-176, HAR-177, HAR-178).
 
-- Po `git merge origin/main` uruchamiasz pełny `pytest -q -n 4`, nie tylko testy plików
-  z konfliktem. CI na PR testuje scalony stan, ale dopiero po wypchnięciu.
+- Po `git merge origin/main` pełny zestaw testów idzie na scalonym stanie: w CI na PR (wymagane checki),
+  po wypchnięciu. Lokalnie uruchamiasz testy powiązane ze zmianą i plikami z konfliktem.
 - Nowe pole dataclass zwracanej z wielu miejsc (`WynikKroku`) ma wartość domyślną, a wszystkie
   konstruktory w `src/` i `tests/` przepisujesz na argumenty nazwane w tym samym PR.
 - Kod czytający pole, które od teraz może być puste (`krok.skill` kroku systemowego), ma gałąź
@@ -14,6 +14,5 @@ Git łączy bez konfliktu kod, który razem nie działa (HAR-174, HAR-176, HAR-1
 
 ## Co sprawdzić w review
 
-- Merge `main` w PR bez pełnego `pytest` po merge (raport wymienia tylko testy plików
-  z konfliktem) = **-10**.
+- PR uznany za gotowy bez zielonego pełnego zestawu CI na stanie po merge `main` = **-10**.
 - Nowe pole dataclass z wywołaniami pozycyjnymi w `src/` lub `tests/` = **-25**.

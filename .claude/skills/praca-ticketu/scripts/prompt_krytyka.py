@@ -63,6 +63,7 @@ Zmiany: `git diff {sha} -- <pliki agenta>` oraz nowe pliki z `git status --porce
 Plik zmieniony poza przydziałem i poza pliki_tm/pliki_sprzed_startu wpisz jako UWAGA (plik poza przydziałem,
 bez blokady) - bez odjęcia punktów; o wejściu zmiany decyduje Team Manager.
 Lint i testy są zielone dla bieżącego diffu (pole bramki w stanie) - nie uruchamiasz ich i ich nie punktujesz.
+Brakujący test kodu bez wady to UWAGA (brak testu, bez blokady), 0 pkt; wyjątki: rubryka, "Co blokuje, a co jest uwaga".
 Mutanty: nie uruchamiasz ich i nie punktujesz (od 2026-11-24 raport CI, nie bramka).
 
 Odpowiedź: wyłącznie blok **Code Review** w formacie z rubryki, linia `<agent>: 100 ... = X/100` dla każdego

@@ -10,12 +10,28 @@ decyzja jest zawsze jednoznaczna (85 zalicza, 80 nie).
 
 ---
 
+## Co blokuje, a co jest uwaga
+
+Decyzja wlasciciela z 2026-12-29 (pomiar: 40 z 99 odrzuconych rund nie mialo zadnej prawdziwej wady).
+Ta sekcja ma pierwszenstwo przed tabela ponizej i przed odjeciami z `.claude/rules/*`:
+
+- **Blokuje** (odjecie z tabeli): wada, ktora daje zly wynik, i niespelnione kryterium akceptacji.
+- **Nie blokuje** (0 pkt): brakujacy albo za slaby test kodu, ktoremu nie zarzucasz wady. Wpisz pod ocena
+  agenta linie `UWAGA (brak testu, bez blokady): <plik:linia> <czego test nie odroznia>`.
+- **Wyjatek**: brak testu blokuje jak dotad (-25), gdy kod decyduje o bezpieczenstwie (uprawnienia,
+  uwierzytelnianie, sekrety, `tenant_id`), o utracie albo nadpisaniu danych lub o niezmienniku z sekcji
+  NEVER w `CLAUDE.md`. W odjeciu nazwij, o ktory przypadek chodzi.
+
+Nie obnizaj prawdziwej wady do uwagi: gdy wskazujesz wejscie, na ktorym kod dziala zle, to wada, nie brak testu.
+
+---
+
 ## Tabela odjec
 
 | Naruszenie | Odjecie | Uwagi |
 |---|---|---|
 | Naruszenie reguly z `.claude/rules/*` | -25 za regule | reguly czytaj na starcie review |
-| Brak testu dla nowego kodu | -25 | tylko gdy projekt ma testy - wg toolchainu z Twojego promptu, patrz zasady projektu ponizej (pkt 4) |
+| Brak testu dla nowego kodu | UWAGA, 0 pkt; -25 tylko w wyjatku z sekcji "Co blokuje" | tylko gdy projekt ma testy - wg toolchainu z Twojego promptu, patrz zasady projektu ponizej (pkt 4) |
 | Kryterium akceptacji niezrealizowane | -15 za kryterium | liste kryteriow masz w prompcie; zrealizowane = widoczne w git diff LUB potwierdzone w raporcie developera albo Team Managera (kryteria poza repo: wiki, konfiguracja, "testy przechodza"). Stan odhaczen w systemie IGNORUJ (developerzy odhaczaja swoje, resztki domyka Team Manager po review) |
 | Brak obslugi bledu na granicy systemu | -10 | user input, zewnetrzne API, storage |
 | Zmiana pliku poza przydzialem agenta | UWAGA, 0 pkt | przydzial masz w prompcie: lista zespolu z zakresem per agent (kilku developerow) ALBO `ZAKRES PRACY DEV` jednego developera - uzyj tego, ktore dostales. Wykryj przez `git diff --stat <BASELINE_SHA>` + `git status --porcelain` (nowe pliki sa untracked). Nie da sie przypisac agentowi -> NIE odejmuj nikomu, odnotuj jako naruszenie w raporcie - decyzje podejmie Team Manager. Wpisz jako `UWAGA (plik poza przydzialem, bez blokady)` - nie obniza oceny ani nie blokuje APPROVED (audyt procesu 2026-11-19: formalnosci raportu to 15 z 48 odjec i 4 rundy bez wady w kodzie) |
@@ -23,7 +39,7 @@ decyzja jest zawsze jednoznaczna (85 zalicza, 80 nie).
 | Over-engineering | -10 | abstrakcja bez 3 realnych uzyc, przedwczesny feature flag |
 | Niezgodnosc z konwencja sasiedniego pliku | -5 | nazewnictwo, gestosc komentarzy, idiom |
 | Komentarz opisujacy CO robi kod | -5 | komentarze tylko o WHY |
-| Test przechodzi na mutancie chronionego kodu (usunięty ORDER BY/filtr, odwrócona wartość domyślna, asercja na echo wejścia) | -25 | krytyk podaje mutanta, który przeżył; patrz `.claude/rules/test-odroznia-regule.md` |
+| Test przechodzi na mutancie chronionego kodu (usunięty ORDER BY/filtr, odwrócona wartość domyślna, asercja na echo wejścia) | UWAGA, 0 pkt; -25 tylko w wyjatku z sekcji "Co blokuje" | krytyk podaje mutanta, który przeżył; patrz `.claude/rules/test-odroznia-regule.md` |
 
 
 ### Wiersze TYLKO gdy TRYB = defekt
@@ -31,7 +47,7 @@ decyzja jest zawsze jednoznaczna (85 zalicza, 80 nie).
 | Naruszenie | Odjecie | Uwagi |
 |---|---|---|
 | Fix bez nazwanego mechanizmu | -20 | raport developera nie wskazuje przyczyny jako plik:linia + jedno zdanie "dlaczego to daje ten symptom", albo fix jest w innym miejscu niz dowod z researchu (o ile research byl i masz go w prompcie) bez wyjasnienia. Symptom zniknal != przyczyna usunieta |
-| Brak testu regresyjnego dla defektu | -25 | test ma przechodzic przez sciezke kodu wskazana jako przyczyna, nie tylko sprawdzac symptom. W trybie defektu ZASTEPUJE ogolny wiersz "brak testu dla nowego kodu" - nie sumuj obu. Projekt bez testow -> zamiast testu wymagane sa zapisane kroki reprodukcji wykonane przed i po fixie (raport Team Managera) |
+| Brak testu regresyjnego dla defektu | UWAGA, 0 pkt; -25 tylko w wyjatku z sekcji "Co blokuje" | test ma przechodzic przez sciezke kodu wskazana jako przyczyna, nie tylko sprawdzac symptom. W trybie defektu ZASTEPUJE ogolny wiersz "brak testu dla nowego kodu" - nie sumuj obu. Projekt bez testow -> zamiast testu wymagane sa zapisane kroki reprodukcji wykonane przed i po fixie (raport Team Managera) |
 | Klasa bledu niesprawdzona | -5 | research w prompcie (raport Researchera albo mini-research Team Managera) wskazal inne wystapienia tego samego wzorca, developer ich nie sprawdzil ani nie odnotowal, ze sa poza zakresem. Zadnego researchu w prompcie -> pomin ten wiersz |
 
 W trybie `zmiana` te trzy wiersze pomijasz w calosci. TRYB masz w prompcie.
@@ -107,15 +123,16 @@ Sztywny, jedna linia na agenta:
 ```
 **Code Review**
 
-<agent-1>: 100 -25 (services/runs.py:142 odczyt statusu i zapis bez blokady wiersza) -25 (brak testu dla zakoncz_run) = 50/100
+<agent-1>: 100 -25 (services/runs.py:142 odczyt statusu i zapis bez blokady wiersza) = 75/100
   UWAGA (tools/x.py poza przydzialem, bez blokady)
+  UWAGA (brak testu, bez blokady): services/runs.py:160 zaden test nie odroznia zakoncz_run od jego braku
   -> NEEDS WORK: warunek w UPDATE ... WHERE status, dopisz test dwoch przeplecionych zapisow
   REGULA: Odczyt stanu i zapis zalezny od niego ida w jednej transakcji z blokada albo warunkiem w zapisie.
 
 <agent-2>: 100 -5 (templates/board.html:88 niezgodnosc z konwencja sasiednich plikow) = 95/100
   -> APPROVED
 
-Ogolna ocena: 50/100 (minimum z agentow)
+Ogolna ocena: 75/100 (minimum z agentow)
 Status: NEEDS WORK (agent-1 ponizej progu 82)
 ```
 

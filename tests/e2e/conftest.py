@@ -189,8 +189,29 @@ def _limit_czasu_testu(request):
         watek.join(timeout=5)
 
 
-@pytest.fixture
-def czysta_baza():
+def _wyczysc_tabele() -> None:
+    """TRUNCATE wszystkich tabel poza wersja migracji; z osobnego watku jak `_skalar_z_bazy`."""
+    async def _czysc():
+        engine = create_async_engine(URL_BAZY)
+        try:
+            async with engine.begin() as conn:
+                # proces poprzedniego testu bywa zabity w trakcie zapytania: blokada nie moze wisiec
+                await conn.execute(text("SET LOCAL lock_timeout = '30s'"))
+                tabele = (await conn.execute(text(
+                    "SELECT string_agg(quote_ident(tablename), ', ') FROM pg_tables "
+                    "WHERE schemaname = 'public' AND tablename <> 'alembic_version'"))).scalar_one()
+                assert tabele, "brak tabel po alembic upgrade head"
+                await conn.execute(text(f"TRUNCATE {tabele} RESTART IDENTITY CASCADE"))
+        finally:
+            await engine.dispose()
+
+    with ThreadPoolExecutor(max_workers=1) as pula:
+        pula.submit(lambda: asyncio.run(_czysc())).result(timeout=60)
+
+
+@pytest.fixture(scope="session")
+def schemat_bazy():
+    """Migracje raz na przebieg: trzy przebiegi Alembica na test byly glownym kosztem e2e."""
     if not URL_BAZY.startswith("postgresql"):
         pytest.skip(
             "test e2e wymaga PostgreSQL: uruchom tools/testy_pelne.sh (baza "
@@ -211,10 +232,16 @@ def czysta_baza():
         )
         assert wynik.returncode == 0, f"alembic {akcja} {rewizja} nie powiodl sie: {wynik.stderr[-1500:]}"
 
-    _migruj("downgrade", "base")   # czysta baza: zasiew zaklada jeden zespol i jednego wlasciciela
-    _migruj("upgrade", "head")
-    yield URL_BAZY
     _migruj("downgrade", "base")
+    _migruj("upgrade", "head")
+    yield
+    _migruj("downgrade", "base")
+
+
+@pytest.fixture
+def czysta_baza(schemat_bazy):
+    _wyczysc_tabele()   # czysta baza: zasiew zaklada jeden zespol i jednego wlasciciela
+    return URL_BAZY
 
 
 @pytest.fixture

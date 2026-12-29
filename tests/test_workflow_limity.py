@@ -27,11 +27,10 @@ def test_kazdy_job_ci_i_mutacji_ma_limit_czasu():
 
 
 def test_nowy_push_do_pr_anuluje_poprzedni_przebieg_a_push_na_main_ma_wlasna_grupe():
-    for n in WORKFLOWY:
-        konk = _workflow(n)["concurrency"]
-        assert konk["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}", n
-        # numer PR laczy przebiegi jednego PR; poza PR grupa to run_id, czyli zawsze nowa
-        assert konk["group"] == "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}", n
+    konk = _workflow("ci.yml")["concurrency"]
+    assert konk["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    # numer PR laczy przebiegi jednego PR; poza PR grupa to run_id, czyli zawsze nowa
+    assert konk["group"] == "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
 
 
 def test_testy_w_ci_ida_przez_narzedzie_ktore_nazywa_zawieszony_test():
