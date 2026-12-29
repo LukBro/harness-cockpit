@@ -107,7 +107,7 @@ def test_obciete_zdarzenie_bez_pomiaru_dlugosci_pokazuje_dlugosc_nieznana_a_nie_
                       "tekst-bez-pomiaru", DLUGOSC_ZDARZENIA_Z_HISTORII)
 
     # API samo nie wytwarza obcietego zdarzenia bez dlugosci, wiec stan podstawiamy w odpowiedzi
-    # historii; trasa lapie kazdy GET tego runu (takze ten z onopen strumienia), ale nie /events
+    # historii; trasa lapie kazdy GET tego runu
     podmienione = []
 
     def podmien_dlugosc(route):
@@ -121,6 +121,8 @@ def test_obciete_zdarzenie_bez_pomiaru_dlugosci_pokazuje_dlugosc_nieznana_a_nie_
         route.fulfill(response=odpowiedz, json=dane)
 
     page.route(re.compile(rf"/api/runs/{re.escape(run_id)}(\?.*)?$"), podmien_dlugosc)
+    # strumien tez wysyla cala historie, z prawdziwa dlugoscia; dostarczony po GET nadpisywal podmiane (CI PR #260)
+    page.route(re.compile(rf"/api/runs/{re.escape(run_id)}/events$"), lambda route: route.abort())
     page.goto(f"{adres_kokpitu}/?run={run_id}")
 
     zdarzenie_li = page.locator("li", has_text="tekst-bez-pomiaru")

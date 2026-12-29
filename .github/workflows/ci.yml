@@ -83,10 +83,20 @@ jobs:
         run: npm run build
         working-directory: web
 
-  e2e:
+  # Dwie czesci na osobnych maszynach i bazach: jeden job e2e trwal 16-25 min i wyznaczal czas calego CI.
+  # Czesc `reszta` to wszystko poza plikami czesci `odbior`, wiec nowy plik testow nie wypadnie z CI.
+  e2e-czesc:
     runs-on: ubuntu-24.04
-    # zawieszony test konczy job po ~3x zwyklego czasu, nie po 6 h domyslnych (zwykle 17 min)
-    timeout-minutes: 40
+    # zawieszony test konczy job po ~3x zwyklego czasu, nie po 6 h domyslnych (zwykle ok. 9 min)
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - czesc: odbior
+            wybor: tests/e2e/test_odbior*.py tests/e2e/test_bramka*.py
+          - czesc: reszta
+            wybor: --ignore-glob=*/e2e/test_odbior*.py --ignore-glob=*/e2e/test_bramka*.py
     services:
       postgres:
         image: postgres:16
@@ -127,16 +137,30 @@ jobs:
         run: playwright install --with-deps chromium
 
       - name: Testy wymagajace PostgreSQL - migracje, numeracja zdarzen, przelot demo
+        if: matrix.czesc == 'reszta'
         run: python tools/testy.py --bez-postepu 600 -v -rs -m "baza and not e2e"
         env:
           COCKPIT_WYMAGAJ_BAZY: "1"
 
       - name: Test e2e - przelot w przegladarce na PostgreSQL
-        run: python tools/testy.py --bez-postepu 600 -m e2e
+        run: python tools/testy.py --bez-postepu 600 -m e2e ${{ matrix.wybor }}
         env:
           COCKPIT_WYMAGAJ_BAZY: "1"
 
       - name: Przelot na wylot - runner -> cockpit -> SSE na PostgreSQL z alembic
+        if: matrix.czesc == 'reszta'
         run: python tools/demo_szkielet.py
         env:
           COCKPIT_DATABASE_URL: postgresql+asyncpg://cockpit:cockpit@localhost:5432/cockpit_test
+
+  # Wymagany check na main; wynik inny niz success (takze pominiecie i anulowanie) to brak dowodu.
+  e2e:
+    needs: e2e-czesc
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Obie czesci e2e zielone
+        run: test "$WYNIK" = success
+        env:
+          WYNIK: ${{ needs.e2e-czesc.result }}
