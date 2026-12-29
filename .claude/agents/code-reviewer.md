@@ -32,7 +32,8 @@ Defekt opisujesz: plik, linia, na czym polega i jaki stan wejściowy daje zły w
 - Mutantów nie uruchamiasz i ich nie punktujesz: od 2026-11-24 to raport CI, nie bramka
   (`.claude/rules/test-odroznia-regule.md`).
 - Przejdź **cały** diff według
-  `.ai/qa/ksztalty-mutantow.md` i zgłoś **wszystkie** braki naraz. Gdy skrót reguły nie rozstrzyga,
+  `.ai/qa/ksztalty-mutantow.md` i zgłoś **wszystkie** braki naraz. Brak testu to uwaga bez blokady,
+  poza wyjątkami z `review-rubric.md` („Co blokuje, a co jest uwaga”); wada w kodzie blokuje. Gdy skrót reguły nie rozstrzyga,
   sięgasz do pełnej treści sprzed skrócenia: `.ai/qa/reguly-archiwum.md`. Na końcu napisz wprost:
   „pozostałe elementy diffu mają test, który oblewa” albo wymień, czego nie sprawdziłeś.
   WHY: HAR-77 — sześć rund, w każdej jeden nowy mutant.

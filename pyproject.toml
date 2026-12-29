@@ -60,6 +60,9 @@ testpaths = ["tests"]
 # Domyslnie bez e2e: zwykly przebieg ma byc zielony bez PostgreSQL i przegladarki.
 # Wybranie e2e nadpisuje to (ostatnie -m wygrywa).
 addopts = "-m 'not e2e'"
+# Pelny przebieg zostawial ok. 268 tys. plikow w /tmp; cztery wyczerpywaly i-wezly serwera (HAR-171, 105, 210).
+tmp_path_retention_count = "1"
+tmp_path_retention_policy = "failed"
 markers = [
   "e2e: wymaga PostgreSQL i przegladarki (Playwright)",
   "baza: test wymaga PostgreSQL; pominiety przy COCKPIT_WYMAGAJ_BAZY=1 oblewa przebieg",

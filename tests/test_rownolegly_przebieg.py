@@ -311,7 +311,7 @@ def test_joby_z_baza_i_e2e_zostaja_sekwencyjne():
 
 
 def test_krok_testow_bazy_w_ci_istnieje_i_jest_sekwencyjny():
-    polecenia = _polecenia_pytest(_joby_ci()["e2e"])
+    polecenia = _polecenia_pytest(_joby_ci()["e2e-czesc"])
     baza = [a for _, a in polecenia if _wyrazenie_markerow(a) == "baza and not e2e"]
     e2e = [a for _, a in polecenia if _wyrazenie_markerow(a) == "e2e"]
 

@@ -1,16 +1,13 @@
 """Mutacje w CI (.github/workflows/mutation.yml): co swieci na czerwono, a co jest tylko trendem (HAR-132, HAR-149).
 
-Workflow ma dwa zadania:
-- `mutation` (wymagany check na pull_request): mutuje tylko funkcje zmienione w PR przez
-  `tools/mutanty_zmian.py`; przezywajacy mutant albo blad narzedzia to czerwony krok,
-- `mutation-main` (push na main, niewymagany): pelny `mutmut run`, raport i zapadka baseline.
+Mutacje uruchamia czlowiek raz na sprint (decyzja z 2026-12-29); na pull_request i po scaleniu nie biegna.
+Shardy licza statystyki i mutanty, a `mutation-main` skleja raport i liczy zapadke.
 
 Czytamy prawdziwy workflow, wyciagamy skrypt kroku decydujacego i uruchamiamy go powloka tak jak GitHub
 Actions, na kopii baseline w tmp_path. Prawdziwe `mutmut` i `git` zastepuja atrapy na PATH; skutek czytamy
 z kodu wyjscia kroku, podsumowania zadania, pliku baseline i dziennika wywolan atrapy mutmut.
 Zmienne kroku (BASE_REF, GH_TOKEN, RUN_ID, REPO) test czyta z jego `env` w YAML i podstawia za wyrazenia GitHub Actions.
 """
-import fnmatch
 import json
 import re
 import shutil
@@ -27,15 +24,10 @@ from procesy import uruchom_proces_sync, zakoncz_proces_sync
 KORZEN = Path(__file__).resolve().parents[1]
 WORKFLOW = KORZEN / ".github" / "workflows" / "mutation.yml"
 
-ZADANIE_PR = "mutation"
 ZADANIE_MAIN = "mutation-main"
 ZADANIE_MAIN_SHARD = "mutation-main-shard"
-ZADANIE_ZMIANY = "mutation-zmiany"
-KATALOG_ZMIAN = "zmiany"
-KROK_PR = "mutanty zmienionych funkcji"
 KROK_MAIN = "pelny przebieg mutacyjny i zapadka"
 KROK_POPRZEDNI = "poprzedni zielony wynik mutation-main"
-# HAR-225: sprawdzenie WSZYSTKICH tabel recznych mutantow na kazdym PR, bez warunku zmienionych tabel.
 
 # Prawdziwy baseline repozytorium: testy wyprowadzaja z niego "lepszy" i "gorszy" wynik, wiec nowy pomiar
 # nie lamie testow. Lepszy = 100% zabitych (dziala dla kazdego baseline < 100), gorszy = 1 zabity na 10.
@@ -91,13 +83,6 @@ sys.stdout.write(os.environ["ATRAPA_STDOUT_ZMIAN"])
 sys.stderr.write(os.environ["ATRAPA_STDERR_ZMIAN"])
 sys.exit(int(os.environ["ATRAPA_KOD_ZMIAN"]))
 """
-NAGLOWEK_ZMIAN = "## Mutanty zmienionych funkcji"
-PRZEZYWAJACE = [
-    "cockpit.services.runs.x_hash_token__mutmut_3",
-    "cockpit.services.invariants.x_profil_roli__mutmut_7",
-]
-
-
 # --- workflow -------------------------------------------------------------------
 
 
@@ -316,10 +301,6 @@ def uruchom_krok(
     return przebieg
 
 
-def _krok_pr(tmp_path: Path, **kw) -> Przebieg:
-    return uruchom_krok(tmp_path, ZADANIE_PR, KROK_PR, **kw)
-
-
 def _krok_main(tmp_path: Path, **kw) -> Przebieg:
     # Domyslnie poprzedni zielony przebieg istnieje; `poprzedni_score=None` oznacza brak artefaktu (K2).
     kw.setdefault("poprzedni_score", POPRZEDNI_SCORE)
@@ -333,155 +314,14 @@ def _lepszy_od_baseline() -> list[str]:
 
 
 # =============================================================================
-# Zadanie `mutation` na pull_request: tylko zmienione funkcje, wymagana bramka
-# =============================================================================
-
-
-def test_zadanie_mutation_odpala_sie_na_pull_request_a_nie_na_push():
-    # HAR-255: `always()` wpuszcza zadanie po czerwonych shardach (krok wyniku shardow oblewa je jawnie);
-    # warunek zdarzenia zostaje, zeby `always()` nie uruchomilo go na push. Tekst zaczyna sie od dawnego
-    # warunku, bo tabela HAR-221 celuje w `mutation:\n    if: github.event_name == 'pull_request'`.
-    assert "pull_request" in _wyzwalacze()
-    assert _zadanie(ZADANIE_PR)["if"] == "github.event_name == 'pull_request' && always()"
-
-
-def test_krok_zmienionych_funkcji_dostaje_galaz_docelowa_pull_requestu_ze_zmiennej_srodowiska():
-    krok = _krok(ZADANIE_PR, KROK_PR)
-
-    assert krok["env"]["BASE_REF"] == "${{ github.base_ref }}"
-    assert "${{" not in krok["run"]
-    assert '"$BASE_REF"' in krok["run"]
-
-
-def test_mutanty_zmian_bez_przezywajacych_daja_zielony_krok_i_czysto_w_podsumowaniu(tmp_path):
-    przebieg = _krok_pr(tmp_path, kod_zmian=0)
-
-    assert przebieg.kod == 0, przebieg.wyjscie
-    assert not przebieg.jest_blad_ci
-    assert NAGLOWEK_ZMIAN in przebieg.podsumowanie
-    assert "czysto" in przebieg.podsumowanie.split(NAGLOWEK_ZMIAN, 1)[1]
-
-
-def test_przezywajace_mutanty_zmienionych_funkcji_sa_ostrzezeniem_a_nie_czerwonym_krokiem(tmp_path):
-    # 2026-11-24 wlasciciel: mutanty to raport, nie bramka
-    przebieg = _krok_pr(tmp_path, kod_zmian=1, stdout_zmian="\n".join(PRZEZYWAJACE) + "\n")
-
-    assert przebieg.kod == 0, przebieg.wyjscie
-    assert "::warning::przezywajace mutanty" in przebieg.wyjscie
-    assert NAGLOWEK_ZMIAN in przebieg.podsumowanie
-    pod_naglowkiem = przebieg.podsumowanie.split(NAGLOWEK_ZMIAN, 1)[1]
-    for klucz in PRZEZYWAJACE:
-        assert klucz in pod_naglowkiem
-    assert "czysto" not in przebieg.podsumowanie
-
-
-def test_blad_narzedzia_mutantow_zmian_oblewa_krok_i_stderr_trafia_do_podsumowania(tmp_path):
-    przebieg = _krok_pr(tmp_path, kod_zmian=2, stderr_zmian="nieznana baza origin/main")
-
-    assert przebieg.kod != 0, przebieg.wyjscie
-    assert "nieznana baza origin/main" in przebieg.podsumowanie
-    assert "czysto" not in przebieg.podsumowanie
-
-
-def test_nieoczekiwany_kod_narzedzia_mutantow_zmian_tez_oblewa_krok(tmp_path):
-    # Zielone sa tylko kody 0 i 3 (HAR-144); kod 4 nie jest "tylko 1 i 2 sa bledem".
-    przebieg = _krok_pr(tmp_path, kod_zmian=4, stderr_zmian="nieoczekiwany stan narzedzia")
-
-    assert przebieg.kod != 0, przebieg.wyjscie
-    assert "nieoczekiwany stan narzedzia" in przebieg.podsumowanie
-    assert "czysto" not in przebieg.podsumowanie
-
-
-def test_zmiany_poza_zasiegiem_mutmuta_daja_zielony_krok_z_lista_do_recznego_sprawdzenia_nie_czysto(tmp_path):
-    wpisy = ["src/cockpit/db/models.py:12", "src/cockpit/services/stale.py:3"]
-    # Stdout bez nagłówka: tekst "bez mutantów — sprawdź ręcznie" w podsumowaniu musi pochodzić z kroku.
-    stdout = "\n".join(wpisy) + "\n"
-
-    przebieg = _krok_pr(
-        tmp_path, kod_zmian=3, stdout_zmian=stdout, stderr_zmian="wskazowka narzedzia"
-    )
-
-    assert przebieg.kod == 0, przebieg.wyjscie
-    assert not przebieg.jest_blad_ci
-    assert NAGLOWEK_ZMIAN in przebieg.podsumowanie
-    pod_naglowkiem = przebieg.podsumowanie.split(NAGLOWEK_ZMIAN, 1)[1]
-    assert "### bez mutantów — sprawdź ręcznie" in pod_naglowkiem.splitlines()
-    assert "::warning::" in przebieg.wyjscie
-    for wpis in wpisy:
-        assert wpis in pod_naglowkiem
-    assert "czysto" not in przebieg.podsumowanie
-
-
-def test_narzedzie_mutantow_zmian_dostaje_baze_z_galezi_docelowej_pull_requestu(tmp_path):
-    przebieg = _krok_pr(tmp_path)
-
-    assert przebieg.argv_zmian.exists(), przebieg.wyjscie
-    argv = przebieg.argv_zmian.read_text(encoding="utf-8").split()
-    assert argv[argv.index("--baza") + 1] == f"origin/{GALAZ_DOCELOWA}"
-
-
-def test_brak_narzedzia_mutacyjnego_na_runnerze_oblewa_krok_pull_requestu_bez_wolania_mutantow_zmian(tmp_path):
-    # Brak dowodu to nie zielone: wymagany check nie moze przejsc, gdy nic nie zmierzono.
-    przebieg = _krok_pr(tmp_path, mutmut_na_path=False, kod_zmian=0)
-
-    assert przebieg.kod != 0, przebieg.wyjscie
-    assert not przebieg.argv_zmian.exists()
-    assert "czysto" not in przebieg.podsumowanie
-
-
-def test_zadanie_pull_requestu_nie_wola_pelnego_przebiegu_mutmut(tmp_path):
-    przebieg = _krok_pr(tmp_path, statusy=_lepszy_od_baseline(), kod_zmian=0)
-
-    assert przebieg.kod == 0, przebieg.wyjscie
-    # Dziennik atrapy: `mutmut run` bez argumentow to pelny przebieg; nie ma prawa sie tu pojawic.
-    assert "run" not in [wywolanie.strip() for wywolanie in przebieg.wywolania_mutmut]
-
-
-def test_zadanie_pull_requestu_nie_liczy_raportu_ani_nie_rusza_zapadki(tmp_path):
-    przebieg = _krok_pr(tmp_path, statusy=_lepszy_od_baseline(), kod_zmian=0)
-
-    assert przebieg.kod == 0, przebieg.wyjscie
-    # Gdyby zapadka ruszyla, 100% zabitych podniosloby baseline, a raport zostawilby podsumowanie.
-    assert przebieg.baseline_niezmieniony
-    assert not (przebieg.praca / "mutation-summary.json").exists()
-
-
-def test_zadanie_pull_requestu_nie_zawiera_pelnego_mutmut_run_raportu_ani_zapadki():
-    for skrypt in _skrypty(ZADANIE_PR):
-        assert "cicd/mutation_baseline.py" not in skrypt
-        assert "cicd/mutation_report.py" not in skrypt
-        for linia in skrypt.splitlines():
-            assert not re.search(r"\bmutmut\s+run\s*($|[;&|)])", linia), linia
-
-
-def test_cache_mutantow_w_zadaniu_pull_requestu_jest_tylko_do_odczytu():
-    cache = _kroki_uses(ZADANIE_PR, "actions/cache")
-
-    assert [krok["uses"] for krok in cache] == ["actions/cache/restore@v4"]
-    assert "mutants" in cache[0]["with"]["path"]
-
-
-def test_zadanie_pull_requestu_publikuje_liste_przezywajacych_mutantow_zmian_nawet_po_czerwonym_kroku():
-    artefakt = _artefakt(ZADANIE_PR, "mutation-report")
-
-    assert artefakt["if"] == "always()"
-    assert "mutants/mutanty-zmian.txt" in artefakt["with"]["path"].splitlines()
-
-
-def test_zadanie_pull_requestu_pisze_podsumowanie_do_pliku_zadania():
-    assert "$GITHUB_STEP_SUMMARY" in _krok(ZADANIE_PR, KROK_PR)["run"]
-
-
-# =============================================================================
 # Zadanie `mutation-main` po scaleniu na main: pelny przebieg i zapadka
 # =============================================================================
 
 
-def test_pelny_przebieg_mutacyjny_odpala_sie_tylko_na_push_do_main():
-    wyzwalacze = _wyzwalacze()
-
-    assert wyzwalacze["push"]["branches"] == ["main"]
-    assert _zadanie(ZADANIE_MAIN)["if"] == "github.event_name == 'push'"
+def test_mutacje_uruchamia_tylko_czlowiek_a_nie_pull_request_ani_scalenie():
+    assert set(_wyzwalacze()) == {"workflow_dispatch"}
+    assert set(_workflow()["jobs"]) == {ZADANIE_SHARD, ZADANIE_MAIN_SHARD, ZADANIE_MAIN}
+    assert [n for n, z in _workflow()["jobs"].items() if "if" in z] == []
 
 
 def _kod_kroku_bez_komentarzy(zadanie: str, nazwa: str) -> str:
@@ -753,8 +593,7 @@ def test_zadanie_po_scaleniu_ma_uprawnienia_tylko_do_odczytu_kodu_i_przebiegow()
     assert _zadanie(ZADANIE_MAIN)["permissions"] == {"contents": "read", "actions": "read"}
 
 
-def test_zadanie_pull_requestu_i_caly_workflow_nie_dostaja_zmienionych_uprawnien():
-    assert "permissions" not in _zadanie(ZADANIE_PR)
+def test_caly_workflow_nie_dostaje_zmienionych_uprawnien():
     assert "permissions" not in _workflow()
 
 
@@ -865,7 +704,7 @@ def test_krok_pobiera_artefakt_pierwszego_udanego_przebiegu_innego_niz_biezacy(t
     assert f"poprzedni zielony przebieg: {oczekiwany}" in przebieg.linie
 
 
-def test_lista_przebiegow_pyta_tylko_o_udane_pushe_na_main_workflowu_mutacji_z_repozytorium_zadania(tmp_path):
+def test_lista_przebiegow_pyta_o_udane_przebiegi_na_main_bez_wzgledu_na_wyzwalacz_workflowu_mutacji_z_repozytorium_zadania(tmp_path):
     przebieg = uruchom_krok_poprzedniego(tmp_path, lista=f"{ID_BIEZACEGO_RUNU}\n{ID_POPRZEDNIEGO_RUNU}")
 
     assert przebieg.kod == 0, przebieg.wyjscie
@@ -874,7 +713,7 @@ def test_lista_przebiegow_pyta_tylko_o_udane_pushe_na_main_workflowu_mutacji_z_r
     assert _wartosc_flagi(zapytanie, "--repo") == REPOZYTORIUM
     assert _wartosc_flagi(zapytanie, "--workflow") == "mutation.yml"
     assert _wartosc_flagi(zapytanie, "--branch") == "main"
-    assert _wartosc_flagi(zapytanie, "--event") == "push"
+    assert "--event" not in zapytanie   # pierwszy reczny przebieg porownuje sie z ostatnim z push
     assert _wartosc_flagi(zapytanie, "--status") == "success"
     assert len(przebieg.wywolania_gh) == 2
 
@@ -916,89 +755,17 @@ def test_zero_zabitych_mutantow_oblewa_krok_zapadki_pelnym_komunikatem(tmp_path)
 # =============================================================================
 
 
-def _cache(zadanie: str) -> dict:
-    return _kroki_uses(zadanie, "actions/cache")[0]["with"]
-
-
-HASH_TESTOW = "hashFiles('tests/**', 'pyproject.toml')"
-PREFIKS_OGOLNY = "mutmut-v1-"
-
-
-def _klucze_przywracania(zadanie: str) -> list[str]:
-    surowe = _cache(zadanie)["restore-keys"]
-    wpisy = surowe.splitlines() if isinstance(surowe, str) else list(surowe)
-    return [wpis.strip() for wpis in wpisy if wpis.strip()]
-
-
-def test_klucz_cache_mutantow_zmienia_sie_z_kodem_testami_i_konfiguracja():
-    klucz = _cache(ZADANIE_PR)["key"]
-    granica = klucz.rindex("-${{")
-    testy_i_konfiguracja, kod = klucz[:granica], klucz[granica:]
-
-    assert "tests/**" in testy_i_konfiguracja
-    assert "pyproject.toml" in testy_i_konfiguracja
-    assert "src/**" in kod
-    assert "src/**" not in testy_i_konfiguracja
-
-
-def test_prefiks_przywracania_cache_pasuje_do_poczatku_klucza():
-    for zadanie in (ZADANIE_PR,):
-        klucz = _cache(zadanie)["key"]
-        prefiksy = _klucze_przywracania(zadanie)
-
-        assert prefiksy
-        for prefiks in prefiksy:
-            assert klucz.startswith(prefiks), (zadanie, prefiks)
-
-
-def test_plik_testu_usuniety_w_zmianie_nie_zostaje_w_kopii_mutmuta_bo_zadne_zadanie_nie_przywraca_cache_z_innymi_testami():
-    # mutmut tylko dokladuje pliki do mutants/tests, wiec cache z innych testow zachowalby usuniety test.
-    for zadanie in (ZADANIE_PR,):
-        prefiksy = _klucze_przywracania(zadanie)
-
-        assert prefiksy, zadanie
-        assert PREFIKS_OGOLNY not in prefiksy, zadanie
-        for prefiks in prefiksy:
-            assert HASH_TESTOW in prefiks, (zadanie, prefiks)
-
-
 def test_zadania_mutacyjne_nie_swieca_na_zielono_mimo_czerwonego_kroku():
-    for nazwa in (ZADANIE_PR, ZADANIE_MAIN, ZADANIE_MAIN_SHARD):
+    for nazwa in (ZADANIE_MAIN, ZADANIE_MAIN_SHARD):
         zadanie = _zadanie(nazwa)
         assert zadanie.get("continue-on-error") not in (True, "true")
         for krok in zadanie["steps"]:
             assert krok.get("continue-on-error") not in (True, "true"), krok
 
 
-def test_zadanie_pull_requestu_nigdzie_nie_ukrywa_bledu_komendy():
-    for linia in _linie_skryptow(ZADANIE_PR):
-        assert not UKRYCIE_BLEDU.search(linia), linia
-
-
 def test_zadanie_po_scaleniu_nigdzie_nie_ukrywa_bledu_komendy_takze_w_zapadce():
     for linia in _linie_skryptow(ZADANIE_MAIN) + _linie_skryptow(ZADANIE_MAIN_SHARD):
         assert not UKRYCIE_BLEDU.search(linia), linia
-
-
-# --- struktura kroku ----------------------------------------------------------
-
-
-def test_zaden_krok_run_zadania_pull_requestu_nie_uzywa_wyrazen_github_actions_w_skrypcie():
-    for skrypt in _skrypty(ZADANIE_PR):
-        assert "${{" not in skrypt
-
-
-# =============================================================================
-# HAR-156: front i PostgreSQL dla recznych mutantow sprawdzanych testami e2e
-# =============================================================================
-
-
-def _kroki_pr() -> list[dict]:
-    return _zadanie(ZADANIE_PR)["steps"]
-
-
-def _indeks_kroku(predykat) -> int:
-    return next(i for i, krok in enumerate(_kroki_pr()) if predykat(krok))
 
 
 def _czy_nazwa(nazwa: str):
@@ -1009,73 +776,19 @@ def _czy_uses(prefiks: str):
     return lambda krok: str(krok.get("uses", "")).startswith(prefiks)
 
 
-# --- uklad kroków ------------------------------------------------------------------
-
-
-# --- krok wykrycia frontu: uruchomiony powloka z atrapa git i skryptem ---------------
-
-
-# --- krok PostgreSQL: atrapa docker --------------------------------------------------
-
-# Zdrowie bazy sprawdza sie albo `docker inspect` (status), albo `docker exec ... pg_isready`;
-# atrapa odpowiada spojnie na oba. Do `ATRAPA_PO_PROBACH` pierwszych sprawdzen baza nie jest zdrowa.
-
-
 def test_adres_bazy_testowej_nie_trafia_do_srodowiska_joba_ani_calego_workflow():
     # Srodowisko joba trafiloby tez do mutmuta: testy z baza biegly pod nim rownolegle.
-    assert "COCKPIT_TEST_DATABASE_URL" not in (_zadanie(ZADANIE_PR).get("env") or {})
+    assert "COCKPIT_TEST_DATABASE_URL" not in (_zadanie(ZADANIE_MAIN_SHARD).get("env") or {})
     assert "COCKPIT_TEST_DATABASE_URL" not in (_workflow().get("env") or {})
 
 
-def test_zaden_krok_zadania_mutation_nie_pisze_do_srodowiska_calego_joba():
-    # Zmienna w $GITHUB_ENV widza wszystkie pozniejsze kroki, takze mutmut.
-    for krok in _kroki_pr():
-        assert "GITHUB_ENV" not in krok.get("run", ""), krok.get("name", krok.get("uses"))
-
-
 # =============================================================================
-# HAR-225: krok sprawdzajacy wszystkie tabele recznych mutantow na kazdym PR
+# HAR-255: statystyki mutmuta w shardach
 # =============================================================================
-
-
-# --- struktura kroku -------------------------------------------------------------
-
-
-# --- wykonanie kroku -----------------------------------------------------------------
-
-
-# --- HAR-225, runda poprawkowa: artefakt i tresc podsumowania przy kodzie 0 ---------------
-
-
-# =============================================================================
-# HAR-228: krok `pokrycie linii bez mutantów` - kazda linia kodu 3 ma wiersz albo uzasadnienie
-# =============================================================================
-
-
-# =============================================================================
-# HAR-241: krok `mutanty uzupełniające` - kształty, których mutmut nie generuje
-# =============================================================================
-
-
-# =============================================================================
-# HAR-255: statystyki mutmuta w shardach, job `mutation` scala je i sprawdza dowody
-# =============================================================================
-#
-# `mutation-statystyki` (macierz shardow, tylko pull_request) liczy statystyki podzbioru testow i wgrywa dowod
-# `dowody/shard-<n>.json`. `mutation` (wymagany check, bez `name:`) czeka na shardy (`needs`, `always()`),
-# pierwszym krokiem oblewa sie przy kazdym wyniku shardow innym niz success, pobiera dowody, scala je w
-# `mutants/mutmut-stats.json` PO przywroceniu cache (inaczej cache nadpisalby scalone statystyki) i podaje
-# katalog dowodow narzedziu mutantow zmian.
 
 ZADANIE_SHARD = "mutation-statystyki"
 KROK_SHARDU = "statystyki mutmuta shardu"
-KROK_WYNIKU_SHARDOW = "wynik shardów statystyk mutmuta"
-KROK_SCALENIA = "scalenie statystyk shardów"
 KATALOG_DOWODOW = "dowody"
-BLAD_WYNIKU_SHARDOW = "::error::brak dowodu: shardy statystyk mutmuta nie zakonczyly sie sukcesem (wyniki: {})"
-BLAD_BRAKU_WYNIKU_SHARDOW = "::error::brak dowodu: brak wyniku shardow statystyk mutmuta"
-WYRAZENIE_WYNIKOW = "${{ join(needs.*.result, ' ') }}"
-
 # Atrapa tools/statystyki_mutmuta.py: dopisuje argv wywolania do pliku i konczy sie zadanym kodem.
 ATRAPA_STATYSTYKI = """import os
 import sys
@@ -1141,16 +854,7 @@ def _indeks_w_zadaniu(zadanie: str, predykat) -> int:
     return next(i for i, krok in enumerate(_kroki_zadania(zadanie)) if predykat(krok))
 
 
-def _potrzeby_pr() -> list[str]:
-    needs = _zadanie(ZADANIE_PR)["needs"]
-    return [needs] if isinstance(needs, str) else list(needs)
-
-
 # --- job shardow ---------------------------------------------------------------------------
-
-
-def test_zadanie_statystyk_shardow_odpala_sie_na_pull_request_i_na_push_bo_potrzebuja_go_oba_przebiegi():
-    assert "if" not in _zadanie(ZADANIE_SHARD)
 
 
 def test_macierz_shardow_ma_co_najmniej_dwa_kolejne_indeksy_od_zera():
@@ -1220,160 +924,9 @@ def test_zadanie_statystyk_shardow_nie_swieci_na_zielono_mimo_czerwonego_kroku_a
         assert not UKRYCIE_BLEDU.search(linia), linia
 
 
-# --- job `mutation` jako zbiorczy --------------------------------------------------------------
-
-
-def test_zadanie_mutation_czeka_na_shardy_statystyk_i_zostaje_kluczem_bez_nazwy_wlasnej():
-    # Wymagany check to klucz `mutation`; `name:` zmienilby nazwe checku w regule ochrony galezi.
-    assert _potrzeby_pr() == [ZADANIE_SHARD, ZADANIE_ZMIANY]
-    assert "name" not in _zadanie(ZADANIE_PR)
-
-
 def test_zadanie_po_scaleniu_czeka_na_shardy_mutantow_a_shardy_na_statystyki():
     assert _zadanie(ZADANIE_MAIN)["needs"] == [ZADANIE_MAIN_SHARD]
     assert _zadanie(ZADANIE_MAIN_SHARD)["needs"] == ZADANIE_SHARD
-
-
-def test_krok_wyniku_shardow_jest_pierwszym_krokiem_zadania_mutation_i_nie_ma_warunku():
-    pierwszy = _kroki_pr()[0]
-
-    assert pierwszy["name"] == KROK_WYNIKU_SHARDOW
-    assert "if" not in pierwszy
-    assert pierwszy.get("continue-on-error") not in (True, "true")
-
-
-def test_krok_wyniku_shardow_czyta_wyniki_jobow_ze_zmiennej_srodowiska_a_nie_z_wyrazenia_w_skrypcie():
-    krok = _krok(ZADANIE_PR, KROK_WYNIKU_SHARDOW)
-
-    assert krok["env"] == {"WYNIKI_SHARDOW": WYRAZENIE_WYNIKOW}
-    assert "${{" not in krok["run"]
-
-
-@pytest.mark.parametrize(
-    "wyniki",
-    [
-        pytest.param("success", id="jeden_job_zielony"),
-        pytest.param("success success", id="dwa_joby_zielone"),
-    ],
-)
-def test_wszystkie_shardy_z_wynikiem_success_daja_zielony_krok_wyniku(tmp_path, wyniki):
-    przebieg = uruchom_krok_statystyk(tmp_path, ZADANIE_PR, KROK_WYNIKU_SHARDOW, wyniki=wyniki)
-
-    assert przebieg.kod == 0, przebieg.wyjscie
-    assert not any(linia.startswith("::error::") for linia in przebieg.linie)
-
-
-@pytest.mark.parametrize(
-    "wyniki",
-    [
-        pytest.param("failure", id="failure"),
-        pytest.param("cancelled", id="cancelled"),
-        pytest.param("skipped", id="skipped"),
-        pytest.param("success failure", id="drugi_failure"),
-        pytest.param("failure success", id="pierwszy_failure"),
-        pytest.param("success cancelled", id="drugi_cancelled"),
-        pytest.param("success skipped", id="drugi_skipped"),
-        pytest.param("success success skipped", id="trzeci_skipped"),
-        pytest.param("successful", id="przedrostek_success"),
-        pytest.param("Success", id="inna_wielkosc_liter"),
-        pytest.param("niespodziewana", id="nieznana_wartosc"),
-    ],
-)
-def test_kazdy_wynik_shardow_inny_niz_success_oblewa_krok_wyniku_z_brakiem_dowodu(tmp_path, wyniki):
-    przebieg = uruchom_krok_statystyk(tmp_path, ZADANIE_PR, KROK_WYNIKU_SHARDOW, wyniki=wyniki)
-
-    assert przebieg.kod != 0, przebieg.wyjscie
-    assert BLAD_WYNIKU_SHARDOW.format(wyniki) in przebieg.linie
-    assert BLAD_BRAKU_WYNIKU_SHARDOW not in przebieg.linie
-
-
-@pytest.mark.parametrize(
-    "wyniki", [pytest.param("", id="pusty"), pytest.param("   ", id="same_spacje")]
-)
-def test_brak_wyniku_shardow_oblewa_krok_wyniku_z_osobnym_komunikatem(tmp_path, wyniki):
-    przebieg = uruchom_krok_statystyk(tmp_path, ZADANIE_PR, KROK_WYNIKU_SHARDOW, wyniki=wyniki)
-
-    assert przebieg.kod != 0, przebieg.wyjscie
-    assert BLAD_BRAKU_WYNIKU_SHARDOW in przebieg.linie
-    assert not any(linia.startswith("::error::brak dowodu: shardy") for linia in przebieg.linie)
-
-
-def test_artefakty_dowodow_sa_pobierane_do_jednego_katalogu_pasujacego_do_nazw_wgranych_przez_shardy():
-    pobrania = [k for k in _kroki_uses(ZADANIE_PR, "actions/download-artifact") if "dowody" in k["with"]["pattern"]]
-
-    assert len(pobrania) == 1
-    parametry = pobrania[0]["with"]
-    assert parametry["path"] == KATALOG_DOWODOW
-    assert parametry["merge-multiple"] is True
-    nazwa_wgrana = _kroki_uses(ZADANIE_SHARD, "actions/upload-artifact")[0]["with"]["name"]
-    for shard in _zadanie(ZADANIE_SHARD)["strategy"]["matrix"]["shard"]:
-        assert fnmatch.fnmatchcase(nazwa_wgrana.replace("${{ matrix.shard }}", str(shard)), parametry["pattern"])
-
-
-def test_pobranie_dowodow_nie_lapie_artefaktu_raportu_mutacji():
-    parametry = _kroki_uses(ZADANIE_PR, "actions/download-artifact")[0]["with"]
-
-    assert not fnmatch.fnmatchcase("mutation-report", parametry["pattern"])
-
-
-def test_scalenie_statystyk_stoi_po_przywroceniu_cache_i_pobraniu_dowodow_a_przed_mutantami_zmienionych_funkcji():
-    # Cache przywraca mutants/mutmut-stats.json ze starego stanu; scalone statystyki musza go nadpisac.
-    checkout = _indeks_kroku(_czy_uses("actions/checkout"))
-    instalacja = _indeks_kroku(lambda k: "pip install" in k.get("run", ""))
-    cache = _indeks_kroku(_czy_uses("actions/cache/restore"))
-    pobranie = _indeks_kroku(_czy_uses("actions/download-artifact"))
-    scalenie = _indeks_kroku(_czy_nazwa(KROK_SCALENIA))
-    zmienione = _indeks_kroku(_czy_nazwa(KROK_PR))
-
-    assert checkout < pobranie
-    assert instalacja < scalenie
-    assert cache < scalenie
-    assert pobranie < scalenie < zmienione
-
-
-def test_krok_wyniku_shardow_stoi_przed_checkoutem_i_pobraniem_dowodow():
-    wynik = _indeks_kroku(_czy_nazwa(KROK_WYNIKU_SHARDOW))
-
-    assert wynik < _indeks_kroku(_czy_uses("actions/checkout"))
-    assert wynik < _indeks_kroku(_czy_uses("actions/download-artifact"))
-
-
-def test_krok_scalenia_woła_narzedzie_z_katalogiem_dowodow(tmp_path):
-    przebieg = uruchom_krok_statystyk(tmp_path, ZADANIE_PR, KROK_SCALENIA)
-
-    assert przebieg.kod == 0, przebieg.wyjscie
-    assert przebieg.wywolania == [f"scal --katalog-dowodow {KATALOG_DOWODOW}"]
-
-
-@pytest.mark.parametrize("kod", [1, 2, 3])
-def test_niezerowy_kod_scalenia_statystyk_oblewa_krok(tmp_path, kod):
-    przebieg = uruchom_krok_statystyk(tmp_path, ZADANIE_PR, KROK_SCALENIA, kod=kod)
-
-    assert przebieg.kod != 0, przebieg.wyjscie
-
-
-def test_krok_scalenia_nie_ma_warunku_i_nie_jest_dozwolony_do_porazki():
-    krok = _krok(ZADANIE_PR, KROK_SCALENIA)
-
-    assert "if" not in krok
-    assert krok.get("continue-on-error") not in (True, "true")
-
-
-def test_narzedzie_mutantow_zmian_w_jobie_mutation_skleja_wyniki_shardow_zmian_zamiast_uruchamiac_mutmuta(tmp_path):
-    przebieg = _krok_pr(tmp_path)
-
-    assert przebieg.argv_zmian.exists(), przebieg.wyjscie
-    argv = przebieg.argv_zmian.read_text(encoding="utf-8").split()
-    assert argv[argv.index("--z-shardow") + 1] == KATALOG_ZMIAN
-    assert argv[argv.index("--liczba-shardow") + 1] == str(len(_zadanie(ZADANIE_ZMIANY)["strategy"]["matrix"]["shard"]))
-    assert "--katalog-dowodow" not in argv
-
-
-def test_katalog_dowodow_jest_ten_sam_w_wgraniu_przez_shard_i_pobraniu_przez_job_koncowy():
-    wgrany = _kroki_uses(ZADANIE_SHARD, "actions/upload-artifact")[0]["with"]["path"]
-    pobrany = _kroki_uses(ZADANIE_PR, "actions/download-artifact")[0]["with"]["path"]
-
-    assert wgrany == pobrany == KATALOG_DOWODOW
 
 
 # =============================================================================
@@ -1464,10 +1017,6 @@ def uruchom_krok_shardu_main(tmp_path: Path, *, mutmut_na_path: bool = True, kod
     return przebieg
 
 
-def test_shardy_pelnego_przebiegu_odpalaja_sie_tylko_na_push():
-    assert _zadanie(ZADANIE_MAIN_SHARD)["if"] == "github.event_name == 'push'"
-
-
 def test_liczba_shardow_w_kroku_zapadki_jest_rowna_macierzy_shardow_pelnego_przebiegu():
     shardy = _zadanie(ZADANIE_MAIN_SHARD)["strategy"]["matrix"]["shard"]
 
@@ -1547,115 +1096,3 @@ def test_shard_pelnego_przebiegu_pobiera_dowody_statystyk_pod_nazwa_wgrywana_prz
 # Shard mutuje co N-ty mutant zmienionych funkcji, `mutation` skleja wyniki (`--z-shardow`).
 # =============================================================================
 
-KROK_SHARDU_ZMIAN = "mutanty zmienionych funkcji shardu"
-
-
-def uruchom_krok_shardu_zmian(tmp_path: Path, *, mutmut_na_path: bool = True, kody: dict[str, int] | None = None):
-    praca = tmp_path / "praca"
-    (praca / "tools").mkdir(parents=True)
-    for nazwa in ("mutanty_zmian.py", "statystyki_mutmuta.py"):
-        _atrapa(praca / "tools", nazwa, ATRAPA_NARZEDZIA_SHARDU)
-    narzedzia = tmp_path / "narzedzia"
-    narzedzia.mkdir()
-    (narzedzia / "python3").symlink_to(sys.executable)
-    atrapy = tmp_path / "atrapy"
-    atrapy.mkdir()
-    _atrapa(atrapy, "git", ATRAPA_GIT)
-    if mutmut_na_path:
-        _atrapa(atrapy, "mutmut", ATRAPA_MUTMUT)
-    przebieg = PrzebiegShardu(tmp_path, praca)
-    krok = _krok(ZADANIE_ZMIANY, KROK_SHARDU_ZMIAN)
-    assert "${{" not in krok["run"], "skrypt kroku uzywa wyrazenia GitHub Actions zamiast zmiennej srodowiska"
-    skrypt = tmp_path / "krok.sh"
-    skrypt.write_text(krok["run"], encoding="utf-8")
-    srodowisko = {
-        "PATH": f"{atrapy}:{narzedzia}:/usr/bin:/bin",
-        "HOME": str(tmp_path),
-        "ATRAPA_DZIENNIK": str(przebieg.dziennik),
-        "ATRAPA_WZORCE": "",
-        "ATRAPA_LOG_MUTMUT": str(przebieg.log_mutmut),
-        **{f"ATRAPA_KOD_{nazwa}".replace("-", "_"): str(kod) for nazwa, kod in (kody or {}).items()},
-        **_srodowisko_kroku(krok),
-    }
-    przebieg.kod, przebieg.wyjscie = _uruchom_powloke(_polecenie_powloki(krok, skrypt), praca, srodowisko)
-    return przebieg
-
-
-def test_shardy_zmian_odpalaja_sie_tylko_na_pull_request_po_statystykach():
-    assert _zadanie(ZADANIE_ZMIANY)["if"] == "github.event_name == 'pull_request'"
-    assert _zadanie(ZADANIE_ZMIANY)["needs"] == [ZADANIE_SHARD]
-
-
-def test_liczba_shardow_w_kroku_sklejenia_jest_rowna_macierzy_shardow_zmian():
-    shardy = _zadanie(ZADANIE_ZMIANY)["strategy"]["matrix"]["shard"]
-
-    assert len(shardy) >= 2
-    assert shardy == list(range(len(shardy)))
-    assert int(_krok(ZADANIE_PR, KROK_PR)["env"]["LICZBA_SHARDOW_ZMIAN"]) == len(shardy)
-
-
-def test_shard_zmian_scala_statystyki_i_mutuje_swoja_czesc_mutantow_zmienionych_funkcji(tmp_path):
-    przebieg = uruchom_krok_shardu_zmian(tmp_path)
-
-    assert przebieg.kod == 0, przebieg.wyjscie
-    assert przebieg.wywolania == [
-        ["statystyki_mutmuta", "scal", f"--katalog-dowodow={KATALOG_DOWODOW}"],
-        ["mutanty_zmian", "--baza", f"origin/{GALAZ_DOCELOWA}", "--katalog-dowodow", KATALOG_DOWODOW,
-         "--indeks-shardu", "2", "--liczba-shardow", "4", "--wynik-shardu", f"{KATALOG_ZMIAN}/shard-2.json"],
-    ]
-
-
-def test_shard_zmian_bez_mutmuta_na_runnerze_oblewa_krok_zanim_cokolwiek_uruchomi(tmp_path):
-    przebieg = uruchom_krok_shardu_zmian(tmp_path, mutmut_na_path=False)
-
-    assert przebieg.kod != 0
-    assert (
-        "::error::narzedzie mutacyjne (mutmut) nie jest zainstalowane na runnerze - shard nic nie zmierzyl."
-        in przebieg.linie
-    )
-    assert przebieg.wywolania == []
-
-
-@pytest.mark.parametrize("podkomenda", ["statystyki_mutmuta_scal", "mutanty_zmian_--baza"])
-def test_blad_narzedzia_shardu_zmian_oblewa_krok(tmp_path, podkomenda):
-    przebieg = uruchom_krok_shardu_zmian(tmp_path, kody={podkomenda: 2})
-
-    assert przebieg.kod != 0, przebieg.wyjscie
-
-
-def test_wyniki_shardow_zmian_sa_wgrywane_pod_nazwa_i_sciezka_pobierana_przez_job_mutation():
-    wgranie = _kroki_uses(ZADANIE_ZMIANY, "actions/upload-artifact")[0]["with"]
-    (pobranie,) = [k["with"] for k in _kroki_uses(ZADANIE_PR, "actions/download-artifact")
-                   if k["with"]["pattern"].startswith("zmiany")]
-
-    assert wgranie["name"] == "zmiany-${{ matrix.shard }}"
-    assert pobranie["pattern"] == "zmiany-*"
-    assert pobranie["merge-multiple"] is True
-    assert wgranie["path"] == pobranie["path"] == KATALOG_ZMIAN
-
-
-def test_shard_zmian_pobiera_dowody_statystyk_pod_nazwa_wgrywana_przez_shardy_statystyk():
-    pobranie = _kroki_uses(ZADANIE_ZMIANY, "actions/download-artifact")[0]["with"]
-
-    assert pobranie["pattern"] == "dowody-*"
-    assert pobranie["merge-multiple"] is True
-    assert pobranie["path"] == KATALOG_DOWODOW
-
-
-def test_wyniki_shardow_zmian_sa_pobierane_przed_krokiem_sklejenia():
-    pobranie = _indeks_w_zadaniu(
-        ZADANIE_PR, lambda k: str(k.get("with", {}).get("pattern", "")).startswith("zmiany")
-    )
-
-    assert pobranie < _indeks_w_zadaniu(ZADANIE_PR, _czy_nazwa(KROK_PR))
-
-
-def test_shardy_zmian_nie_uzywaja_cache_ani_nie_ukrywaja_bledu():
-    zadanie = _zadanie(ZADANIE_ZMIANY)
-
-    assert _kroki_uses(ZADANIE_ZMIANY, "actions/cache") == []
-    assert zadanie.get("continue-on-error") not in (True, "true")
-    for krok in zadanie["steps"]:
-        assert krok.get("continue-on-error") not in (True, "true"), krok
-    for linia in _linie_skryptow(ZADANIE_ZMIANY):
-        assert not UKRYCIE_BLEDU.search(linia), linia
