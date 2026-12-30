@@ -20,7 +20,9 @@ ZNANE_WYJATKI = {".claude/rules", ".claude/settings.json", ".claude/agent-memory
                  ".gitattributes",
                  # tests/test_narzedzia_sesji.py tworzy deploy/compose.yaml w repozytorium tymczasowym
                  # (HAR-211: katalog deploy/ znika z repo, wpis also_copy tez)
-                 "deploy"}
+                 "deploy",
+                 # tests/test_baza_tylko_lokalnie.py czyta go z korzenia repozytorium gita, nie z kopii
+                 "compose.yaml"}
 # katalogi kopiowane czesciowo, ktore testy czytaja w calosci (rglob po src/) - wyjatek tylko dla tej
 # dokladnej sciezki, nie dla jej podkatalogow
 ZNANE_CZESCIOWE = {".claude", "src", "src/cockpit"}
