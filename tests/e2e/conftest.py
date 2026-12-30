@@ -11,6 +11,7 @@ import faulthandler
 import gc
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -50,6 +51,25 @@ START_RUNNERA_Z_OPERACJA_TESTOWA = [
     "{**c.OPERACJE_RUNU, 'czekaj': ('sleep', '30')}); "
     "runpy.run_module('runner', run_name='__main__', alter_sys=True)",
 ]
+
+
+def czesc_testow(testy: list, czesc: str) -> list:
+    """Co n-ty test od i-tego dla `czesc` = "i/n" (i od 1); zły zapis to błąd, nie pełny ani pusty przebieg."""
+    m = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", czesc)
+    if m is None or int(m[1]) > int(m[2]):
+        raise pytest.UsageError(f"COCKPIT_CZESC_E2E: oczekiwano i/n z 1 <= i <= n, jest {czesc!r}")
+    return testy[int(m[1]) - 1::int(m[2])]
+
+
+@pytest.hookimpl(trylast=True)   # po odsianiu -m, inaczej części byłyby nierówne
+def pytest_collection_modifyitems(config, items):
+    czesc = os.environ.get("COCKPIT_CZESC_E2E")
+    if czesc is None:
+        return
+    zostaja = czesc_testow(items, czesc)
+    wybrane = set(zostaja)
+    config.hook.pytest_deselected(items=[t for t in items if t not in wybrane])
+    items[:] = zostaja
 
 
 def _srodowisko(tmp_path: Path, **dodatkowe: str) -> dict[str, str]:
