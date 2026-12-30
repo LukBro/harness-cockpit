@@ -116,7 +116,7 @@ def _runner(**kw) -> Runner:
 
 
 def _komenda_ze_znacznikiem(znacznik: Path) -> list[str]:
-    return ["sh", "-c", 'touch "$1"', "sh", str(znacznik)]
+    return ["sh", "-c", 'touch "$1"; echo gotowe', "sh", str(znacznik)]
 
 
 async def _krok(runner: Runner, transport, komenda: list[str]) -> None:
@@ -183,7 +183,7 @@ async def test_dokladnie_wymagane_miejsce_wystarcza_krok_startuje(tmp_path, monk
     zdarzenia, znacznik = await _krok_ze_znacznikiem(tmp_path)
 
     assert znacznik.exists()
-    assert [z["kind"] for z in zdarzenia] == ["step_finished", "run_finished"]
+    assert [z["kind"] for z in zdarzenia] == ["output", "step_finished", "run_finished"]
 
 
 async def test_o_jeden_megabajt_za_malo_miejsca_krok_nie_startuje(tmp_path, monkeypatch):
@@ -238,7 +238,7 @@ async def test_prog_ze_zmiennej_srodowiskowej_zmienia_wynik_dla_tego_samego_dysk
     zdarzenia, znacznik = await _krok_ze_znacznikiem(tmp_path)
 
     assert znacznik.exists()
-    assert [z["kind"] for z in zdarzenia] == ["step_finished", "run_finished"]
+    assert [z["kind"] for z in zdarzenia] == ["output", "step_finished", "run_finished"]
 
 
 async def test_prog_ze_zmiennej_wyzszy_niz_domyslny_przerywa_krok_z_tym_progiem_w_komunikacie(
@@ -260,7 +260,7 @@ async def test_prog_zero_wylacza_sprawdzanie_nawet_gdy_dysk_jest_pelny(tmp_path,
     zdarzenia, znacznik = await _krok_ze_znacznikiem(tmp_path)
 
     assert znacznik.exists()
-    assert [z["kind"] for z in zdarzenia] == ["step_finished", "run_finished"]
+    assert [z["kind"] for z in zdarzenia] == ["output", "step_finished", "run_finished"]
 
 
 def test_bez_zmiennej_prog_wynosi_200_megabajtow():
@@ -667,7 +667,7 @@ async def test_brak_miejsca_przy_potwierdzaniu_wyslanego_zdarzenia_tez_przerywa_
     _awaria_na_plikach_bufora(monkeypatch, "replace", errno.ENOSPC)
     transport, zadania = _kokpit()
 
-    await _krok(_runner(), transport, ["sh", "-c", "exit 0"])
+    await _krok(_runner(), transport, ["sh", "-c", "echo wynik"])
 
     zdarzenia = _zdarzenia(zadania)
     assert zdarzenia[-1]["kind"] == "step_aborted"
@@ -990,6 +990,27 @@ async def test_runner_z_za_malo_miejsca_konczy_prawdziwy_run_w_kokpicie_jako_prz
 
     assert not znacznik.exists()
     assert await _stan_w_bazie(run_id) == (RunStatus.aborted, TEKST)
+
+
+@pytest.mark.parametrize(("skrypt", "stan", "koniec_kroku"), [
+    ("exit 0", RunStatus.failed, "step_failed"),
+    ("printf ' \\n\\302\\240\\n'", RunStatus.failed, "step_failed"),
+    ("echo wynik", RunStatus.to_accept, "step_finished"),
+], ids=["cicha_komenda", "same_biale_znaki", "komenda_z_wynikiem"])
+async def test_run_z_krokiem_bez_dowodu_nie_trafia_do_odbioru_w_bazie(
+    klient, monkeypatch, skrypt, stan, koniec_kroku,
+):
+    """Caly tor: prawdziwy `Runner.run_command` -> prawdziwa aplikacja -> baza."""
+    run_id = await _nowy_run(klient)
+    _podstaw_dysk(monkeypatch, 10_000)
+
+    await asyncio.wait_for(
+        Runner("http://test", "tajne").run_command(klient, run_id, "s0", ["sh", "-c", skrypt]), 20)
+
+    assert (await _stan_w_bazie(run_id))[0] == stan
+    async with db_session.SessionLocal() as s:
+        rodzaje = (await s.execute(select(Event.kind).where(Event.run_id == run_id))).scalars().all()
+    assert {"step_finished", "step_failed"} & set(rodzaje) == {koniec_kroku}
 
 
 @pytest.fixture
