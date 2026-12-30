@@ -98,8 +98,9 @@ async def logowanie(
     s: AsyncSession = Depends(get_session),
 ) -> TokenCsrf:
     ip = request.client.host if request.client else BRAK_ADRESU_KLIENTA
-    user = await uslugi.zaloguj(s, dane.email, dane.haslo.get_secret_value(), ip)
-    identyfikator, csrf = await sesje.utworz(s, user)
+    identyfikator, csrf = await uslugi.zaloguj_i_utworz_sesje(
+        s, dane.email, dane.haslo.get_secret_value(), ip
+    )
     _ustaw_ciasteczko(odp, identyfikator)
     return TokenCsrf(csrf=csrf)
 
