@@ -109,6 +109,7 @@ export function WidokRunu({
   naUstawienia,
   wybranyRun,
   zapomnijRun,
+  zKafelka,
 }: {
   poWygasnieciuSesji: () => void;
   stanRunnera: StanRunnera;
@@ -119,6 +120,8 @@ export function WidokRunu({
   wybranyRun?: { id: string };
   // Czysci ?run= zapamietane przez powloke dla powrotu do Workflowow.
   zapomnijRun: () => void;
+  // Workflow klikniety na kafelku (HAR-212).
+  zKafelka?: { nazwa: string };
 }) {
   const offline = stanRunnera === "offline";
   const [runId, setRunId] = useState<string | null>(runZAdresu);
@@ -155,14 +158,29 @@ export function WidokRunu({
   const wybranyRunRef = useRef(wybranyRun);
   wybranyRunRef.current = wybranyRun;
 
+  // Wybor z kafelka. Poki trwa, start rusza tylko ten workflow: nigdy "szkielet" ani
+  // jedyny dostepny, ktory useListyProjektu podstawia za niedostepny.
+  const [wybranyZKafelka, setWybranyZKafelka] = useState<string | null>(null);
+  const oknoRef = useRef<HTMLElement>(null);
+
   // Tylko wybor projektu przez czlowieka czysci pola; auto-wybor jedynego projektu nie kasuje ID.
   // Filtr stanu czysci klucz WyborTicketu.
   useEffect(() => {
     if (wyboryCzlowieka === 0) return;
     setTicket("");
     setOstrzezenie(null);
+    setWybranyZKafelka(null);
     listy.wybierz("");
   }, [wyboryCzlowieka]);
+
+  useEffect(() => {
+    if (!zKafelka) return;
+    setWybranyZKafelka(zKafelka.nazwa);
+    listy.wybierz(zKafelka.nazwa);
+    setOstrzezenie(null);
+    setBladUruchomienia(null);
+    oknoRef.current?.scrollIntoView({ block: "start" });
+  }, [zKafelka]);
 
   useEffect(() => {
     if (!wybranyRun) return;
@@ -271,7 +289,11 @@ export function WidokRunu({
   // Projekt i workflow jada tylko z ticketem; start bez ticketu to stara sciezka "szkielet" bez projektu.
   const maTicket = (zakladka === "reczna" ? wklejony : ticket).trim() !== "";
   const zProjektem = maTicket && projektId !== "";
+  const innyNizZKafelka = wybranyZKafelka !== null && listy.workflow !== wybranyZKafelka;
+  // Przed odpowiedzia z lista nie wiemy, czy wybrany jest niedostepny.
+  const niedostepnyZKafelka = innyNizZKafelka && listy.workflowy !== null && !listy.workflowy.blad;
   const niegotowe =
+    (wybranyZKafelka !== null && (!zProjektem || innyNizZKafelka)) ||
     (zakladka === "reczna" && !zProjektem) ||
     // Ticketu z listy nie wysylamy przed odpowiedzia dostawcy ani z pola wylaczonego przez 409.
     (zakladka === "lista" && maTicket && (listy.czekaNaListe || listy.blokada !== null)) ||
@@ -417,7 +439,8 @@ export function WidokRunu({
   const ostatniWiersz = new Map(kroki.map((k, i) => [k.step_id, i]));
 
   return (
-    <main style={{ maxWidth: 720 }}>
+    <main ref={oknoRef} style={{ maxWidth: 720 }}>
+      {wybranyZKafelka !== null && <p>Wybrany workflow: {wybranyZKafelka}</p>}
       <WyborTicketu
         key={wyboryCzlowieka}
         offline={offline}
@@ -441,12 +464,24 @@ export function WidokRunu({
         naUstawienia={naUstawienia}
         listy={{
           ...listy,
+          // Niedostepny wybor z kafelka: lista w oknie nie pokazuje podstawionego jako wybranego.
+          workflow: niedostepnyZKafelka ? "" : listy.workflow,
+          // Zmiana w oknie zastepuje wybor z kafelka; "— wybierz —" konczy tryb kafelka.
+          wybierz: (w) => {
+            if (wybranyZKafelka !== null && typeof w === "string") setWybranyZKafelka(w || null);
+            listy.wybierz(w);
+          },
           ponow: () => {
             setBladUruchomienia(null);
             listy.ponow();
           },
         }}
       />
+      {niedostepnyZKafelka ? (
+        <p style={{ color: "var(--fail)" }}>Wybrany workflow {wybranyZKafelka} jest niedostępny: wybierz inny kafelek.</p>
+      ) : (
+        wybranyZKafelka !== null && !maTicket && <p style={{ color: "var(--muted)" }}>Podaj ticket, aby uruchomić wybrany workflow.</p>
+      )}
       <button
         onClick={() => void wyslijStart(false)}
         disabled={uruchamiam || offline || niegotowe}

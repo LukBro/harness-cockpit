@@ -6,6 +6,7 @@ import { Powloka, useTrasa } from "./powloka/Powloka";
 import { useProjekt, WyborProjektu } from "./powloka/Projekt";
 import { NaglowekSekcji } from "./ui/NaglowekSekcji";
 import type { Katalog, RunnerZespolu } from "./api";
+import { Workflowy } from "./Workflowy";
 import { KOMUNIKAT_SIEC, opisOffline, PODPOWIEDZ_OFFLINE_ID, PODPOWIEDZ_OFFLINE, WidokRunu, type StanRunnera } from "./WidokRunu";
 
 // Raz przy ladowaniu modulu: efekty StrictMode odpalaja sie dwa razy, a hash znika po pierwszym odczycie.
@@ -142,6 +143,8 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
   const { adres, idz, otworzRun, zapomnijRun } = useTrasa();
   // Obiekt, nie napis: ponowny wybor tego samego runu tez ma go otworzyc.
   const [wybrany, setWybrany] = useState<{ id: string }>();
+  // Obiekt z tego samego powodu: ponowny klik tego samego kafelka.
+  const [zKafelka, setZKafelka] = useState<{ nazwa: string }>();
   function otworz(id: string) {
     otworzRun(id);
     setWybrany({ id });
@@ -152,7 +155,8 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
       <div style={{ display: adres === "/" ? "block" : "none" }}>
         <NaglowekSekcji tytul="Workflowy" zdanie="Automaty dla poszczególnych czynności. Każdy złożony ze skilli." />
         {stanRunnera === "offline" && <PasekTrybuOdczytu />}
-        <WidokRunu poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
+        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={() => idz("/builder")} />
+        <WidokRunu zKafelka={zKafelka} poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
         <Definicje stanRunnera={stanRunnera} />
         <PanelRunnerow />
       </div>

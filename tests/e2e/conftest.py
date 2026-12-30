@@ -371,7 +371,7 @@ def zalogowana_strona(page, adres_kokpitu, dane_wlasciciela):
     page.get_by_label("E-mail").fill(email)
     page.get_by_label("Hasło", exact=True).fill(haslo)
     page.get_by_role("button", name="Zaloguj", exact=True).click()
-    expect(page.get_by_role("button", name="Uruchom")).to_be_visible()
+    expect(page.get_by_role("button", name="Uruchom", exact=True)).to_be_visible()
     return page
 
 
