@@ -61,7 +61,7 @@ REPO = "LukBro/harness-cockpit"
 ID_GITHUB = "LukBro/harness-cockpit#65"
 POLE_KRYTERIOW = "customfield_10050"
 
-OFFLINE = "wybór ticketu niedostępny — runner offline; użyj wklejenia ręcznego"
+OFFLINE = "wybór ticketu niedostępny — runner offline; treść wklej teraz, Uruchom po powrocie runnera"
 BRAK_KONFIGURACJI = (
     "brak sekcji tickets w .cockpit/project.yaml — wybór ticketu wymaga konfiguracji dostawcy"
 )

@@ -27,6 +27,7 @@ export type PocztaTestowaWyslana = Schemat["PocztaTestowaWyslana"];
 export type PominiecieIn = Schemat["PominiecieIn"];
 export type Projekt = Schemat["Projekt"];
 export type SkrotTicketu = Schemat["SkrotTicketu"];
+export type WorkflowNaLiscie = Schemat["WorkflowNaLiscie"];
 export type TicketPobrany = Schemat["TicketPobrany"];
 export type TicketRunuZProjektu = Schemat["TicketRunuZProjektu"];
 export type TicketRunuWklejony = Schemat["TicketRunuWklejony"];

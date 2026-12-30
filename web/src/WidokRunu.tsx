@@ -5,7 +5,7 @@ import type { PokrycieRunu, PominiecieIn } from "./api";
 import { Odbior } from "./Odbior";
 import { OdbiorDowody } from "./OdbiorDowody";
 import type { TicketRunuWklejony, TicketRunuZProjektu } from "./api";
-import { WyborTicketu, type Zakladka } from "./WyborTicketu";
+import { useListyProjektu, WyborTicketu, type Zakladka } from "./WyborTicketu";
 
 // "nieznany": brak odpowiedzi albo blad pobrania. Nie blokujemy akcji, bo backend i tak broni sie 409.
 export type StanRunnera = "nieznany" | "online" | "offline";
@@ -126,6 +126,7 @@ export function WidokRunu({
   const [projektId, setProjektId] = useState("");
   const [wklejony, setWklejony] = useState("");
   const [adres, setAdres] = useState("");
+  const listy = useListyProjektu(projektId, offline);
   const [ostrzezenie, setOstrzezenie] = useState<{ aktywnyRunId: string } | null>(null);
   const [powod, setPowod] = useState("");
   const [bladDecyzji, setBladDecyzji] = useState<string | null>(null);
@@ -232,6 +233,15 @@ export function WidokRunu({
     return { ticket_id: id, ...(projektId ? { ticket: { projekt: projektId, id } } : {}) };
   }
 
+  // Projekt i workflow jada tylko z ticketem; start bez ticketu to stara sciezka "szkielet" bez projektu.
+  const maTicket = (zakladka === "reczna" ? wklejony : ticket).trim() !== "";
+  const zProjektem = maTicket && projektId !== "";
+  const niegotowe =
+    (zakladka === "reczna" && !zProjektem) ||
+    // Ticketu z listy nie wysylamy przed odpowiedzia dostawcy ani z pola wylaczonego przez 409.
+    (zakladka === "lista" && maTicket && (listy.czekaNaListe || listy.blokada !== null)) ||
+    (zProjektem && listy.workflow === "");
+
   async function wyslijStart(potwierdz: boolean) {
     setUruchamiam(true);
     setBladUruchomienia(null);
@@ -248,8 +258,8 @@ export function WidokRunu({
         headers: { "Content-Type": "application/json" },
         // Pusty ticket: klucz pomijamy, bo API odrzuca pusty napis (min_length=1).
         body: JSON.stringify({
-          workflow: "szkielet",
-          ...(projektId ? { project_id: projektId } : {}),
+          workflow: zProjektem ? listy.workflow : "szkielet",
+          ...(zProjektem ? { project_id: projektId } : {}),
           ...zadanieTicketu(),
           ...(potwierdz ? { potwierdz_rownolegly: true } : {}),
         }),
@@ -268,6 +278,8 @@ export function WidokRunu({
         // Stan pusty zamiast bledu: mow, co zrobic (BRO-123).
         porzucRun();
         setBladUruchomienia(KOMUNIKAT_OFFLINE);
+        // Runner projektu mogl zniknac: odswiez listy, zeby pojawil sie stan i "Sprobuj ponownie".
+        listy.ponow();
         return;
       }
       if (!r.ok) {
@@ -381,10 +393,17 @@ export function WidokRunu({
         adres={adres}
         ustawAdres={setAdres}
         naUstawienia={naUstawienia}
+        listy={{
+          ...listy,
+          ponow: () => {
+            setBladUruchomienia(null);
+            listy.ponow();
+          },
+        }}
       />
       <button
         onClick={() => void wyslijStart(false)}
-        disabled={uruchamiam || offline || (zakladka === "reczna" && (wklejony.trim() === "" || projektId === ""))}
+        disabled={uruchamiam || offline || niegotowe}
         {...opisOffline(offline)}
       >
         {uruchamiam ? "Uruchamiam…" : "Uruchom"}
@@ -395,7 +414,7 @@ export function WidokRunu({
             Na tym tickecie trwa już run{" "}
             <a href={`?run=${encodeURIComponent(ostrzezenie.aktywnyRunId)}`}>{ostrzezenie.aktywnyRunId}</a>. Uruchomić drugi?
           </p>
-          <button onClick={() => void wyslijStart(true)} disabled={uruchamiam || offline} {...opisOffline(offline)}>
+          <button onClick={() => void wyslijStart(true)} disabled={uruchamiam || offline || niegotowe} {...opisOffline(offline)}>
             Uruchom mimo to
           </button>{" "}
           <button onClick={() => setOstrzezenie(null)} disabled={uruchamiam}>
