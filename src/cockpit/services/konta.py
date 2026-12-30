@@ -139,6 +139,21 @@ async def _wiersz(s: AsyncSession, klucz: str) -> BlokadaLogowania | None:
 
 
 async def zaloguj(s: AsyncSession, email: str, haslo: str, ip: str) -> User:
+    user = await _sprawdz_logowanie(s, email, haslo, ip)
+    await s.commit()
+    return user
+
+
+async def zaloguj_i_utworz_sesje(
+    s: AsyncSession, email: str, haslo: str, ip: str
+) -> tuple[str, str]:
+    # bez commitu pomiedzy: blokada konta trwa do zapisu sesji, wiec zmiana hasla ja uniewazni
+    user = await _sprawdz_logowanie(s, email, haslo, ip)
+    return await sesje.utworz(s, user)
+
+
+async def _sprawdz_logowanie(s: AsyncSession, email: str, haslo: str, ip: str) -> User:
+    """Nieudana probe zatwierdza od razu; po udanej transakcja i blokada konta zostaja otwarte."""
     teraz = sesje.teraz()
     k_pary = klucz_pary(email, ip)
     k_adresu = klucz_adresu(email)
@@ -151,8 +166,9 @@ async def zaloguj(s: AsyncSession, email: str, haslo: str, ip: str) -> User:
         minuty = max(1, math.ceil((max(koniec) - teraz).total_seconds() / 60))
         raise ZbytWieleProb(KOMUNIKAT_BLOKADY.format(minuty=minuty))
 
+    # FOR UPDATE: rownolegla zmiana hasla czeka, a po niej czytamy juz nowy skrot
     user = (
-        await s.execute(select(User).where(User.email == _normalizuj(email)))
+        await s.execute(select(User).where(User.email == _normalizuj(email)).with_for_update())
     ).scalar_one_or_none()
     if user is None:
         _zgodne(_SKROT_ATRAPY, haslo)
@@ -176,7 +192,6 @@ async def zaloguj(s: AsyncSession, email: str, haslo: str, ip: str) -> User:
         await s.delete(para)
     if _HASHER.check_needs_rehash(user.haslo_skrot):
         user.haslo_skrot = _HASHER.hash(haslo)
-    await s.commit()
     return user
 
 
