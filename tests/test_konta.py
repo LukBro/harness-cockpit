@@ -292,6 +292,14 @@ async def test_nieistniejacy_adres_tez_kosztuje_weryfikacje_skrotu_atrapy(maker,
     assert skrot_atrapy != (await _user_w_bazie(maker, user.id)).haslo_skrot
 
 
+def test_aplikacja_szyfruje_hasla_z_sila_nie_mniejsza_niz_domyslna_argon2(hasher_produkcyjny):
+    domyslny = PasswordHasher()
+    assert hasher_produkcyjny.type is domyslny.type
+    assert hasher_produkcyjny.time_cost >= domyslny.time_cost
+    assert hasher_produkcyjny.memory_cost >= domyslny.memory_cost
+    assert hasher_produkcyjny.parallelism >= domyslny.parallelism
+
+
 async def test_skrot_hasla_z_slabszymi_parametrami_jest_przeliczony_przy_logowaniu(maker):
     stary = PasswordHasher(time_cost=1).hash(HASLO)
     async with maker() as s:

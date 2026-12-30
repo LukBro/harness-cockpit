@@ -20,6 +20,9 @@ import os
 import sys
 
 import pytest
+from argon2 import PasswordHasher
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
 from procesy import sprzatnij_zapamietane
 
@@ -27,6 +30,30 @@ pytest_plugins = ["pytester"]
 
 ZMIENNA = "COCKPIT_WYMAGAJ_BAZY"
 ZMIENNA_URL_BAZY = "COCKPIT_TEST_DATABASE_URL"
+_TANI_HASHER = PasswordHasher(time_cost=1, memory_cost=8, parallelism=1)
+_TANI_SKROT_ATRAPY = _TANI_HASHER.hash("atrapa")
+
+
+@event.listens_for(Engine, "connect")
+def _sqlite_bez_czekania_na_dysk(polaczenie, _wpis):
+    """Baza testu żyje tyle co test, więc fsync niczego nie chroni, a kosztuje przy każdej tabeli."""
+    if "sqlite" in type(polaczenie).__module__:
+        kursor = polaczenie.cursor()
+        kursor.execute("PRAGMA synchronous=OFF")
+        kursor.close()
+
+
+@pytest.fixture(autouse=True)
+def hasher_produkcyjny(monkeypatch):
+    """Konta w testach dostają tani argon2; siły skrótu pilnuje test w test_konta.py.
+    Oddaje hasher aplikacji sprzed podmiany albo None, gdy test nie ładuje modułu kont."""
+    konta = sys.modules.get("cockpit.services.konta")
+    if konta is None:
+        return None
+    produkcyjny = konta._HASHER
+    monkeypatch.setattr(konta, "_HASHER", _TANI_HASHER)
+    monkeypatch.setattr(konta, "_SKROT_ATRAPY", _TANI_SKROT_ATRAPY)
+    return produkcyjny
 
 
 @pytest.fixture(autouse=True)
