@@ -47,6 +47,7 @@ from cockpit.services.walidacja import (
 from cockpit.services.kroki_systemowe import PLIK_LINII
 from runner.agent import SpecKroku, etykieta_pliku, podkatalog_wariantu
 from runner.atrapy_bramek import Sygnal
+from runner.hooks import _MAKS_ID_AGENTA
 from runner.kotwice import KODOWANIE, PLIK_NOTATKI, sprawdz_kotwice, wczytaj_zmienione_linie, wyciagnij_kotwice
 from runner.straznik import (
     CZAS_NA_ZAKONCZENIE_S,
@@ -109,6 +110,8 @@ def _srodowisko_straznika() -> dict[str, str]:
         if k not in (ZMIENNA_PYTHONPATH_AGENTA, ZMIENNA_BRAK_PYTHONPATH_AGENTA)
     }
     srodowisko["PYTHONPATH"] = os.pathsep.join(sciezki)
+    # bez tego Claude Code nie wysyla prozy subagentow; zmienna, bo starsze CLI ja ignoruje (flagi nie)
+    srodowisko["CLAUDE_CODE_FORWARD_SUBAGENT_TEXT"] = "1"
     if "PYTHONPATH" in os.environ:
         srodowisko[ZMIENNA_PYTHONPATH_AGENTA] = os.environ["PYTHONPATH"]
     else:
@@ -310,13 +313,16 @@ async def _czytaj_zdarzenia_agenta(
             if not isinstance(tresc, list):
                 stan.blad_linii = niezrozumiala
                 return
+            # proza subagenta niesie jego `agent_id`; bez niego (albo smiec) zostaje przy kroku
+            autor = zdarzenie.get("agent_id")
+            autor = autor[:_MAKS_ID_AGENTA] if isinstance(autor, str) and autor else spec.agent_id
             for element in tresc:
                 if (isinstance(element, dict) and element.get("type") == "text"
                         and isinstance(element.get("text"), str)):
                     for linia in element["text"].splitlines():
                         await emit({
                             "kind": "output", "run_id": spec.run_id, "step_id": spec.step_id,
-                            "agent_id": spec.agent_id, "text": linia,
+                            "agent_id": autor, "text": linia,
                         })
 
     async def linia_gotowa(surowa: bytes) -> None:
