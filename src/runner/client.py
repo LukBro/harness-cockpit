@@ -6,6 +6,7 @@ Procesy w osobnej grupie, zeby zabicie nie zostawialo sierot (BRO-104).
 from __future__ import annotations
 
 import asyncio
+import codecs
 import errno
 import importlib.metadata
 import json
@@ -28,6 +29,7 @@ from pydantic import ValidationError
 
 from cockpit.api.schematy import EventIn
 from cockpit.services.errors import BladDziedziny
+from cockpit.services.walidacja import dowod_z_komendy
 from runner import bufor, hooks, operacje, silnik
 from runner.bufor import BladBufora, BrakMiejsca, Bufor, min_wolne_mb, odczekanie, wolne_mb
 from runner.heartbeat import Heartbeat
@@ -477,6 +479,9 @@ class Runner:
         wyslane_output = 0
         limit_znakow = LIMIT_TEKSTU_ZDARZENIA
         dzielnik = DzielnikLinii(limit_znakow)
+        # tresc liczona na surowych kawalkach: tekst zdarzenia bywa obciety do limitu
+        ma_tresc = False
+        dekoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         try:
             if self._zatrzymany.is_set():
                 # stop() mogl juz skonczyc sprzatanie: bez tego krok ignorujacy SIGTERM zostalby sierota
@@ -494,16 +499,22 @@ class Runner:
 
             # output idzie na biezaco, nie po koncu procesu (potok nie moze tez zapchac komendy)
             while kawalek := await proc.stdout.read(ROZMIAR_KAWALKA):
+                if not ma_tresc:
+                    ma_tresc = bool(dekoder.decode(kawalek).strip())
                 await wyslij_linie(dzielnik.dodaj(kawalek))
+            if not ma_tresc:
+                # urwany znak na koncu wyjscia to U+FFFD, czyli tresc
+                ma_tresc = bool(dekoder.decode(b"", final=True).strip())
             await wyslij_linie(dzielnik.koniec())
             await proc.wait()
             ms = int((time.monotonic() - started) * 1000)
-            ok = proc.returncode == 0
-            kind_kroku = "step_finished" if ok else "step_failed"
+            # kod 0 bez zadnej tresci to brak dowodu (evidence_required), nie sukces
+            brak = dowod_z_komendy("") if proc.returncode == 0 and not ma_tresc else None
+            kind_kroku = "step_finished" if proc.returncode == 0 and brak is None else "step_failed"
             krok_przyjety = await self.send_event(
                 client, run_id=run_id, step_id=step_id,
                 kind=kind_kroku,
-                text=f"kod wyjscia {proc.returncode}",
+                text=f"kod wyjscia {proc.returncode}" if brak is None else brak.szczegol,
                 duration_ms=ms,
                 cost_usd=None,                   # subskrypcja nie podaje ceny
                 cost_source="unavailable",
