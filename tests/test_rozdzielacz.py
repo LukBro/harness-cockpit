@@ -134,9 +134,11 @@ def test_skrypt_zdalny_odtwarza_kopie_i_puszcza_komende_w_kontenerze_ze_slotem(m
     assert f"exit {mod.KOD_INFRA}" in s
 
 
-def test_szablon_bramki_testow_idzie_przez_rozdzielacz_z_dwoma_slotami():
+def test_szablon_bramki_testow_wybiera_testy_zmiany_i_idzie_przez_rozdzielacz_z_dwoma_slotami():
     testy = next(b for b in json.loads(SZABLON.read_text(encoding="utf-8")) if b["nazwa"] == "testy")
-    argv = testy["argv"]
+    # wybor testow przed rozdzielaczem: kopia repozytorium na zdalnej maszynie nie ma origin/main
+    assert testy["argv"][:3] == ["python", ".claude/skills/praca-ticketu/scripts/testy_zmian.py", "--"]
+    argv = testy["argv"][3:]
     assert argv[1].endswith("rozdzielacz.py")
     assert argv[argv.index("--sloty") + 1] == "2"
     assert argv[argv.index("--") + 1:][:2] == ["python", "tools/testy.py"]

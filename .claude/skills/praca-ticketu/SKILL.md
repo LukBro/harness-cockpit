@@ -185,6 +185,10 @@ Uruchamiasz w tle i czekasz na jedno powiadomienie o końcu. Nie odpytujesz log�
 `grep`) w trakcie: każde takie wywołanie czyta cały kontekst sesji, a w 15 sesjach było ich ponad 60.
 Czytasz tylko linie `BRAMKA` i 20 linii logu, które skrypt sam wypisze dla bramki niezielonej.
 
+Bramka `testy` uruchamia testy powiązane ze zmianą (`scripts/testy_zmian.py`; w razie wątpliwości sam bierze pełny
+zestaw). Pełny zestaw i e2e idą raz, w CI na PR, a wymagane checki nie wpuszczą PR bez nich. Nie uruchamiasz pełnego
+zestawu ręcznie. Czerwone CI to zwykła poprawka: test z logu, naprawa, push na tę samą gałąź.
+
 | Kod | Co robisz |
 |---|---|
 | 0 | krok 6 |
