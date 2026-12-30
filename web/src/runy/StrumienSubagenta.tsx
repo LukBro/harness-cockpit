@@ -7,14 +7,14 @@ export function StrumienSubagenta({ stepId, agentId, zdarzenia }: { stepId: stri
   const obciete = (z: ZdarzenieRunu) =>
     z.text_truncated && (
       // === null: brak pomiaru to "nieznana", nigdy 0 (measured_or_null).
-      <div style={{ color: "#58616D" }}>obcięte, pełna długość {z.text_full_len === null ? "nieznana" : `${z.text_full_len} znaków`}</div>
+      <div style={{ color: "var(--muted)" }}>obcięte, pełna długość {z.text_full_len === null ? "nieznana" : `${z.text_full_len} znaków`}</div>
     );
   return (
-    <section aria-label={`Strumień subagenta ${agentId}`} style={{ border: "1px solid #C9CFD6", borderRadius: 6, padding: 8 }}>
+    <section aria-label={`Strumień subagenta ${agentId}`} style={{ border: "1px solid var(--line-strong)", borderRadius: 6, padding: 8 }}>
       <h3 style={{ fontSize: 14, margin: "0 0 8px" }}>
         Strumień subagenta {agentId} (krok {stepId})
       </h3>
-      {wpisy.length === 0 && <p style={{ color: "#58616D" }}>Brak wpisów od tego subagenta.</p>}
+      {wpisy.length === 0 && <p style={{ color: "var(--muted)" }}>Brak wpisów od tego subagenta.</p>}
       {wpisy.map((z) =>
         z.kind.startsWith("hook:") ? (
           <details key={z.seq}>

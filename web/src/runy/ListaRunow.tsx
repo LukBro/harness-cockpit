@@ -76,12 +76,12 @@ export function ListaRunow({ onOtworz }: { onOtworz: (id: string) => void }) {
           ))}
         </select>
       </label>
-      {blad && <p style={{ color: "#A5201A" }}>Nie udało się pobrać listy runów. Ponawiam; pokazana lista może być nieaktualna.</p>}
-      {runy === null && !blad && <p style={{ color: "#58616D" }}>Ładowanie listy runów…</p>}
-      {runy?.length === 0 && <p style={{ color: "#58616D" }}>Brak runów. Pierwszy wystartujesz w widoku „Run”.</p>}
-      {pelna && <p style={{ color: "#58616D" }}>Lista obejmuje runy aktywne i najnowsze, do {LIMIT_LISTY}.</p>}
+      {blad && <p style={{ color: "var(--fail)" }}>Nie udało się pobrać listy runów. Ponawiam; pokazana lista może być nieaktualna.</p>}
+      {runy === null && !blad && <p style={{ color: "var(--muted)" }}>Ładowanie listy runów…</p>}
+      {runy?.length === 0 && <p style={{ color: "var(--muted)" }}>Brak runów. Pierwszy wystartujesz w widoku „Run”.</p>}
+      {pelna && <p style={{ color: "var(--muted)" }}>Lista obejmuje runy aktywne i najnowsze, do {LIMIT_LISTY}.</p>}
       {runy !== null && runy.length > 0 && widoczne.length === 0 && (
-        <p style={{ color: "#58616D" }}>{pelna ? "Na tej liście nie ma runów w tym stanie; starsze mogą być poza nią." : "Brak runów w tym stanie."}</p>
+        <p style={{ color: "var(--muted)" }}>{pelna ? "Na tej liście nie ma runów w tym stanie; starsze mogą być poza nią." : "Brak runów w tym stanie."}</p>
       )}
       {widoczne.map((r) => {
         const czeka = r.status === "waiting";
@@ -99,8 +99,8 @@ export function ListaRunow({ onOtworz }: { onOtworz: (id: string) => void }) {
               marginTop: 8,
               padding: 8,
               overflowWrap: "anywhere",
-              border: czeka ? "2px solid #8A5A00" : "1px solid #C9CFD6",
-              background: czeka ? "#FFF4DC" : "transparent",
+              border: czeka ? "2px solid var(--attention)" : "1px solid var(--line-strong)",
+              background: czeka ? "var(--attention-bg)" : "transparent",
               borderRadius: 6,
             }}
           >

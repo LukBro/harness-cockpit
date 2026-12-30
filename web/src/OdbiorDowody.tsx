@@ -4,8 +4,8 @@ import type { DecyzjaOdbioru, DecyzjaOdbioruIn, DowodyRunu } from "./api";
 
 const KOMUNIKAT_SIEC_DOWODOW = "Brak połączenia z kokpitem.";
 const KOMUNIKAT_ODCZYT_DOWODOW = "Nie udało się odczytać dowodów odbioru.";
-const KOLOR_SZARY = "#58616D";
-const KOLOR_CZERWONY = "#A5201A";
+const KOLOR_SZARY = "var(--muted)";
+const KOLOR_CZERWONY = "var(--fail)";
 
 const OPIS_DECYZJI: Record<DecyzjaOdbioru["decyzja"], string> = {
   accept: "przyjęto",

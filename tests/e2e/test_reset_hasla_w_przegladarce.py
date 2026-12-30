@@ -3,7 +3,7 @@
 Poczta to atrapa SMTP na surowych gniazdach w watku testu (smtpd nie istnieje w Pythonie 3.12,
 nowych zaleznosci nie dokladamy). Atrapa nie oferuje STARTTLS, a kokpit ma go wylaczony.
 Selektory UI wg kontraktu: "Zapomniałem hasła", "Wyślij wiadomość testową", sekcja "Poczta"
-(aria-label), przyciski "Ustawienia" i "Run", pole "Nowe hasło".
+(aria-label), przyciski "Ustawienia" i "Workflowy", pole "Nowe hasło".
 """
 from __future__ import annotations
 
@@ -573,6 +573,6 @@ def test_widok_runu_zachowuje_wpisany_ticket_po_przejsciu_do_ustawien_i_z_powrot
 
     _sekcja_poczty(strona)
     expect(strona.get_by_label("Ticket")).to_be_hidden()
-    strona.get_by_role("button", name="Run", exact=True).click()
+    strona.get_by_role("button", name="Workflowy", exact=True).click()
 
     expect(strona.get_by_label("Ticket")).to_have_value("HAR-777", timeout=LIMIT_MS)

@@ -114,7 +114,7 @@ export function Odbior({ runId, zdarzenia, odswiez }: { runId: string; zdarzenia
         (diff === "" ? (
           <p data-testid="odbior-diff-pusty">{KOMUNIKAT_PUSTY_DIFF}</p>
         ) : (
-          <pre data-testid="odbior-diff" style={{ overflowX: "auto", background: "#F4F5F7", padding: 8 }}>
+          <pre data-testid="odbior-diff" style={{ overflowX: "auto", background: "var(--code-bg)", padding: 8 }}>
             {diff}
           </pre>
         ))}
@@ -145,7 +145,7 @@ export function Odbior({ runId, zdarzenia, odswiez }: { runId: string; zdarzenia
         </p>
       )}
       {blad && (
-        <p role="alert" data-testid="odbior-blad" style={{ color: "#A5201A" }}>
+        <p role="alert" data-testid="odbior-blad" style={{ color: "var(--fail)" }}>
           {blad}
         </p>
       )}
