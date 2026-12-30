@@ -1281,9 +1281,9 @@ async def test_lista_runow_bez_filtra_ma_wszystkie_runy_a_run_bez_projektu_niesi
     assert odp.status_code == 200
     assert odp.json() == [
         {"id": bez, "workflow": "szkielet", "status": "pending",
-         "created_at": "2030-01-01T13:00:00+00:00", "project_id": None},
+         "created_at": "2030-01-01T13:00:00+00:00", "project_id": None, "ticket_id": None},
         {"id": z_projektem, "workflow": "szkielet", "status": "pending",
-         "created_at": "2030-01-01T12:00:00+00:00", "project_id": p1},
+         "created_at": "2030-01-01T12:00:00+00:00", "project_id": p1, "ticket_id": None},
     ]
 
 

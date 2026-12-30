@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchZSesja } from "./Konto";
 import type { DecyzjaIn, DecyzjaPrzyjeta, KrokRunu, RunSzczegoly as Run, RunStatus, RunUtworzony, ZdarzenieRunu as Zdarzenie } from "./api";
-import type { PokrycieRunu, PominiecieIn } from "./api";
+import type { PokrycieRunu, PominiecieIn, RunAnulowany } from "./api";
+import { PrzebiegKrokow } from "./Runy";
+import { PanelRunu } from "./runy/PanelRunu";
 import { Odbior } from "./Odbior";
 import { OdbiorDowody } from "./OdbiorDowody";
 import type { TicketRunuWklejony, TicketRunuZProjektu } from "./api";
@@ -17,7 +19,7 @@ export const KOMUNIKAT_SIEC = "Brak połączenia z kokpitem.";
 const KOMUNIKAT_STRUMIEN = "Brak połączenia ze strumieniem zdarzeń. Ponawiam; historia poniżej może być niepełna.";
 
 // Record po enumie z OpenAPI: nowa wartosc po stronie backendu psuje tsc.
-const STAN_KROKU: Record<KrokRunu["status"], string> = {
+export const STAN_KROKU: Record<KrokRunu["status"], string> = {
   running: "w toku",
   finished: "zakończony",
   failed: "nieudany",
@@ -26,7 +28,7 @@ const STAN_KROKU: Record<KrokRunu["status"], string> = {
 };
 
 // Nigdy "gotowe": o przyjeciu wyniku decyduje czlowiek (RunStatus.to_accept).
-const STATUS_RUNU: Record<RunStatus, string> = {
+export const STATUS_RUNU: Record<RunStatus, string> = {
   pending: "oczekuje",
   running: "w toku",
   waiting: "czeka",
@@ -38,15 +40,15 @@ const STATUS_RUNU: Record<RunStatus, string> = {
 };
 
 // Nieznana wartosc w runtime (nowszy backend): pokazujemy surowa, nigdy jako sukces.
-function napisStatusuRunu(status: string): string {
+export function napisStatusuRunu(status: string): string {
   return Object.hasOwn(STATUS_RUNU, status) ? STATUS_RUNU[status as RunStatus] : status;
 }
-function napisStanuKroku(status: string): string {
+export function napisStanuKroku(status: string): string {
   return Object.hasOwn(STAN_KROKU, status) ? STAN_KROKU[status as KrokRunu["status"]] : status;
 }
 
 // Zdarzenia, po ktorych stan kroku sie zmienil: wtedy dociagamy GET (steps wylicza backend).
-const KINDY_KROKU = new Set(["step_started", "step_skipped", "step_waiting", "step_aborted"]);
+const KINDY_KROKU = new Set(["step_started", "step_skipped", "step_waiting", "step_aborted", "run_cancelled"]);
 
 // Prefiks z runnera (HAR-246): odroznia ostrzezenie o atrapie od ostrzezen walidatora startu.
 const PREFIKS_ATRAPY = "atrapa bramki — ";
@@ -103,10 +105,13 @@ export function WidokRunu({
   poWygasnieciuSesji,
   stanRunnera,
   naUstawienia,
+  wybranyRun,
 }: {
   poWygasnieciuSesji: () => void;
   stanRunnera: StanRunnera;
   naUstawienia?: () => void;
+  // Run klikniety na liscie runow (widok "Runy").
+  wybranyRun?: { id: string };
 }) {
   const offline = stanRunnera === "offline";
   const [runId, setRunId] = useState<string | null>(runZAdresu);
@@ -133,10 +138,22 @@ export function WidokRunu({
   const [wysylamDecyzje, setWysylamDecyzje] = useState(false);
   const [bladPominiecia, setBladPominiecia] = useState<string | null>(null);
   const [wysylamPominiecie, setWysylamPominiecie] = useState(false);
+  const [bladPrzerwania, setBladPrzerwania] = useState<string | null>(null);
+  const [przerywam, setPrzerywam] = useState(false);
   // dociagnij() zyje w efekcie (zalezy od runId); decyzja odswieza widok przez ten uchwyt.
   const dociagnijRef = useRef<(() => Promise<void>) | null>(null);
   const runIdRef = useRef<string | null>(runId);
   runIdRef.current = runId;
+  // Kazdy wybor z listy to nowy obiekt: po nim spozniony start nie moze ruszac widoku.
+  const wybranyRunRef = useRef(wybranyRun);
+  wybranyRunRef.current = wybranyRun;
+
+  useEffect(() => {
+    if (!wybranyRun) return;
+    setBladUruchomienia(null);
+    setOstrzezenie(null);
+    setRunId(wybranyRun.id);
+  }, [wybranyRun]);
 
   useEffect(() => {
     // Nowy runId (lub brak): nic z poprzedniego runu nie moze zostac na ekranie.
@@ -152,6 +169,8 @@ export function WidokRunu({
     setWysylamDecyzje(false);
     setBladPominiecia(null);
     setWysylamPominiecie(false);
+    setBladPrzerwania(null);
+    setPrzerywam(false);
     if (!runId) return;
     let anulowano = false;
     // Najwyzszy posiadany seq (GET i strumien). Zmienna efektu: stan Reacta bylby tu nieswiezy.
@@ -246,9 +265,11 @@ export function WidokRunu({
     setUruchamiam(true);
     setBladUruchomienia(null);
     setOstrzezenie(null);
-    // Kazda porazka ma ten sam skutek: zadnego "starego" runu na ekranie ani w adresie.
+    // Porazka czysci "stary" run z ekranu i adresu, chyba ze w trakcie czekania otwarto run z listy.
     // runId=null domyka stary strumien w cleanupie efektu.
+    const otwartoInny = () => wybranyRunRef.current !== wybranyRun;
     const porzucRun = () => {
+      if (otwartoInny()) return;
       window.history.replaceState(null, "", window.location.pathname);
       setRunId(null);
     };
@@ -289,6 +310,8 @@ export function WidokRunu({
       }
       const utworzony: RunUtworzony = await r.json();
       const id = utworzony.run_id;
+      // Nowy run zostaje na liscie "Runy"; nie wypiera tego, ktory czlowiek wlasnie otworzyl.
+      if (otwartoInny()) return;
       window.history.pushState(null, "", `?run=${encodeURIComponent(id)}`);
       setRunId(id);
     } catch {
@@ -304,7 +327,7 @@ export function WidokRunu({
   // wylaczonego w propsach, wiec handler w trakcie wysylki nie startuje.
   async function wyslijAkcje<T>(
     koncowka: string,
-    tresc: DecyzjaIn | PominiecieIn,
+    tresc: DecyzjaIn | PominiecieIn | Record<string, never>,
     prefiksBledu: string,
     ustawBlad: (blad: string | null) => void,
     ustawWysylam: (trwa: boolean) => void,
@@ -362,6 +385,12 @@ export function WidokRunu({
       setWysylamPominiecie,
       () => {},
     );
+
+  const przerwij = () =>
+    wyslijAkcje<RunAnulowany>("cancel", {}, "Przerwanie nieprzyjęte", setBladPrzerwania, setPrzerywam, (anulowany) => {
+      setStatus(anulowany.status);
+      setReason(anulowany.reason);
+    });
 
   const odswiezRun = () => {
     void dociagnijRef.current?.();
@@ -486,49 +515,66 @@ export function WidokRunu({
           )}
         </div>
       )}
+      {runId && status !== null && kroki.length > 0 && (
+        <PrzebiegKrokow key={`przebieg-${runId}`} runId={runId} kroki={kroki} zdarzenia={zdarzenia} stanRunnera={stanRunnera} />
+      )}
+      {runId && status !== null && (
+        <PanelRunu
+          key={`panel-${runId}`}
+          runId={runId}
+          status={status}
+          kroki={kroki}
+          stanRunnera={stanRunnera}
+          przerwij={() => void przerwij()}
+          przerywam={przerywam}
+          bladPrzerwania={bladPrzerwania}
+        />
+      )}
       {runId && kroki.length > 0 && (
-        <table aria-label="Kroki runu" style={{ borderCollapse: "collapse", width: "100%", textAlign: "left" }}>
-          <thead>
-            <tr>
-              <th>Krok</th>
-              <th>Agent</th>
-              <th>Próba</th>
-              <th>Stan</th>
-              <th>Powód</th>
-            </tr>
-          </thead>
-          <tbody>
-            {kroki.map((k, i) => {
-              const atrapy = ostatniWiersz.get(k.step_id) === i ? atrapyKroku(k.step_id, zdarzenia) : null;
-              return (
-                <tr key={`${k.step_id}:${k.agent_id}:${k.attempt}`}>
-                  <td>{k.step_id}</td>
-                  <td>{k.agent_id || "—"}</td>
-                  <td>próba {k.attempt}</td>
-                  <td>{napisStanuKroku(k.status)}</td>
-                  <td>
-                    {powodKroku(k, zdarzenia) ?? "—"}
-                    {/* Brak sygnalu = nic: nigdy "bramka aktywna" (HAR-246). */}
-                    {atrapy && atrapy.ostrzezenia.length > 0 && (
-                      <div style={{ color: "#8A5A00" }}>
-                        {atrapy.ostrzezenia.map((z) => (
-                          <div key={z.seq}>{z.text}</div>
-                        ))}
-                        {atrapy.pominiete ? (
-                          <div>ostrzeżenie pominięte przez człowieka</div>
-                        ) : (
-                          <button onClick={() => void pominOstrzezenie(k.step_id)} disabled={wysylamPominiecie}>
-                            Uruchom mimo to — krok {k.step_id}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        <div style={{ overflowX: "auto" }}>
+          <table aria-label="Kroki runu" style={{ borderCollapse: "collapse", width: "100%", textAlign: "left" }}>
+            <thead>
+              <tr>
+                <th>Krok</th>
+                <th>Agent</th>
+                <th>Próba</th>
+                <th>Stan</th>
+                <th>Powód</th>
+              </tr>
+            </thead>
+            <tbody>
+              {kroki.map((k, i) => {
+                const atrapy = ostatniWiersz.get(k.step_id) === i ? atrapyKroku(k.step_id, zdarzenia) : null;
+                return (
+                  <tr key={`${k.step_id}:${k.agent_id}:${k.attempt}`}>
+                    <td>{k.step_id}</td>
+                    <td>{k.agent_id || "—"}</td>
+                    <td>próba {k.attempt}</td>
+                    <td>{napisStanuKroku(k.status)}</td>
+                    <td>
+                      {powodKroku(k, zdarzenia) ?? "—"}
+                      {/* Brak sygnalu = nic: nigdy "bramka aktywna" (HAR-246). */}
+                      {atrapy && atrapy.ostrzezenia.length > 0 && (
+                        <div style={{ color: "#8A5A00" }}>
+                          {atrapy.ostrzezenia.map((z) => (
+                            <div key={z.seq}>{z.text}</div>
+                          ))}
+                          {atrapy.pominiete ? (
+                            <div>ostrzeżenie pominięte przez człowieka</div>
+                          ) : (
+                            <button onClick={() => void pominOstrzezenie(k.step_id)} disabled={wysylamPominiecie}>
+                              Uruchom mimo to — krok {k.step_id}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       )}
       <ul>
         {zdarzenia.map((z) => (

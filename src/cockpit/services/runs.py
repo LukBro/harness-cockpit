@@ -768,6 +768,7 @@ def zdarzenie_na_szyne(ev: Event) -> dict:
     """Ksztalt zdarzenia runu w strumieniu SSE; `at` jak w `GET /api/runs/{id}` (HAR-121)."""
     return {
         "seq": ev.seq, "kind": ev.kind, "text": ev.text, "step_id": ev.step_id,
+        "agent_id": ev.agent_id, "agent_type": ev.agent_type,
         "text_truncated": ev.text_truncated, "text_full_len": ev.text_full_len,
         "at": czas_zdarzenia(ev),
     }
@@ -801,12 +802,21 @@ async def runy_zespolu(
     s: AsyncSession, tenant_id: str, limit: int = LIMIT_LISTY_RUNOW,
     project_id: str | None = None,
 ) -> list[dict]:
-    """Runy zespolu od najnowszego, bez zdarzen (HAR-72); opcjonalnie jednego projektu (HAR-79)."""
-    zapytanie = select(Run).where(Run.tenant_id == tenant_id)
+    """Runy zespolu od najnowszego, bez zdarzen (HAR-72); opcjonalnie jednego projektu (HAR-79).
+
+    Do limitu wchodza najpierw runy aktywne (STATUSY_AKTYWNE), potem najnowsze pozostale,
+    zeby stary run czekajacy na czlowieka nie zniknal z listy (HAR-213).
+    """
+    wybrane = select(Run.id).where(Run.tenant_id == tenant_id)
     if project_id is not None:   # filtr przed limitem
-        zapytanie = zapytanie.where(Run.project_id == project_id)
+        wybrane = wybrane.where(Run.project_id == project_id)
+    wybrane = wybrane.order_by(
+        Run.status.in_(STATUSY_AKTYWNE).desc(), Run.created_at.desc(), Run.id.desc()
+    ).limit(limit)
     runy = (await s.execute(
-        zapytanie.order_by(Run.created_at.desc(), Run.id.desc()).limit(limit)
+        select(Run)
+        .where(Run.tenant_id == tenant_id, Run.id.in_(wybrane))
+        .order_by(Run.created_at.desc(), Run.id.desc())
     )).scalars().all()
     lista = []
     for run in runy:
@@ -816,5 +826,6 @@ async def runy_zespolu(
             "status": run.status,
             "created_at": na_utc(run.created_at).astimezone(timezone.utc).isoformat(),
             "project_id": run.project_id,
+            "ticket_id": run.ticket_id,
         })
     return lista

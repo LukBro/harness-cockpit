@@ -1397,6 +1397,7 @@ async def test_integrate_publikuje_zdarzenie_na_szynie_po_sukcesie(
     run_id, zdarzenie = publikacje[0]
     assert run_id == RUN_ID
     assert zdarzenie == {"seq": ev.seq, "kind": "integrated", "text": ev.text, "step_id": "",
+                         "agent_id": "", "agent_type": "",
                          "text_truncated": False, "text_full_len": len(ev.text),
                          "at": ev.at.replace(tzinfo=timezone.utc).isoformat()}
 

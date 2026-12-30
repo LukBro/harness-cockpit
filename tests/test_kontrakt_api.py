@@ -188,6 +188,7 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("GET", "/api/workflows/{name}/validate"),
         ("POST", "/api/workflows/{name}/run"),                  # HAR-182
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"),       # HAR-182
+        ("GET", "/api/runs/{run_id}/graf"),                     # HAR-213
         ("GET", "/api/konto/ja"), ("GET", "/api/runs/{run_id}/diff"),
         ("GET", "/api/runs/{run_id}/dowody"), ("POST", "/api/runs/{run_id}/decyzja-odbioru"),
         ("POST", "/api/runs/{run_id}/cancel"),
@@ -274,6 +275,7 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("GET", "/api/workflows/{name}/validate"): ("OdpowiedzWalidacji", False),
         ("POST", "/api/workflows/{name}/run"): ("RunUtworzony", False),
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"): ("Artefakt", False),
+        ("GET", "/api/runs/{run_id}/graf"): ("KrokGrafu", True),
         ("POST", "/api/konto/rejestracja"): ("TokenCsrf", False),
         ("POST", "/api/konto/logowanie"): ("TokenCsrf", False),
         ("GET", "/api/konto/ja"): ("Profil", False),
@@ -350,6 +352,7 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/workflows/{name}/run"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/runs/{run_id}/artifacts/{p:path}"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/runs"), {"401", "422", "500"}),
+    (("GET", "/api/runs/{run_id}/graf"), {"401", "403", "404", "409", "422", "500"}),   # HAR-213
     (("GET", "/api/runs/{run_id}"), {"401", "404", "422", "500"}),   # HAR-202: po_seq
     (("GET", "/api/runs/{run_id}/diff"), {"401", "404", "409", "422", "500"}),
     (("POST", "/api/runs/{run_id}/integrate"), {"401", "403", "404", "409", "422", "500"}),
@@ -463,7 +466,7 @@ POLA_MODELI = {
     "OstrzezeniePominiete": {"run_id": {S}, "step_id": {S}},   # HAR-246
     "ZdarzeniePrzyjete": {"seq": {INT}},
     "ZdarzenieRunu": {"seq": {INT}, "kind": {S}, "text": {S}, "step_id": {S}, "agent_type": {S},
-                      "text_truncated": {B}, "text_full_len": {INT, N}, "at": {S}},
+                      "agent_id": {S}, "text_truncated": {B}, "text_full_len": {INT, N}, "at": {S}},
     "RunSzczegoly": {"id": {S}, "workflow": {S}, "status": {S}, "runner_kind": {S},
                      "reason": {S, N}, "events": {"array"}, "steps": {"array"},
                      "pokrycie": {"object", N}},
@@ -473,7 +476,9 @@ POLA_MODELI = {
                  "reason": {S, N}, "cost_usd": {"number", N}, "tokens_in": {INT, N},
                  "tokens_out": {INT, N}, "num_turns": {INT, N}, "session_id": {S, N}},
     "RunNaLiscie": {"id": {S}, "workflow": {S}, "status": {S}, "created_at": {S},
-                    "project_id": {S, N}},
+                    "project_id": {S, N}, "ticket_id": {S, N}},
+    # HAR-213: zaleznosci kroku z definicji runu
+    "KrokGrafu": {"id": {S}, "needs": {"array"}},
     "Projekt": {"id": {S}, "runner_id": {S}, "path": {S}, "name": {S}, "stack": {"array"},
                 "created_at": {S}},
     "NowyProjekt": {"runner_id": {S}, "path": {S}},
@@ -917,14 +922,39 @@ async def test_szczegoly_runu_niosa_klucze_reason_i_text_full_len_takze_gdy_sa_p
     assert tresc["runner_kind"] in {k.value for k in RunnerKind}
     assert "reason" in tresc and tresc["reason"] is None
     assert "pokrycie" in tresc and tresc["pokrycie"] is None      # brak pomiaru, nie zera
-    pola_zdarzenia = {"seq", "kind", "text", "step_id", "agent_type", "text_truncated",
-                      "text_full_len", "at"}
+    pola_zdarzenia = {"seq", "kind", "text", "step_id", "agent_type", "agent_id",
+                      "text_truncated", "text_full_len", "at"}
     zdarzenia = sorted(tresc["events"], key=lambda e: e["seq"])
     assert [set(e) for e in zdarzenia] == [pola_zdarzenia, pola_zdarzenia]
     assert (zdarzenia[0]["text"], zdarzenia[0]["agent_type"]) == ("abc", "szkielet")
     assert zdarzenia[0]["text_full_len"] == 3
     assert zdarzenia[0]["text_truncated"] is False
     assert "text_full_len" in zdarzenia[1] and zdarzenia[1]["text_full_len"] is None
+
+
+async def test_zdarzenie_subagenta_ma_w_historii_i_w_strumieniu_ten_sam_identyfikator_i_typ(swiat):
+    run_id = (await swiat.klient.post("/api/runs", json={})).json()["run_id"]
+    kolejka = bus.subscribe_run(run_id)
+    try:
+        await _zdarzenie(swiat.klient, run_id, agent_id="sub-a", agent_type="Explore")
+        ze_strumienia = kolejka.get_nowait()
+    finally:
+        bus.unsubscribe_run(run_id, kolejka)
+
+    z_historii = (await swiat.klient.get(f"/api/runs/{run_id}")).json()["events"][-1]
+
+    for zdarzenie in (ze_strumienia, z_historii):
+        assert (zdarzenie["agent_id"], zdarzenie["agent_type"]) == ("sub-a", "Explore")
+    assert set(ze_strumienia) == set(z_historii)
+
+
+async def test_lista_runow_podaje_ticket_runu_a_dla_runu_bez_ticketu_brak(swiat):
+    z_ticketem = (await swiat.klient.post("/api/runs", json={"ticket_id": "HAR-7"})).json()["run_id"]
+    bez = (await swiat.klient.post("/api/runs", json={})).json()["run_id"]
+
+    lista = (await swiat.klient.get("/api/runs")).json()
+
+    assert {r["id"]: r["ticket_id"] for r in lista} == {z_ticketem: "HAR-7", bez: None}
 
 
 async def test_konflikt_rownoleglego_runu_niesie_id_aktywnego_runu(swiat):

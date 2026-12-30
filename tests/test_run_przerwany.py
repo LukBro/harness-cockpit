@@ -376,6 +376,7 @@ async def test_przerwanie_jest_publikowane_przegladarce_z_numerem_zdarzenia_i_st
 
     assert ev.pop("at").endswith("+00:00")     # czas zdarzenia w UTC (HAR-121)
     assert ev == {"seq": 3, "kind": "run_aborted", "text": POWOD, "step_id": "",
+                  "agent_id": "", "agent_type": "",
                   "status": "aborted", "reason": POWOD,
                   "text_truncated": False, "text_full_len": len(POWOD)}
 
@@ -423,9 +424,11 @@ async def test_zdarzenia_przerwania_zwracaja_ostatnie_zdarzenie_przerwania_kazde
     assert all(e.pop("at").endswith("+00:00") for _, e in wynik)   # czas w UTC (HAR-121)
     assert dict(wynik) == {
         a: {"seq": 2, "kind": "run_aborted", "text": "l2", "step_id": "",
+            "agent_id": "", "agent_type": "",
             "status": "aborted", "reason": POWOD,
             "text_truncated": False, "text_full_len": None},
         b: {"seq": 1, "kind": "run_aborted", "text": "l1", "step_id": "",
+            "agent_id": "", "agent_type": "",
             "status": "aborted", "reason": POWOD,
             "text_truncated": False, "text_full_len": None},
     }
@@ -934,10 +937,11 @@ def test_czas_zdarzenia_w_innej_strefie_jest_przeliczony_na_utc_a_nie_na_strefe_
 
 def test_zdarzenie_na_szyne_niesie_czas_zapisu_obok_pol_zdarzenia():
     ev = Event(seq=4, kind="integrated", text="t", step_id="", text_truncated=False,
-               text_full_len=1, at=datetime(2026, 11, 9, 8, 30, 15))
+               agent_id="sub-a", agent_type="Explore", text_full_len=1, at=datetime(2026, 11, 9, 8, 30, 15))
 
     assert uslugi.zdarzenie_na_szyne(ev) == {
         "seq": 4, "kind": "integrated", "text": "t", "step_id": "", "text_truncated": False,
+        "agent_id": "sub-a", "agent_type": "Explore",
         "text_full_len": 1, "at": "2026-11-09T08:30:15+00:00"}
 
 

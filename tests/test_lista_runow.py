@@ -22,7 +22,7 @@ from sesja_testowa import zaloguj_klienta, zaloz_czlonka, zaloz_runnera, zaloz_w
 from transport_asgi import TransportASGIStrumieniujacy
 
 T0 = datetime(2030, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-KLUCZE = {"id", "workflow", "status", "created_at", "project_id"}
+KLUCZE = {"id", "workflow", "status", "created_at", "project_id", "ticket_id"}
 TOKEN_RUNNERA = "token-runnera-testowy"
 
 
@@ -160,7 +160,7 @@ async def test_pozycja_listy_ma_dokladnie_id_workflow_status_i_date_utworzenia(s
     assert set(lista[0]) == KLUCZE
     assert lista == [{
         "id": rid, "workflow": "przeglad", "status": "to_accept",
-        "created_at": "2030-01-01T12:00:00+00:00", "project_id": None,
+        "created_at": "2030-01-01T12:00:00+00:00", "project_id": None, "ticket_id": None,
     }]
 
 
@@ -231,6 +231,21 @@ async def test_jawny_limit_zwraca_tyle_najnowszych_runow(swiat):
     assert [r["id"] for r in lista] == [ids[4], ids[3]]
 
 
+async def test_stary_run_czekajacy_na_czlowieka_nie_znika_z_listy_mimo_stu_nowszych(swiat):
+    czekajacy = await _run(swiat, swiat.tenant_a, status=RunStatus.waiting,
+                           created_at=T0 - timedelta(days=1))
+    async with swiat.maker() as s:
+        nowsze = [Run(tenant_id=swiat.tenant_a, id=f"run-{i:03d}", status=RunStatus.to_accept,
+                      created_at=T0 + timedelta(minutes=i)) for i in range(100)]
+        s.add_all(nowsze)
+        await s.commit()
+
+    lista = await _lista(swiat, swiat.tenant_a)
+
+    # najstarszy zakonczony ustepuje miejsca, a kolejnosc zostaje od najnowszego
+    assert [r["id"] for r in lista] == [r.id for r in nowsze[:0:-1]] + [czekajacy]
+
+
 # --- trasa GET /api/runs -------------------------------------------------------------------------
 
 
@@ -251,7 +266,8 @@ async def test_wlasciciel_widzi_przez_http_tylko_runy_swojego_zespolu_od_najnows
     assert [r["id"] for r in tresc] == [nowy, stary]
     assert obcy not in {r["id"] for r in tresc}
     assert tresc[1] == {"id": stary, "workflow": "przeglad", "status": "to_accept",
-                        "created_at": "2030-01-01T12:00:00+00:00", "project_id": None}
+                        "created_at": "2030-01-01T12:00:00+00:00", "project_id": None,
+                        "ticket_id": None}
     assert set(tresc[0]) == KLUCZE
 
 

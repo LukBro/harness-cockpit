@@ -32,8 +32,8 @@ from sse_starlette.sse import EventSourceResponse
 from cockpit.db import session as db_session
 from cockpit.db.session import get_session
 from cockpit.services import (
-    artefakty, decyzje, dostep, katalog, kroki, odbior, odbior_dowody, pliki_runnera, projekty, sesje,
-    skille_api, tickety, workflowy_api,
+    artefakty, decyzje, dostep, graf_runu, katalog, kroki, odbior, odbior_dowody, pliki_runnera,
+    projekty, sesje, skille_api, tickety, workflowy_api,
 )
 from cockpit.services import runs as uslugi
 from cockpit.services.dostep import Kontekst, Uprawnienie
@@ -54,6 +54,7 @@ from .schematy import (
     EventIn,
     Katalog,
     KatalogOdswiezony,
+    KrokGrafu,
     KrokRunu,
     ListaPlikow,
     ListaSkilli,
@@ -417,6 +418,7 @@ async def get_run(
         reason=run.reason,
         events=[ZdarzenieRunu(
             seq=e.seq, kind=e.kind, text=e.text, step_id=e.step_id, agent_type=e.agent_type,
+            agent_id=e.agent_id,
             text_truncated=e.text_truncated, text_full_len=e.text_full_len,
             at=uslugi.czas_zdarzenia(e)) for e in rows],
         steps=[KrokRunu(
@@ -426,6 +428,18 @@ async def get_run(
         ) for k in wiersze_krokow],
         pokrycie=None if pokrycie is None else PokrycieRunu(**pokrycie),
     )
+
+
+@app.get("/api/runs/{run_id}/graf", response_model=list[KrokGrafu],
+         responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def zaleznosci_runu(
+    run_id: str,
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.podglad)
+    return await graf_runu.zaleznosci_krokow(
+        s, k.tenant_id, run_id, bus.connected_runner_ids(), bus.zapytaj)
 
 
 @app.get("/api/runs/{run_id}/diff", response_model=DiffRunu,
