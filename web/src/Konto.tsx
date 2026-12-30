@@ -6,8 +6,8 @@ export type Ja = Profil;
 const KOMUNIKAT_SIEC = "Brak połączenia z kokpitem.";
 const KOMUNIKAT_OGOLNY = "Nie udało się. Sprawdź dane i spróbuj ponownie.";
 
-const stylBlad: CSSProperties = { color: "#A5201A" };
-const stylSzary: CSSProperties = { color: "#58616D" };
+const stylBlad: CSSProperties = { color: "var(--fail)" };
+const stylSzary: CSSProperties = { color: "var(--muted)" };
 const stylPole: CSSProperties = { display: "block", marginBottom: 12 };
 
 // Token w pamieci modulu: po przeladowaniu strony zawsze bierzemy nowy z "ja".

@@ -60,7 +60,7 @@ export function PanelRunu({
   }
 
   return (
-    <section aria-label="Panel runu" style={{ border: "1px solid #C9CFD6", borderRadius: 6, padding: 8, margin: "16px 0" }}>
+    <section aria-label="Panel runu" style={{ border: "1px solid var(--line-strong)", borderRadius: 6, padding: 8, margin: "16px 0" }}>
       <h2 style={{ fontSize: 16, margin: "0 0 8px" }}>Panel runu</h2>
       <div data-pomiar="koszt">Koszt: {pomiar(kroki, (k) => [k.cost_usd], napisKosztu)}</div>
       <div data-pomiar="tokeny">Tokeny: {pomiar(kroki, (k) => [k.tokens_in, k.tokens_out], String)}</div>
@@ -72,7 +72,7 @@ export function PanelRunu({
           </button>
         </p>
       ))}
-      {kopia && <p style={{ color: "#58616D" }}>{kopia}</p>}
+      {kopia && <p style={{ color: "var(--muted)" }}>{kopia}</p>}
       <PodgladArtefaktu runId={runId} stanRunnera={stanRunnera} />
       {(status === "running" || status === "waiting") &&
         (potwierdzam ? (
@@ -100,7 +100,7 @@ export function PanelRunu({
           </p>
         ))}
       {bladPrzerwania && (
-        <p role="alert" style={{ color: "#A5201A" }}>
+        <p role="alert" style={{ color: "var(--fail)" }}>
           {bladPrzerwania}
         </p>
       )}
@@ -140,18 +140,18 @@ function PodgladArtefaktu({ runId, stanRunnera }: { runId: string; stanRunnera: 
 
   return (
     <div style={{ marginTop: 8 }}>
-      {offline && <p style={{ color: "#58616D" }}>{KOMUNIKAT_ARTEFAKTY_OFFLINE}</p>}
+      {offline && <p style={{ color: "var(--muted)" }}>{KOMUNIKAT_ARTEFAKTY_OFFLINE}</p>}
       <label>
         Ścieżka artefaktu <input type="text" value={sciezka} onChange={(e) => setSciezka(e.target.value)} />
       </label>{" "}
       <button type="button" onClick={() => void pokaz()} disabled={offline || ladowanie || sciezka.trim() === ""} {...opisOffline(offline)}>
         {ladowanie ? "Wczytuję…" : "Pokaż artefakt"}
       </button>
-      {blad && <p style={{ color: "#A5201A" }}>Artefakt niedostępny: {blad}</p>}
+      {blad && <p style={{ color: "var(--fail)" }}>Artefakt niedostępny: {blad}</p>}
       {plik && (
         <>
-          {plik.text === "" && <p style={{ color: "#58616D" }}>Plik jest pusty.</p>}
-          {plik.truncated && <p style={{ color: "#8A5A00" }}>Pokazany tylko fragment; cały plik ma {plik.full_len} bajtów.</p>}
+          {plik.text === "" && <p style={{ color: "var(--muted)" }}>Plik jest pusty.</p>}
+          {plik.truncated && <p style={{ color: "var(--attention)" }}>Pokazany tylko fragment; cały plik ma {plik.full_len} bajtów.</p>}
           <pre style={{ whiteSpace: "pre-wrap", maxHeight: 300, overflow: "auto" }}>{plik.text}</pre>
         </>
       )}
