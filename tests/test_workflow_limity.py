@@ -44,7 +44,7 @@ def test_testy_w_ci_ida_przez_narzedzie_ktore_nazywa_zawieszony_test():
     ("wybor_testow", "oczekiwane_polecenie"),
     [
         ('-m "baza and not e2e"', 'python tools/testy.py --bez-postepu 600 -v -rs -m "baza and not e2e"'),
-        ("-m e2e", "python tools/testy.py --bez-postepu 600 -m e2e ${{ matrix.wybor }}"),
+        ("-m e2e", "python tools/testy.py --bez-postepu 600 -m e2e"),
     ],
 )
 def test_krok_testow_joba_e2e_ma_limit_na_pojedynczy_test_i_zachowuje_wybor_testow_i_wymog_bazy(
@@ -59,15 +59,7 @@ def test_krok_testow_joba_e2e_ma_limit_na_pojedynczy_test_i_zachowuje_wybor_test
     assert krok["env"]["COCKPIT_WYMAGAJ_BAZY"] == "1"
 
 
-def test_czesci_e2e_razem_obejmuja_kazdy_plik_dokladnie_raz():
-    czesci = {c["czesc"]: c["wybor"].split() for c in _workflow("ci.yml")["jobs"]["e2e-czesc"]["strategy"]["matrix"]["include"]}
-    assert set(czesci) == {"odbior", "reszta"}
-    # `reszta` pomija dokladnie te wzorce, ktore bierze `odbior`: kazdy inny plik, takze nowy, idzie w `reszta`
-    assert [w.replace("--ignore-glob=*/", "tests/") for w in czesci["reszta"]] == czesci["odbior"]
-    assert all(list(KORZEN.glob(w)) for w in czesci["odbior"])
-
-
-def test_wymagany_check_e2e_jest_zielony_tylko_po_sukcesie_obu_czesci():
+def test_wymagany_check_e2e_jest_zielony_tylko_po_sukcesie_wszystkich_czesci():
     job = _workflow("ci.yml")["jobs"]["e2e"]
     assert (job["needs"], job["if"]) == ("e2e-czesc", "always()")
     krok = job["steps"][0]
