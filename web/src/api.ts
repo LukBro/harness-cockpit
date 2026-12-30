@@ -25,3 +25,6 @@ export type ResetPrzyjety = Schemat["ResetPrzyjety"];
 export type UstawieniaPoczty = Schemat["UstawieniaPoczty"];
 export type PocztaTestowaWyslana = Schemat["PocztaTestowaWyslana"];
 export type PominiecieIn = Schemat["PominiecieIn"];
+export type NowyTokenRunnera = Schemat["NowyTokenRunnera"];
+export type TokenRunnera = Schemat["TokenRunnera"];
+export type TokenRunneraWydany = Schemat["TokenRunneraWydany"];
