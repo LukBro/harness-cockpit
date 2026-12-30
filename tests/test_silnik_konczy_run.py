@@ -184,6 +184,11 @@ CZYSTE = {
         "(KATALOG_ARTEFAKTOW / artefakt).as_posix", "_sciezka_artefaktu_wariantu",
     ),
     **_grupa(
+        "wpis do slownika w pamieci: skrot z bajtow, ktore silnik wlasnie zapisal, pod bezwzgledna "
+        "sciezka tego zapisu; nie dotyka dysku (HAR-272)",
+        "zglos_zapis_silnika",
+    ),
+    **_grupa(
         "konsensus wariantow (HAR-95): `_konsensus` sklada wynik z danych w pamieci, jego jedyna "
         "granica dysku to `_kopiuj_zwyciezce` (wpisana nizej); `rozstrzygnij` czyta werdykty, ale "
         "`werdykt` tlumaczy OSError i UnicodeDecodeError na brak glosu (tests/test_konsensus.py), "

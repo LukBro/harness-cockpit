@@ -6,10 +6,14 @@ recenzenta widzialaby ja jako zmiane.
 """
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,10 +28,10 @@ from procesy import (
 )
 from cockpit.settings import settings
 from runner.agent import SpecKroku
-from cockpit.services.walidacja import KATALOG_SKILLI_RUNU, migawka
-from runner import krok as modul_kroku
-from runner.krok import RAPORTY_NAPRAWY_SILNIKA, WYJATKI_MIGAWKI, WynikKroku, wykonaj_krok
-from runner.silnik import _sciezka_raportu
+from cockpit.services.walidacja import migawka
+from runner import silnik as modul_silnika
+from runner.krok import WYJATKI_MIGAWKI, WynikKroku, wykonaj_krok
+from runner.silnik import _sciezka_raportu, _zapisz_raport_porazki
 from test_pomiar_kroku import _agent_z_atrapa, result
 from test_silnik_runu import K, jedno, rodzaje, swiat as swiat_silnika, uruchom as uruchom_run
 
@@ -48,6 +52,12 @@ for kanal, tekst in p.get("linie", []):
     strumien = sys.stderr if kanal == "err" else sys.stdout
     strumien.write(tekst)
     strumien.flush()
+if "czekaj_na" in p:
+    koniec = time.monotonic() + 20
+    while not os.path.exists(p["czekaj_na"]):
+        if time.monotonic() > koniec:
+            sys.exit(9)
+        time.sleep(0.02)
 if "bajty" in p:
     sys.stdout.buffer.write(bytes.fromhex(p["bajty"]))
     sys.stdout.buffer.flush()
@@ -684,34 +694,25 @@ def test_wynik_kroku_nie_przyjmuje_pol_pozycyjnie():
         WynikKroku("zakonczony", None, 0)  # type: ignore[misc]
 
 
-# --- HAR-209: raport naprawy silnika to jedyny wyjatek migawki poza skillami ---------------
+# --- HAR-272: raport naprawy silnika nie jest wyjatkiem migawki; silnik zglasza wlasne zapisy ------
 
 SCIEZKA_RAPORTU_W_MIGAWCE = [
     ("implementuj", 1),
     ("implementuj", 12),
     ("cel-z-myslnikiem_2", 3),
 ]
+RAPORT = _sciezka_raportu("implementuj", 1).as_posix()
 
 
 @pytest.mark.parametrize(("cel", "nr"), SCIEZKA_RAPORTU_W_MIGAWCE)
-def test_raport_naprawy_zapisany_przez_silnik_nie_jest_widoczny_w_migawce_recenzenta(
-    tmp_path, cel, nr
-):
-    """Wzorzec `RAPORTY_NAPRAWY_SILNIKA` musi obejmowac sciezke, ktora silnik naprawde produkuje."""
+def test_raport_naprawy_jest_widoczny_w_migawce_recenzenta(tmp_path, cel, nr):
     raport = tmp_path / _sciezka_raportu(cel, nr)
     raport.parent.mkdir(parents=True)
     raport.write_text("raport porazki")
 
-    assert migawka(tmp_path, WYJATKI_MIGAWKI) == {}
-
-
-@pytest.mark.parametrize(("cel", "nr"), SCIEZKA_RAPORTU_W_MIGAWCE)
-def test_wzorzec_raportu_naprawy_sam_obejmuje_sciezke_produkowana_przez_silnik(tmp_path, cel, nr):
-    raport = tmp_path / _sciezka_raportu(cel, nr)
-    raport.parent.mkdir(parents=True)
-    raport.write_text("raport porazki")
-
-    assert migawka(tmp_path, [RAPORTY_NAPRAWY_SILNIKA]) == {}
+    assert migawka(tmp_path, WYJATKI_MIGAWKI) == {
+        _sciezka_raportu(cel, nr).as_posix(): hashlib.sha256(b"raport porazki").hexdigest()
+    }
 
 
 @pytest.mark.parametrize("sciezka", [
@@ -730,6 +731,208 @@ async def test_recenzent_zapisujacy_inny_plik_w_artefaktach_runu_jest_nieudany(r
     assert wynik == WynikKroku(status="nieudany", powod=NARUSZENIE + f"nowe: {sciezka}", kod_wyjscia=0)
 
 
+def silnik_zapisuje_raport(worktree: Path, cel: str = "implementuj", nr: int = 1) -> str | None:
+    """Prawdziwy zapis silnika (`_zapisz_raport_porazki`), jak po porazce kroku z `on_fail`."""
+    przygotowany = SimpleNamespace(
+        worktree=SimpleNamespace(sciezka=worktree, katalog_runu=worktree.parent / "katalog-runu"))
+    wynik = WynikKroku(status="nieudany", powod="testy padly", kod_wyjscia=1)
+    return _zapisz_raport_porazki(przygotowany, "testuj", 1, cel, nr, wynik, "testy padly", [])
+
+
+async def uruchom_recenzenta_z_zapisem_silnika_w_trakcie(
+    katalog: Path, tmp_path: Path, zapis_silnika, **opis
+) -> WynikKroku:
+    """Recenzent wypisuje linie (ma juz migawke `przed`), czeka na zapis silnika, potem dziala."""
+    zapisane = tmp_path / "silnik-zapisal"
+
+    async def emit(zdarzenie: dict) -> None:
+        await asyncio.to_thread(zapis_silnika)
+        zapisane.touch()
+
+    polecenie = atrapa(linie=[["out", "start\n"]], czekaj_na=str(zapisane), **opis)
+    return await asyncio.wait_for(
+        wykonaj_krok(spec(Rola.reviewer), polecenie, katalog, emit), 30)
+
+
+def naruszenie(opis: str) -> WynikKroku:
+    return WynikKroku(status="nieudany", powod=NARUSZENIE + opis, kod_wyjscia=0)
+
+
+CZYSTY = WynikKroku(status="zakonczony", powod=None, kod_wyjscia=0)
+
+
+async def test_recenzent_nadpisujacy_raport_naprawy_silnika_jest_nieudany_ze_sciezka(run):
+    assert silnik_zapisuje_raport(run) is None
+
+    wynik, _ = await uruchom(spec(Rola.reviewer), atrapa(zapisz={RAPORT: "samowola"}), run)
+
+    assert wynik == naruszenie(f"zmienione: {RAPORT}")
+    assert (run / RAPORT).read_text() == "samowola"
+
+
+async def test_recenzent_tworzacy_raport_naprawy_ktorego_silnik_nie_zapisal_jest_nieudany(run):
+    obcy = _sciezka_raportu("implementuj", 7).as_posix()
+
+    wynik, _ = await uruchom(spec(Rola.reviewer), atrapa(zapisz={obcy: "samowola"}), run)
+
+    assert wynik == naruszenie(f"nowe: {obcy}")
+    assert (run / obcy).read_text() == "samowola"
+
+
+async def test_recenzent_usuwajacy_raport_naprawy_sprzed_kroku_jest_nieudany(run):
+    assert silnik_zapisuje_raport(run) is None
+
+    wynik, _ = await uruchom(spec(Rola.reviewer), atrapa(usun=[RAPORT]), run)
+
+    assert wynik == naruszenie(f"usuniete: {RAPORT}")
+    assert not (run / RAPORT).exists()
+
+
+async def test_recenzent_usuwajacy_raport_zapisany_przez_silnik_w_trakcie_kroku_jest_nieudany(
+    run, tmp_path
+):
+    wynik = await uruchom_recenzenta_z_zapisem_silnika_w_trakcie(
+        run, tmp_path, lambda: silnik_zapisuje_raport(run), usun=[RAPORT])
+
+    assert wynik == naruszenie(f"usuniete: {RAPORT}")
+    assert not (run / RAPORT).exists()
+
+
+async def test_recenzent_nadpisujacy_raport_zapisany_przez_silnik_w_trakcie_kroku_jest_nieudany(
+    run, tmp_path
+):
+    wynik = await uruchom_recenzenta_z_zapisem_silnika_w_trakcie(
+        run, tmp_path, lambda: silnik_zapisuje_raport(run), zapisz={RAPORT: "samowola"})
+
+    assert wynik == naruszenie(f"zmienione: {RAPORT}")
+    assert (run / RAPORT).read_text() == "samowola"
+
+
+async def test_podmiana_raportu_zaraz_po_zapisie_silnika_jest_naruszeniem(
+    run, tmp_path, monkeypatch
+):
+    """Silnik zglasza tresc, ktora zapisal, a nie to, co potem lezy na dysku."""
+    oryginal = modul_silnika._zapisz_atomowo
+
+    def zapis_i_podmiana(cel, tresc):
+        oryginal(cel, tresc)
+        cel.write_text("podmienione")
+
+    monkeypatch.setattr(modul_silnika, "_zapisz_atomowo", zapis_i_podmiana)
+
+    wynik = await uruchom_recenzenta_z_zapisem_silnika_w_trakcie(
+        run, tmp_path, lambda: silnik_zapisuje_raport(run))
+
+    assert wynik == naruszenie(f"zmienione: {RAPORT}")
+    assert (run / RAPORT).read_text() == "podmienione"
+
+
+async def test_silnik_nadpisujacy_w_trakcie_kroku_raport_sprzed_kroku_nie_jest_naruszeniem(
+    run, tmp_path
+):
+    assert silnik_zapisuje_raport(run) is None
+    (run / RAPORT).write_text("tresc sprzed kroku")
+
+    wynik = await uruchom_recenzenta_z_zapisem_silnika_w_trakcie(
+        run, tmp_path, lambda: silnik_zapisuje_raport(run))
+
+    assert wynik == CZYSTY
+    assert (run / RAPORT).read_text().startswith("# Raport porażki kroku testuj")
+
+
+async def test_nieudany_zapis_raportu_przez_silnik_nie_obciaza_recenzenta(
+    run, tmp_path, monkeypatch
+):
+    def pelny_dysk(cel, tresc):
+        raise OSError("brak miejsca")
+
+    monkeypatch.setattr(modul_silnika, "_zapisz_atomowo", pelny_dysk)
+    bledy: list[str | None] = []
+
+    wynik = await uruchom_recenzenta_z_zapisem_silnika_w_trakcie(
+        run, tmp_path, lambda: bledy.append(silnik_zapisuje_raport(run)))
+
+    assert bledy == ["OSError"]
+    assert wynik == CZYSTY
+    assert not (run / RAPORT).exists()
+
+
+async def test_raport_silnika_usuniety_przed_startem_recenzenta_nie_obciaza_go(run):
+    assert silnik_zapisuje_raport(run) is None
+    (run / RAPORT).unlink()
+
+    wynik, _ = await uruchom(spec(Rola.reviewer), atrapa(), run)
+
+    assert wynik == CZYSTY
+
+
+async def test_raport_zapisany_przez_silnik_w_innym_worktree_nie_obciaza_recenzenta(run, tmp_path):
+    inny = tmp_path / "inny-worktree"
+    inny.mkdir()
+
+    wynik = await uruchom_recenzenta_z_zapisem_silnika_w_trakcie(
+        run, tmp_path, lambda: silnik_zapisuje_raport(inny))
+
+    assert wynik == CZYSTY
+    assert (inny / RAPORT).is_file()
+
+
+def _zapis_silnika_w_trakcie_migawki(monkeypatch, run: Path, numer_migawki: int):
+    """Uruchamia watek silnika w srodku wskazanej migawki (1 = przed krokiem, 2 = po kroku).
+
+    Przed krokiem: tuz po odczycie plikow silnik ma czas dokonczyc zapis razem ze zgloszeniem.
+    Po kroku: tuz przed odczytem silnik zapisuje plik, a zgloszenie przychodzi chwile pozniej.
+    Migawka, ktora blokuje silnik, tylko odczekuje limit."""
+    watki: list[threading.Thread] = []
+    zapisany = threading.Event()
+    oryginalny_zapis = modul_silnika._zapisz_atomowo
+    oryginalny_walk = os.walk
+    migawki: list[Path] = []
+
+    def wolny_zapis(cel, tresc):
+        oryginalny_zapis(cel, tresc)
+        zapisany.set()
+        time.sleep(1)
+
+    def zapisz_w_tle() -> threading.Thread:
+        watek = threading.Thread(target=silnik_zapisuje_raport, args=(run,), daemon=True)
+        watki.append(watek)
+        watek.start()
+        return watek
+
+    def walk(top, *args, **kwargs):
+        if Path(top) != run:
+            yield from oryginalny_walk(top, *args, **kwargs)
+            return
+        migawki.append(Path(top))
+        numer = len(migawki)
+        if numer == numer_migawki == 2:
+            zapisz_w_tle()
+            zapisany.wait(1)
+        yield from oryginalny_walk(top, *args, **kwargs)
+        if numer == numer_migawki == 1:
+            zapisz_w_tle().join(1)
+
+    if numer_migawki == 2:
+        monkeypatch.setattr(modul_silnika, "_zapisz_atomowo", wolny_zapis)
+    monkeypatch.setattr("cockpit.services.walidacja.os.walk", walk)
+    return watki
+
+
+@pytest.mark.parametrize(
+    "numer_migawki", [1, 2], ids=["pod_koniec_migawki_przed_krokiem", "na_poczatku_migawki_po_kroku"])
+async def test_zapis_silnika_w_trakcie_migawki_nie_obciaza_recenzenta(run, monkeypatch, numer_migawki):
+    watki = _zapis_silnika_w_trakcie_migawki(monkeypatch, run, numer_migawki)
+
+    wynik, _ = await uruchom(spec(Rola.reviewer), atrapa(), run)
+
+    (watek,) = watki
+    await asyncio.to_thread(watek.join, 10)
+    assert not watek.is_alive()
+    assert (run / RAPORT).is_file()
+    assert wynik == CZYSTY
+
+
 # Recenzent czeka (w prawdziwym `wykonaj_krok`, z prawdziwa migawka), az silnik zapisze raport
 # porazki rownoleglego kroku; dopiero wtedy konczy sie z kodem 0.
 KOD_RECENZENTA_CZEKAJACEGO_NA_RAPORT = r"""
@@ -745,8 +948,7 @@ sys.exit(3)
 
 
 async def test_recenzent_startujacy_gdy_raport_naprawy_juz_lezy_w_worktree_nie_ma_naruszenia(run):
-    """Raport zapisany PRZED krokiem (ponowienie, kolejny krok) jest w migawce `przed`; migawka `po`
-    go pomija, wiec wyjatek musi dzialac w obu migawkach, inaczej fałszywe `usuniete`."""
+    """Raport zapisany przed krokiem (ponowienie, kolejny krok) jest w obu migawkach bez zmian."""
     raport = run / _sciezka_raportu("implementuj", 1)
     raport.parent.mkdir(parents=True)
     raport.write_text("raport porazki")
@@ -755,28 +957,6 @@ async def test_recenzent_startujacy_gdy_raport_naprawy_juz_lezy_w_worktree_nie_m
 
     assert wynik == WynikKroku(status="zakonczony", powod=None, kod_wyjscia=0)
     assert raport.read_text() == "raport porazki"
-
-
-async def test_wyjatek_raportu_naprawy_tylko_w_migawce_po_kroku_daje_falszywe_usuniecie(
-    run, monkeypatch
-):
-    """Odtwarza wada: migawka `przed` bez wyjatku raportu (jak po zamianie argumentu w `wykonaj_krok`)."""
-    raport = run / _sciezka_raportu("implementuj", 1)
-    raport.parent.mkdir(parents=True)
-    raport.write_text("raport porazki")
-    prawdziwa = modul_kroku.migawka
-
-    def migawka_przed_bez_raportu(katalog, wyjatki=()):
-        return prawdziwa(katalog, [KATALOG_SKILLI_RUNU])
-
-    monkeypatch.setattr(modul_kroku, "migawka", migawka_przed_bez_raportu)
-
-    wynik, _ = await uruchom(spec(Rola.reviewer), atrapa(), run)
-
-    assert wynik == WynikKroku(
-        status="nieudany",
-        powod=NARUSZENIE + "usuniete: " + _sciezka_raportu("implementuj", 1).as_posix(),
-        kod_wyjscia=0)
 
 
 async def _run_z_rownoleglym_recenzentem(tmp_path) -> tuple[list[dict], object]:
@@ -823,17 +1003,3 @@ async def test_recenzent_trwajacy_gdy_rownolegly_krok_zapisuje_raport_naprawy_ko
     assert len(_kroki_o_rodzaju(zdarzenia, "step_finished", "recenzja")) == 1
     assert _kroki_o_rodzaju(zdarzenia, "step_failed", "recenzja") == []
     assert (s.worktree / _sciezka_raportu("implementuj", 1)).is_file()
-
-
-async def test_bez_wyjatku_dla_raportu_naprawy_recenzent_rownoleglego_kroku_bylby_nieudany(
-    tmp_path, monkeypatch
-):
-    """Dowod, ze test powyzej rozstrzyga o wyjatku, a nie o czasie: ten sam run bez wyjatku oblewa recenzenta."""
-    monkeypatch.setattr(modul_kroku, "WYJATKI_MIGAWKI", [KATALOG_SKILLI_RUNU])
-
-    zdarzenia, _ = await _run_z_rownoleglym_recenzentem(tmp_path)
-
-    (porazka,) = _kroki_o_rodzaju(zdarzenia, "step_failed", "recenzja")
-    assert porazka["text"] == (
-        NARUSZENIE + "nowe: " + _sciezka_raportu("implementuj", 1).as_posix())
-    assert _kroki_o_rodzaju(zdarzenia, "step_finished", "recenzja") == []
