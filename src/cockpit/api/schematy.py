@@ -172,6 +172,7 @@ class ZdarzenieRunu(BaseModel):
     text: str
     step_id: str
     agent_type: str
+    agent_id: str               # "" = zdarzenie bez subagenta (HAR-213)
     text_truncated: bool
     text_full_len: int | None   # brak pomiaru pełnej długości to null, nigdy 0
     at: datetime                # czas zapisu zdarzenia w UTC (HAR-121: „kto i kiedy” w odbiorze)
@@ -217,6 +218,13 @@ class RunNaLiscie(BaseModel):
     status: RunStatus
     created_at: str
     project_id: str | None
+    ticket_id: str | None
+
+
+class KrokGrafu(BaseModel):
+    """Zaleznosci kroku z definicji zapisanej w katalogu runu (HAR-213)."""
+    id: str
+    needs: list[str]
 
 
 class Projekt(BaseModel):

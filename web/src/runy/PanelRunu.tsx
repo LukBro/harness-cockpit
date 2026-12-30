@@ -1,0 +1,160 @@
+import { useState } from "react";
+import { fetchZSesja } from "../Konto";
+import type { Artefakt, KrokRunu } from "../api";
+import { opisOffline, type StanRunnera } from "../WidokRunu";
+
+const NIERAPORTOWANE = "nieraportowane";
+const KOMUNIKAT_ARTEFAKTY_OFFLINE = "Artefakty niedostępne: runner offline";
+
+// Suma po wierszach krokow. Brak pomiaru to nigdy 0; czesciowy pomiar nie udaje kosztu calego runu.
+function pomiar(kroki: KrokRunu[], wartosci: (k: KrokRunu) => (number | null)[], napis: (suma: number) => string): string {
+  const znane: number[] = [];
+  let brak = false;
+  for (const k of kroki) {
+    for (const w of wartosci(k)) {
+      if (w != null) znane.push(w);
+      else if (k.status !== "skipped") brak = true;
+    }
+  }
+  if (znane.length === 0) return NIERAPORTOWANE;
+  const suma = napis(znane.reduce((a, b) => a + b, 0));
+  return brak ? `${suma} + ${NIERAPORTOWANE} (część kroków)` : suma;
+}
+
+// Kwota ponizej centa nie moze wygladac jak zmierzone zero.
+const napisKosztu = (suma: number) => `$${suma.toFixed(suma > 0 && suma < 0.01 ? 4 : 2)}`;
+
+// session_id przychodzi od runnera, a komenda trafia do terminala: tylko bezpieczne znaki,
+// i bez "-" na poczatku, bo CLI przeczytaloby go jako flage.
+const BEZPIECZNA_SESJA = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+export function PanelRunu({
+  runId,
+  status,
+  kroki,
+  stanRunnera,
+  przerwij,
+  przerywam,
+  bladPrzerwania,
+}: {
+  runId: string;
+  status: string;
+  kroki: KrokRunu[];
+  stanRunnera: StanRunnera;
+  przerwij: () => void;
+  przerywam: boolean;
+  bladPrzerwania: string | null;
+}) {
+  const [potwierdzam, setPotwierdzam] = useState(false);
+  const [kopia, setKopia] = useState<string | null>(null);
+  const sesje = [...new Set(kroki.map((k) => k.session_id))].filter((s): s is string => !!s && BEZPIECZNA_SESJA.test(s));
+
+  async function kopiuj(komenda: string) {
+    try {
+      // poza https i localhost navigator.clipboard nie istnieje: tez trafia do catch
+      await navigator.clipboard.writeText(komenda);
+      setKopia("Skopiowano.");
+    } catch {
+      setKopia("Nie można skopiować automatycznie. Zaznacz komendę i skopiuj ją ręcznie.");
+    }
+  }
+
+  return (
+    <section aria-label="Panel runu" style={{ border: "1px solid #C9CFD6", borderRadius: 6, padding: 8, margin: "16px 0" }}>
+      <h2 style={{ fontSize: 16, margin: "0 0 8px" }}>Panel runu</h2>
+      <div data-pomiar="koszt">Koszt: {pomiar(kroki, (k) => [k.cost_usd], napisKosztu)}</div>
+      <div data-pomiar="tokeny">Tokeny: {pomiar(kroki, (k) => [k.tokens_in, k.tokens_out], String)}</div>
+      {sesje.map((sesja) => (
+        <p key={sesja}>
+          <code>{`claude --resume ${sesja}`}</code>{" "}
+          <button type="button" onClick={() => void kopiuj(`claude --resume ${sesja}`)}>
+            Kopiuj komendę
+          </button>
+        </p>
+      ))}
+      {kopia && <p style={{ color: "#58616D" }}>{kopia}</p>}
+      <PodgladArtefaktu runId={runId} stanRunnera={stanRunnera} />
+      {(status === "running" || status === "waiting") &&
+        (potwierdzam ? (
+          <p>
+            Przerwać ten run? Tego nie można cofnąć.{" "}
+            <button
+              type="button"
+              disabled={przerywam}
+              onClick={() => {
+                setPotwierdzam(false);
+                przerwij();
+              }}
+            >
+              Potwierdź przerwanie
+            </button>{" "}
+            <button type="button" onClick={() => setPotwierdzam(false)}>
+              Rezygnuję
+            </button>
+          </p>
+        ) : (
+          <p>
+            <button type="button" disabled={przerywam} onClick={() => setPotwierdzam(true)}>
+              Przerwij run
+            </button>
+          </p>
+        ))}
+      {bladPrzerwania && (
+        <p role="alert" style={{ color: "#A5201A" }}>
+          {bladPrzerwania}
+        </p>
+      )}
+    </section>
+  );
+}
+
+// API nie ma listy artefaktow, wiec czlowiek podaje sciezke w katalogu runu.
+function PodgladArtefaktu({ runId, stanRunnera }: { runId: string; stanRunnera: StanRunnera }) {
+  const offline = stanRunnera === "offline";
+  const [sciezka, setSciezka] = useState("workflow.yaml");
+  const [plik, setPlik] = useState<Artefakt | null>(null);
+  const [blad, setBlad] = useState<string | null>(null);
+  const [ladowanie, setLadowanie] = useState(false);
+
+  async function pokaz() {
+    setPlik(null);
+    setBlad(null);
+    const czesci = sciezka.trim().split("/");
+    // encodeURIComponent nie koduje kropek: "." i ".." przegladarka zwinelaby na inna trase.
+    if (czesci.some((c) => c === "." || c === "..")) {
+      setBlad("Ścieżka nie może zawierać „.” ani „..”.");
+      return;
+    }
+    setLadowanie(true);
+    try {
+      const r = await fetchZSesja(`/api/runs/${encodeURIComponent(runId)}/artifacts/${czesci.map(encodeURIComponent).join("/")}`);
+      const dane = await r.json().catch(() => null);
+      if (r.ok && typeof dane?.text === "string") setPlik(dane as Artefakt);
+      else setBlad(typeof dane?.detail === "string" ? dane.detail : `błąd ${r.status}`);
+    } catch {
+      setBlad("kokpit nie odpowiada");
+    } finally {
+      setLadowanie(false);
+    }
+  }
+
+  return (
+    <div style={{ marginTop: 8 }}>
+      {offline && <p style={{ color: "#58616D" }}>{KOMUNIKAT_ARTEFAKTY_OFFLINE}</p>}
+      <label>
+        Ścieżka artefaktu <input type="text" value={sciezka} onChange={(e) => setSciezka(e.target.value)} />
+      </label>{" "}
+      <button type="button" onClick={() => void pokaz()} disabled={offline || ladowanie || sciezka.trim() === ""} {...opisOffline(offline)}>
+        {ladowanie ? "Wczytuję…" : "Pokaż artefakt"}
+      </button>
+      {blad && <p style={{ color: "#A5201A" }}>Artefakt niedostępny: {blad}</p>}
+      {plik && (
+        <>
+          {plik.text === "" && <p style={{ color: "#58616D" }}>Plik jest pusty.</p>}
+          {plik.truncated && <p style={{ color: "#8A5A00" }}>Pokazany tylko fragment; cały plik ma {plik.full_len} bajtów.</p>}
+          <pre style={{ whiteSpace: "pre-wrap", maxHeight: 300, overflow: "auto" }}>{plik.text}</pre>
+        </>
+      )}
+    </div>
+  );
+}

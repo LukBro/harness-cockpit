@@ -959,6 +959,7 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("GET", "/api/workflows/{name}/validate"): {"kontekst_sesji"},
         ("POST", "/api/workflows/{name}/run"): {"kontekst_sesji"},   # HAR-182
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"): {"kontekst_sesji"},   # HAR-182
+        ("GET", "/api/runs/{run_id}/graf"): {"kontekst_sesji"},                  # HAR-213
         ("POST", "/api/konto/wyloguj"): {"kontekst_sesji"},
         ("POST", "/api/konto/wyloguj-wszedzie"): {"kontekst_sesji"},
         ("POST", "/api/konto/haslo"): {"kontekst_sesji"},
@@ -1010,6 +1011,7 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("GET", "/api/workflows/{name}/validate"),
         ("POST", "/api/workflows/{name}/run"),
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"),
+        ("GET", "/api/runs/{run_id}/graf"),       # HAR-213
         ("GET", "/api/tickety"),
         ("GET", "/api/tickety/{id_ticketu:path}"),
         ("POST", "/api/konto/rejestracja"),

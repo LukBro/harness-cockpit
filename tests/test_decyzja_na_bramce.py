@@ -859,7 +859,8 @@ async def test_decyzja_jest_publikowana_na_szynie_dla_przegladarki(swiat):
     assert opublikowane["text_full_len"] == len("reject: nie teraz")
     assert opublikowane["at"].endswith("+00:00")     # czas zdarzenia w UTC (HAR-121)
     assert set(opublikowane) == {"seq", "kind", "text", "step_id", "text_truncated", "text_full_len",
-                                 "at"}
+                                 "at", "agent_id", "agent_type"}
+    assert (opublikowane["agent_id"], opublikowane["agent_type"]) == ("", "")
     assert kolejka.empty()
 
 

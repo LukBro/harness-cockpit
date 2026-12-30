@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { fetchZSesja, Konto, odswiezSesje, PanelKonta, ustawPowrotDoLogowania, ustawToken, wytnijTokenResetu } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
+import { ListaRunow } from "./runy/ListaRunow";
 import type { Katalog, RunnerZespolu } from "./api";
 import { KOMUNIKAT_SIEC, opisOffline, PODPOWIEDZ_OFFLINE_ID, PODPOWIEDZ_OFFLINE, WidokRunu, type StanRunnera } from "./WidokRunu";
 
@@ -134,13 +135,26 @@ export function App() {
 // Osobny komponent, bo hook stanu runnera nie moze stac za wczesnymi return w App.
 function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; rola: string; poWygasnieciuSesji: () => void }) {
   const stanRunnera = useStanRunnera();
-  const [widok, setWidok] = useState<"run" | "ustawienia">("run");
+  const [widok, setWidok] = useState<"run" | "runy" | "ustawienia">("run");
+  // Obiekt, nie napis: ponowny wybor tego samego runu tez ma go otworzyc.
+  const [wybrany, setWybrany] = useState<{ id: string }>();
+  function otworzRun(id: string) {
+    window.history.pushState(null, "", `?run=${encodeURIComponent(id)}`);
+    setWybrany({ id });
+    setWidok("run");
+  }
   return (
-    <>
+    // Dlugie identyfikatory i sciezki lamia sie zamiast rozpychac strone na telefonie (HAR-213).
+    <div style={{ overflowWrap: "anywhere" }}>
+      {/* Na szerokim ekranie tabele zostaja przy zwyklym lamaniu: "anywhere" scisneloby ich kolumny. */}
+      <style>{"#root input, #root select, #root textarea { max-width: 100%; } @media (min-width: 600px) { #root table { overflow-wrap: normal; } }"}</style>
       <PanelKonta email={email} />
       <nav style={{ fontFamily: "system-ui", maxWidth: 720, margin: "16px auto 0" }}>
         <button type="button" onClick={() => setWidok("run")} aria-pressed={widok === "run"}>
           Run
+        </button>{" "}
+        <button type="button" onClick={() => setWidok("runy")} aria-pressed={widok === "runy"}>
+          Runy
         </button>{" "}
         <button type="button" onClick={() => setWidok("ustawienia")} aria-pressed={widok === "ustawienia"}>
           Ustawienia
@@ -149,12 +163,13 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
       {/* Run zostaje zamontowany (strumien zdarzen, formularz): ukrywamy stylem. */}
       <div style={{ display: widok === "run" ? "block" : "none" }}>
         {stanRunnera === "offline" && <PasekTrybuOdczytu />}
-        <WidokRunu poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} naUstawienia={() => setWidok("ustawienia")} />
+        <WidokRunu poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} naUstawienia={() => setWidok("ustawienia")} wybranyRun={wybrany} />
         <Definicje stanRunnera={stanRunnera} />
         <PanelRunnerow />
       </div>
+      {widok === "runy" && <ListaRunow onOtworz={otworzRun} />}
       {widok === "ustawienia" && <Ustawienia rola={rola} />}
-    </>
+    </div>
   );
 }
 

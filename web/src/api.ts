@@ -34,3 +34,7 @@ export type TicketRunuWklejony = Schemat["TicketRunuWklejony"];
 export type NowyTokenRunnera = Schemat["NowyTokenRunnera"];
 export type TokenRunnera = Schemat["TokenRunnera"];
 export type TokenRunneraWydany = Schemat["TokenRunneraWydany"];
+export type RunNaLiscie = Schemat["RunNaLiscie"];
+export type KrokGrafu = Schemat["KrokGrafu"];
+export type Artefakt = Schemat["Artefakt"];
+export type RunAnulowany = Schemat["RunAnulowany"];
