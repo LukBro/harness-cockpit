@@ -30,3 +30,6 @@ export type SkrotTicketu = Schemat["SkrotTicketu"];
 export type TicketPobrany = Schemat["TicketPobrany"];
 export type TicketRunuZProjektu = Schemat["TicketRunuZProjektu"];
 export type TicketRunuWklejony = Schemat["TicketRunuWklejony"];
+export type NowyTokenRunnera = Schemat["NowyTokenRunnera"];
+export type TokenRunnera = Schemat["TokenRunnera"];
+export type TokenRunneraWydany = Schemat["TokenRunneraWydany"];
