@@ -1,0 +1,7 @@
+{"session_id": "00000000-0000-4000-8000-000000000000", "cwd": "/work/projekt", "hook_event_name": "SessionStart", "source": "startup"}
+{"session_id": "00000000-0000-4000-8000-000000000000", "cwd": "/work/projekt", "agent_id": "a427b1d9f2bd0d363", "agent_type": "Explore", "hook_event_name": "SubagentStart"}
+{"session_id": "00000000-0000-4000-8000-000000000000", "cwd": "/work/projekt", "agent_id": "add7cc9a0517e751d", "agent_type": "general-purpose", "hook_event_name": "SubagentStart"}
+{"session_id": "00000000-0000-4000-8000-000000000000", "cwd": "/work/projekt", "agent_id": "a427b1d9f2bd0d363", "agent_type": "Explore", "hook_event_name": "SubagentStop"}
+{"session_id": "00000000-0000-4000-8000-000000000000", "cwd": "/work/projekt", "agent_id": "add7cc9a0517e751d", "agent_type": "general-purpose", "hook_event_name": "SubagentStop"}
+{"session_id": "00000000-0000-4000-8000-000000000000", "cwd": "/work/projekt", "hook_event_name": "Stop"}
+{"session_id": "00000000-0000-4000-8000-000000000000", "cwd": "/work/projekt", "hook_event_name": "SessionEnd", "reason": "other"}

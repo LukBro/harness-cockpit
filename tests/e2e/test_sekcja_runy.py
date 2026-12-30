@@ -23,6 +23,15 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from procesy import grupa_istnieje, uruchom_proces_sync, zabij_grupe, zakoncz_proces_sync
+from runner.hooks import do_wysylki
+from test_strumien_subagenta import (
+    ALFA,
+    BETA,
+    NAGRANIE,
+    hooki_subagentow,
+    nagranie_bez_powiazania,
+    przepusc_nagranie,
+)
 
 pytestmark = [pytest.mark.e2e, pytest.mark.baza]
 
@@ -413,6 +422,73 @@ def test_krok_bez_subagentow_nie_ma_wierszy_subagentow(
 
     expect(page.locator(KROK)).to_have_count(2, timeout=LIMIT_MS)
     expect(page.locator(SUBAGENT)).to_have_count(0)
+
+
+# --- HAR-276: proza subagenta w jego strumieniu --------------------------------------------------
+
+BRAK_TRESCI = "Nie zarejestrowano treści tego subagenta"
+PROZA_ALFY = "I'll read the file at that absolute path."
+PROZA_BETY = "I'll read b.txt from the proj directory"
+
+
+def _wyslij_przebieg_z_subagentami(adres, token, run_id, tmp_path, nagranie=NAGRANIE) -> list[dict]:
+    """Jak runner: hooki subagentow przez `do_wysylki`, proza przez prawdziwy `wykonaj_krok`.
+
+    Agent kroku ma agent_id rowny step_id, wiec nie dostaje wlasnego wiersza subagenta.
+    """
+    with ThreadPoolExecutor(max_workers=1) as pula:     # playwright trzyma petle w watku testu
+        proza = pula.submit(lambda: asyncio.run(przepusc_nagranie(
+            tmp_path, nagranie, run_id=run_id, step_id="przeglad", agent_id="przeglad",
+        ))).result(timeout=90)
+    hooki = [
+        do_wysylki({"event": h["hook_event_name"], "agent_id": h["agent_id"],
+                    "agent_type": h.get("agent_type")}, run_id, "przeglad")
+        for h in hooki_subagentow()]
+    _zdarzenie(adres, token, run_id, "przeglad", "step_started", agent_id="przeglad")
+    for zdarzenie in [*hooki, *proza]:
+        pola = dict(zdarzenie)
+        _zdarzenie(adres, token, pola.pop("run_id"), pola.pop("step_id"), pola.pop("kind"),
+                   tekst=pola.pop("text"), **pola)
+    return proza
+
+
+def test_strumien_subagenta_pokazuje_jego_proze_z_nagrania_agenta(
+    runner_online, zalogowana_strona, adres_kokpitu, token_runnera, tmp_path
+):
+    page = zalogowana_strona
+    run_id = _run()
+    _wyslij_przebieg_z_subagentami(adres_kokpitu, token_runnera, run_id, tmp_path)
+    _otworz_run(page, adres_kokpitu, run_id)
+    expect(page.locator(SUBAGENT)).to_have_count(2, timeout=LIMIT_MS)
+
+    for agent, swoja, cudza in ((ALFA, PROZA_ALFY, PROZA_BETY), (BETA, PROZA_BETY, PROZA_ALFY)):
+        page.locator(f"{SUBAGENT}[data-subagent='{agent}']").click()
+        strumien = _strumien(page, agent)
+        expect(strumien).to_contain_text(swoja, timeout=LIMIT_MS)
+        expect(strumien).not_to_contain_text(cudza)
+        expect(strumien).not_to_contain_text("Main step")
+        expect(strumien).not_to_contain_text(BRAK_TRESCI)
+
+
+def test_subagent_bez_zarejestrowanej_prozy_ma_komunikat_i_nadal_widoczne_hooki(
+    runner_online, zalogowana_strona, adres_kokpitu, token_runnera, tmp_path
+):
+    page = zalogowana_strona
+    run_id = _run()
+    proza = _wyslij_przebieg_z_subagentami(
+        adres_kokpitu, token_runnera, run_id, tmp_path, nagranie_bez_powiazania(tmp_path))
+    assert {z["agent_id"] for z in proza} == {"przeglad"}
+    # hook z niepustym tekstem: to nadal nie jest tresc subagenta
+    _zdarzenie(adres_kokpitu, token_runnera, run_id, "przeglad", "hook:PreToolUse",
+               tekst="Read", agent_id=ALFA)
+    _otworz_run(page, adres_kokpitu, run_id)
+
+    page.locator(f"{SUBAGENT}[data-subagent='{ALFA}']").click()
+
+    strumien = _strumien(page, ALFA)
+    expect(strumien).to_contain_text(BRAK_TRESCI, timeout=LIMIT_MS)
+    expect(strumien.locator("summary")).to_have_text(["SubagentStart", "SubagentStop", "PreToolUse"])
+    expect(strumien).not_to_contain_text(PROZA_ALFY)
 
 
 # --- AC3: rownolegle kroki -----------------------------------------------------------------------
