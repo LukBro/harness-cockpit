@@ -280,15 +280,27 @@ def test_host_bez_nadawcy_to_poczta_niedzialajaca_z_powodem_o_nadawcy(
     assert stan.powod == POWOD_BRAK_NADAWCY
 
 
+@pytest.mark.parametrize("haslo", [None, SecretStr("")], ids=["brak_hasla", "puste_haslo"])
 def test_uzytkownik_smtp_bez_hasla_to_poczta_niedzialajaca_z_powodem_o_hasle(
-    poczta_skonfigurowana, monkeypatch,
+    poczta_skonfigurowana, monkeypatch, haslo,
 ):
-    monkeypatch.setattr(settings, "smtp_haslo", None)
+    monkeypatch.setattr(settings, "smtp_haslo", haslo)
 
     stan = poczta.stan()
 
     assert stan.skonfigurowana is False
     assert stan.powod == POWOD_BRAK_HASLA
+
+
+def test_pusta_zmienna_z_haslem_smtp_to_poczta_niedzialajaca_z_powodem_o_hasle(
+    poczta_skonfigurowana, monkeypatch,
+):
+    monkeypatch.setenv("COCKPIT_SMTP_HASLO", "")
+    haslo = Settings(_env_file=None).smtp_haslo
+    assert haslo == SecretStr("")                          # pusta zmienna to pusty sekret, nie None
+    monkeypatch.setattr(settings, "smtp_haslo", haslo)
+
+    assert poczta.stan() == poczta.StanPoczty(False, POWOD_BRAK_HASLA)
 
 
 def test_haslo_smtp_bez_uzytkownika_nie_przeszkadza_poczta_jest_skonfigurowana(
@@ -299,13 +311,15 @@ def test_haslo_smtp_bez_uzytkownika_nie_przeszkadza_poczta_jest_skonfigurowana(
     assert poczta.stan() == poczta.StanPoczty(True, None)
 
 
-@pytest.mark.parametrize(("pole", "powod"), [
-    ("smtp_nadawca", POWOD_BRAK_NADAWCY), ("smtp_haslo", POWOD_BRAK_HASLA)],
-    ids=["brak_nadawcy", "brak_hasla"])
+@pytest.mark.parametrize(("pole", "wartosc", "powod"), [
+    ("smtp_nadawca", None, POWOD_BRAK_NADAWCY),
+    ("smtp_haslo", None, POWOD_BRAK_HASLA),
+    ("smtp_haslo", SecretStr(""), POWOD_BRAK_HASLA)],
+    ids=["brak_nadawcy", "brak_hasla", "puste_haslo"])
 async def test_wyslij_w_stanie_niedzialajacym_rzuca_powod_stanu_i_nie_laczy_sie_z_serwerem(
-    poczta_skonfigurowana, atrapa_smtp, monkeypatch, pole, powod,
+    poczta_skonfigurowana, atrapa_smtp, monkeypatch, pole, wartosc, powod,
 ):
-    monkeypatch.setattr(settings, pole, None)
+    monkeypatch.setattr(settings, pole, wartosc)
 
     with pytest.raises(BladPoczty) as wyjatek:
         await poczta.wyslij("odbiorca@example.com", "T", "X")
