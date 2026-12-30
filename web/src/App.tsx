@@ -80,6 +80,16 @@ export function App() {
     };
   }, []);
 
+  // Link wklejony w otwarta karte zmienia tylko fragment (bez przeladowania modulu).
+  useEffect(() => {
+    const poZmianieFragmentu = () => {
+      const token = wytnijTokenResetu();
+      if (token !== null) setTokenResetu(token);
+    };
+    window.addEventListener("hashchange", poZmianieFragmentu);
+    return () => window.removeEventListener("hashchange", poZmianieFragmentu);
+  }, []);
+
   // Sesja wygasla w trakcie strumienia runu: czysty token CSRF i ekran logowania z komunikatem.
   function poWygasnieciuSesji() {
     ustawToken(null);
@@ -97,7 +107,7 @@ export function App() {
   }
 
   // Link z listu dziala takze przy aktywnej sesji: przed bramka sesji.
-  if (tokenResetu) return <Konto onZalogowano={poZalogowaniu} tokenResetu={tokenResetu} poResecie={() => setTokenResetu(null)} />;
+  if (tokenResetu) return <Konto key={tokenResetu} onZalogowano={poZalogowaniu} tokenResetu={tokenResetu} poResecie={() => setTokenResetu(null)} />;
   if (stan === "ladowanie") return <main />;
   if (stan === "blad") {
     return (

@@ -493,6 +493,78 @@ def test_blad_pobrania_ustawien_poczty_jest_komunikatem_a_nie_wiecznym_ladowanie
     expect(sekcja).not_to_contain_text("Ładowanie")
 
 
+def test_udana_wysylka_testowa_po_nieudanym_pobraniu_poczty_nie_zamienia_bledu_w_ladowanie(
+    zalogowana_strona
+):
+    zalogowana_strona.route(
+        "**/api/ustawienia/poczta", lambda trasa: trasa.fulfill(status=500, json={"detail": "x"})
+    )
+    zalogowana_strona.route(
+        "**/api/ustawienia/poczta/test",
+        lambda trasa: trasa.fulfill(status=200, json={"do": "wlasciciel@example.com"}),
+    )
+    sekcja = _sekcja_poczty(zalogowana_strona)
+    expect(sekcja.get_by_role("alert")).to_have_text(
+        "Nie udało się pobrać ustawień poczty.", timeout=LIMIT_MS
+    )
+
+    zalogowana_strona.get_by_role("button", name="Wyślij wiadomość testową", exact=True).click()
+
+    expect(sekcja.get_by_role("status")).to_have_text(
+        "Wysłano wiadomość testową do wlasciciel@example.com.", timeout=LIMIT_MS
+    )
+    expect(sekcja.get_by_role("alert")).to_have_text("Nie udało się pobrać ustawień poczty.")
+    expect(sekcja).not_to_contain_text("Ładowanie")
+
+
+def test_link_resetu_wklejony_w_tej_samej_karcie_otwiera_nowe_haslo_i_znika_z_paska_adresu(
+    page, adres_kokpitu
+):
+    _otworz_logowanie(page, adres_kokpitu)
+
+    page.goto(f"{adres_kokpitu}/#reset=Ab_9-Z")   # zmienia sie tylko fragment: bez przeladowania strony
+
+    expect(page.get_by_role("heading", name="Nowe hasło")).to_be_visible(timeout=LIMIT_MS)
+    expect(page).not_to_have_url(re.compile("#reset"), timeout=LIMIT_MS)
+
+
+def test_drugi_link_resetu_w_tej_samej_karcie_pokazuje_puste_pole_nowego_hasla(
+    page, adres_kokpitu
+):
+    page.goto(f"{adres_kokpitu}/#reset=Ab_9-Z")
+    expect(page.get_by_role("heading", name="Nowe hasło")).to_be_visible(timeout=LIMIT_MS)
+    pole = page.get_by_label("Nowe hasło")
+    pole.fill("wpisane-dla-pierwszego-linku")
+    expect(pole).to_have_value("wpisane-dla-pierwszego-linku", timeout=LIMIT_MS)
+    expect(page).not_to_have_url(re.compile("#reset"), timeout=LIMIT_MS)
+
+    page.goto(f"{adres_kokpitu}/#reset=Cd_8-Y")   # ta sama karta, inny token
+
+    expect(page).not_to_have_url(re.compile("#reset"), timeout=LIMIT_MS)
+    expect(page.get_by_role("heading", name="Nowe hasło")).to_be_visible(timeout=LIMIT_MS)
+    expect(page.get_by_label("Nowe hasło")).to_have_value("", timeout=LIMIT_MS)
+
+
+def test_zmiana_fragmentu_bez_tokenu_resetu_nie_zamyka_ekranu_nowego_hasla_ani_nie_czysci_pola(
+    page, adres_kokpitu
+):
+    page.goto(f"{adres_kokpitu}/#reset=Ab_9-Z")
+    expect(page.get_by_role("heading", name="Nowe hasło")).to_be_visible(timeout=LIMIT_MS)
+    pole = page.get_by_label("Nowe hasło")
+    pole.fill("wpisane-przed-zmiana-fragmentu")
+    page.evaluate(
+        "window.addEventListener('hashchange', () => { window.__hashchange = true; })"
+    )
+
+    page.goto(f"{adres_kokpitu}/#inny")   # sam fragment: bez przeladowania, aplikacja dostaje hashchange
+
+    page.wait_for_function("window.__hashchange === true", timeout=LIMIT_MS)
+    expect(page.get_by_role("heading", name="Nowe hasło")).to_be_visible(timeout=LIMIT_MS)
+    expect(page.get_by_label("Nowe hasło")).to_have_value(
+        "wpisane-przed-zmiana-fragmentu", timeout=LIMIT_MS
+    )
+
+
 def test_widok_runu_zachowuje_wpisany_ticket_po_przejsciu_do_ustawien_i_z_powrotem(
     zalogowana_strona
 ):

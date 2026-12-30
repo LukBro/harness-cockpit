@@ -20,6 +20,7 @@ async function detail(r: Response): Promise<string> {
 function SekcjaPoczty({ rola }: { rola: string }) {
   const [poczta, setPoczta] = useState<UstawieniaPoczty | null>(null);
   const [blad, setBlad] = useState<string | null>(null);
+  const [bladPobrania, setBladPobrania] = useState(false);
   const [wynik, setWynik] = useState<string | null>(null);
   const [zajety, setZajety] = useState(false);
 
@@ -32,7 +33,7 @@ function SekcjaPoczty({ rola }: { rola: string }) {
         if (!anulowano) setPoczta(p);
       })
       .catch(() => {
-        if (!anulowano) setBlad("Nie udało się pobrać ustawień poczty.");
+        if (!anulowano) setBladPobrania(true);
       });
     return () => {
       anulowano = true;
@@ -58,7 +59,12 @@ function SekcjaPoczty({ rola }: { rola: string }) {
   return (
     <section aria-label="Poczta">
       <h2 style={{ fontSize: 16 }}>Poczta</h2>
-      {poczta === null && !blad && <p style={stylSzary}>Ładowanie…</p>}
+      {poczta === null && !bladPobrania && <p style={stylSzary}>Ładowanie…</p>}
+      {bladPobrania && (
+        <p role="alert" style={stylBlad}>
+          Nie udało się pobrać ustawień poczty.
+        </p>
+      )}
       {poczta !== null && (
         <p style={stylSzary}>
           {poczta.skonfigurowana ? "Poczta skonfigurowana." : "Poczta nieskonfigurowana."}
