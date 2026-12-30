@@ -149,7 +149,7 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
       {/* Run zostaje zamontowany (strumien zdarzen, formularz): ukrywamy stylem. */}
       <div style={{ display: widok === "run" ? "block" : "none" }}>
         {stanRunnera === "offline" && <PasekTrybuOdczytu />}
-        <WidokRunu poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} />
+        <WidokRunu poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} naUstawienia={() => setWidok("ustawienia")} />
         <Definicje stanRunnera={stanRunnera} />
         <PanelRunnerow />
       </div>

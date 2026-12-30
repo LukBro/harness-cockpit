@@ -4,6 +4,8 @@ import type { DecyzjaIn, DecyzjaPrzyjeta, KrokRunu, RunSzczegoly as Run, RunStat
 import type { PokrycieRunu, PominiecieIn } from "./api";
 import { Odbior } from "./Odbior";
 import { OdbiorDowody } from "./OdbiorDowody";
+import type { TicketRunuWklejony, TicketRunuZProjektu } from "./api";
+import { useListyProjektu, WyborTicketu, type Zakladka } from "./WyborTicketu";
 
 // "nieznany": brak odpowiedzi albo blad pobrania. Nie blokujemy akcji, bo backend i tak broni sie 409.
 export type StanRunnera = "nieznany" | "online" | "offline";
@@ -100,9 +102,11 @@ function powodKroku(krok: KrokRunu, zdarzenia: Zdarzenie[]): string | null {
 export function WidokRunu({
   poWygasnieciuSesji,
   stanRunnera,
+  naUstawienia,
 }: {
   poWygasnieciuSesji: () => void;
   stanRunnera: StanRunnera;
+  naUstawienia?: () => void;
 }) {
   const offline = stanRunnera === "offline";
   const [runId, setRunId] = useState<string | null>(runZAdresu);
@@ -118,6 +122,11 @@ export function WidokRunu({
   const [bladUruchomienia, setBladUruchomienia] = useState<string | null>(null);
   const [uruchamiam, setUruchamiam] = useState(false);
   const [ticket, setTicket] = useState("");
+  const [zakladka, setZakladka] = useState<Zakladka>("lista");
+  const [projektId, setProjektId] = useState("");
+  const [wklejony, setWklejony] = useState("");
+  const [adres, setAdres] = useState("");
+  const listy = useListyProjektu(projektId, offline);
   const [ostrzezenie, setOstrzezenie] = useState<{ aktywnyRunId: string } | null>(null);
   const [powod, setPowod] = useState("");
   const [bladDecyzji, setBladDecyzji] = useState<string | null>(null);
@@ -211,6 +220,28 @@ export function WidokRunu({
     };
   }, [runId]);
 
+  // Puste pola pomijamy: API odrzuca pusty napis (min_length=1) i nadmiarowe klucze.
+  function zadanieTicketu(): { ticket?: TicketRunuZProjektu | TicketRunuWklejony; ticket_id?: string } {
+    if (zakladka === "reczna") {
+      const url = adres.trim();
+      return wklejony.trim() ? { ticket: { wklejony, ...(url ? { url } : {}) } } : {};
+    }
+    const id = ticket.trim();
+    if (!id) return {};
+    // Bez projektu zostaje stara sciezka ticket_id.
+    // ticket_id jedzie zawsze: ostrzezenie o rownoleglym runie (HAR-58) czyta tylko to pole.
+    return { ticket_id: id, ...(projektId ? { ticket: { projekt: projektId, id } } : {}) };
+  }
+
+  // Projekt i workflow jada tylko z ticketem; start bez ticketu to stara sciezka "szkielet" bez projektu.
+  const maTicket = (zakladka === "reczna" ? wklejony : ticket).trim() !== "";
+  const zProjektem = maTicket && projektId !== "";
+  const niegotowe =
+    (zakladka === "reczna" && !zProjektem) ||
+    // Ticketu z listy nie wysylamy przed odpowiedzia dostawcy ani z pola wylaczonego przez 409.
+    (zakladka === "lista" && maTicket && (listy.czekaNaListe || listy.blokada !== null)) ||
+    (zProjektem && listy.workflow === "");
+
   async function wyslijStart(potwierdz: boolean) {
     setUruchamiam(true);
     setBladUruchomienia(null);
@@ -227,8 +258,9 @@ export function WidokRunu({
         headers: { "Content-Type": "application/json" },
         // Pusty ticket: klucz pomijamy, bo API odrzuca pusty napis (min_length=1).
         body: JSON.stringify({
-          workflow: "szkielet",
-          ...(ticket.trim() ? { ticket_id: ticket.trim() } : {}),
+          workflow: zProjektem ? listy.workflow : "szkielet",
+          ...(zProjektem ? { project_id: projektId } : {}),
+          ...zadanieTicketu(),
           ...(potwierdz ? { potwierdz_rownolegly: true } : {}),
         }),
       });
@@ -246,6 +278,8 @@ export function WidokRunu({
         // Stan pusty zamiast bledu: mow, co zrobic (BRO-123).
         porzucRun();
         setBladUruchomienia(KOMUNIKAT_OFFLINE);
+        // Runner projektu mogl zniknac: odswiez listy, zeby pojawil sie stan i "Sprobuj ponownie".
+        listy.ponow();
         return;
       }
       if (!r.ok) {
@@ -339,19 +373,39 @@ export function WidokRunu({
   return (
     <main style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto" }}>
       <h1 style={{ fontSize: 20 }}>Harness Cockpit</h1>
-      <label>
-        Ticket{" "}
-        <input
-          type="text"
-          value={ticket}
-          onChange={(e) => {
-            setTicket(e.target.value);
-            // Ostrzezenie dotyczylo starej wartosci pola.
-            setOstrzezenie(null);
-          }}
-        />
-      </label>{" "}
-      <button onClick={() => void wyslijStart(false)} disabled={uruchamiam || offline} {...opisOffline(offline)}>
+      <WyborTicketu
+        offline={offline}
+        zakladka={zakladka}
+        ustawZakladke={(z) => {
+          setZakladka(z);
+          setOstrzezenie(null);
+        }}
+        projektId={projektId}
+        ustawProjekt={setProjektId}
+        ticket={ticket}
+        // Ostrzezenie dotyczylo starej wartosci pola.
+        ustawTicket={(t) => {
+          setTicket(t);
+          setOstrzezenie(null);
+        }}
+        wklejony={wklejony}
+        ustawWklejony={setWklejony}
+        adres={adres}
+        ustawAdres={setAdres}
+        naUstawienia={naUstawienia}
+        listy={{
+          ...listy,
+          ponow: () => {
+            setBladUruchomienia(null);
+            listy.ponow();
+          },
+        }}
+      />
+      <button
+        onClick={() => void wyslijStart(false)}
+        disabled={uruchamiam || offline || niegotowe}
+        {...opisOffline(offline)}
+      >
         {uruchamiam ? "Uruchamiam…" : "Uruchom"}
       </button>
       {ostrzezenie && (
@@ -360,7 +414,7 @@ export function WidokRunu({
             Na tym tickecie trwa już run{" "}
             <a href={`?run=${encodeURIComponent(ostrzezenie.aktywnyRunId)}`}>{ostrzezenie.aktywnyRunId}</a>. Uruchomić drugi?
           </p>
-          <button onClick={() => void wyslijStart(true)} disabled={uruchamiam || offline} {...opisOffline(offline)}>
+          <button onClick={() => void wyslijStart(true)} disabled={uruchamiam || offline || niegotowe} {...opisOffline(offline)}>
             Uruchom mimo to
           </button>{" "}
           <button onClick={() => setOstrzezenie(null)} disabled={uruchamiam}>

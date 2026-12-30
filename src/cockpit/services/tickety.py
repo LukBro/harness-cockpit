@@ -15,7 +15,7 @@ from cockpit.db.models import Project
 from .errors import NieZnaleziono, RunnerOffline, StanNiemozliwy
 from .zapytania_runnera import Wyslij, zapytaj_runnera_online
 
-KOMUNIKAT_OFFLINE = "wybór ticketu niedostępny — runner offline; użyj wklejenia ręcznego"
+KOMUNIKAT_OFFLINE = "wybór ticketu niedostępny — runner offline; treść wklej teraz, Uruchom po powrocie runnera"
 _POLA_SKROTU = ("id", "tytul", "stan")
 
 
