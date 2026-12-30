@@ -95,11 +95,13 @@ from runner.konsensus import WynikWariantu, rozstrzygnij
 from runner.kotwice import PLIK_NOTATKI
 from runner.krok import (
     KATALOG_RUNU,
+    ZAMEK_ZAPISOW_SILNIKA,
     PomiarKroku,
     WynikKroku,
     _blad_identyfikatora,
     _zapisz_atomowo,
     wykonaj_krok,
+    zglos_zapis_silnika,
 )
 from runner.kontekst import Manifest, zloz_manifest
 from runner.krok_diff import wykonaj_diff
@@ -885,9 +887,12 @@ def _zapisz_raport_porazki(
     # inne kodowanie chroni reczny mutant
     tresc = ("\n".join(linie) + "\n").encode("utf-8")  # pragma: no mutate
     try:
-        # rownolegly recenzent ma migawke worktree; ten plik to zapis silnika, a nie jego
-        # (wzorzec RAPORTY_NAPRAWY_SILNIKA w krok.py musi obejmowac _sciezka_raportu)
-        _zapisz_atomowo(p.worktree.sciezka / _sciezka_raportu(cel, proba_celu), tresc)
+        # rownolegly recenzent ma migawke worktree: zapis i zgloszenie pod jednym zamkiem,
+        # inaczej migawka widzi plik bez zgloszenia i obciaza nim recenzenta
+        plik = p.worktree.sciezka / _sciezka_raportu(cel, proba_celu)
+        with ZAMEK_ZAPISOW_SILNIKA:
+            _zapisz_atomowo(plik, tresc)
+            zglos_zapis_silnika(plik, tresc)
     except OSError as e:
         return type(e).__name__
     return None
