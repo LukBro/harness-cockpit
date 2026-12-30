@@ -12,11 +12,14 @@ podciagow: "-n" wystepuje w nazwach (np. "--numprocesses", "pip install -e").
 """
 from __future__ import annotations
 
+import importlib.util
 import re
 import shlex
 import tomllib
+import types
 from pathlib import Path
 
+import pytest
 from ruamel.yaml import YAML
 
 KORZEN = Path(__file__).resolve().parents[1]
@@ -319,6 +322,43 @@ def test_krok_testow_bazy_w_ci_istnieje_i_jest_sekwencyjny():
     assert len(e2e) == 1
     assert not _ma_xdist(baza[0])
     assert not _ma_xdist(e2e[0])
+
+
+def _conftest(katalog: str) -> types.ModuleType:
+    spec = importlib.util.spec_from_file_location("conftest_badany", KORZEN / katalog / "conftest.py")
+    modul = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modul)
+    return modul
+
+
+def test_czesci_e2e_z_ci_razem_uruchamiaja_kazdy_test_dokladnie_raz():
+    job = _joby_ci()["e2e-czesc"]
+    czesci = job["strategy"]["matrix"]["czesc"]
+    kroki_e2e = [k for k in job["steps"] if "-m e2e" in str(k.get("run", ""))]
+    testy = list(range(23))
+
+    assert [k["env"]["COCKPIT_CZESC_E2E"] for k in kroki_e2e] == ["${{ matrix.czesc }}"]
+    assert sorted(t for c in czesci for t in _conftest("tests/e2e").czesc_testow(testy, c)) == testy
+
+
+@pytest.mark.parametrize("czesc", ["", "0/4", "5/4", "1/0", "1", "a/b", "1/4 "])
+def test_zly_zapis_czesci_e2e_to_blad_a_nie_pelny_ani_pusty_przebieg(czesc):
+    with pytest.raises(pytest.UsageError, match="COCKPIT_CZESC_E2E"):
+        _conftest("tests/e2e").czesc_testow(["a", "b"], czesc)
+
+
+def test_rownolegly_przebieg_oddaje_testy_zajetego_procesu_wolnemu(monkeypatch):
+    from xdist.scheduler import WorkStealingScheduling
+
+    utworzone = []
+    monkeypatch.setattr(WorkStealingScheduling, "__init__", lambda self, *a: utworzone.append(a))
+
+    def podzial(dist):
+        config = types.SimpleNamespace(getoption=lambda nazwa: {"dist": dist}[nazwa])
+        return _conftest("tests").pytest_xdist_make_scheduler(config, None)
+
+    assert isinstance(podzial("load"), WorkStealingScheduling)
+    assert podzial("loadfile") is None
 
 
 # --- Konfiguracja: tools/testy_pelne.sh ---

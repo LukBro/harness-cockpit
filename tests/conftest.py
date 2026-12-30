@@ -101,6 +101,15 @@ def _sprzatnij_procesy_uruchomione_przez_helper():
     sprzatnij_zapamietane()
 
 
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_make_scheduler(config, log):
+    """Wolny proces przejmuje testy zajętego: domyślny podział xdist zostawiał na końcu bezczynne procesy."""
+    if config.getoption("dist") != "load":
+        return None   # jawnie wybrany podział zostaje
+    from xdist.scheduler import WorkStealingScheduling
+    return WorkStealingScheduling(config, log)
+
+
 def _wymaga_bazy(item: pytest.Item) -> bool:
     return item.get_closest_marker("baza") is not None
 
