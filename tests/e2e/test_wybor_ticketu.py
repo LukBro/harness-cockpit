@@ -369,9 +369,9 @@ def test_runner_offline_wylacza_pole_wyboru_ticketu_i_prowadzi_do_ustawien_bez_a
 
     informacja.get_by_role("link", name="Ustawienia").click()
 
-    # widok ustawien: sekcja Poczta z Ustawienia.tsx; widok uruchomienia znika
+    # widok ustawien: sekcja Poczta z Ustawienia.tsx; widok uruchomienia jest ukryty, nie odmontowany
     expect(page.get_by_role("region", name="Poczta")).to_be_visible(timeout=LIMIT_UI_MS)
-    expect(_pole_identyfikatora(page)).to_have_count(0)
+    expect(_pole_identyfikatora(page)).to_be_hidden()
 
 
 def test_wklejony_ticket_bez_zadnego_projektu_nie_pozwala_uruchomic_runu(
@@ -392,10 +392,11 @@ def test_wklejony_ticket_bez_zadnego_projektu_nie_pozwala_uruchomic_runu(
 
 
 def test_przy_dwoch_projektach_front_nie_wybiera_projektu_sam_a_run_idzie_do_wybranego(
-    polecenia_runnera, zalogowana_strona, id_projektu, id_drugiego_projektu
+    polecenia_runnera, id_projektu, id_drugiego_projektu, zalogowana_strona
 ):
+    # oba projekty sa w bazie przed wejsciem na strone: front pobiera liste raz
     page = zalogowana_strona
-    wybor = page.get_by_label("Projekt", exact=True)
+    wybor = page.get_by_role("combobox", name="Projekt", exact=True)
     expect(wybor).to_be_visible(timeout=LIMIT_UI_MS)
     _zakladka(page, "Wklej ręcznie").click()
     page.get_by_label("Treść ticketu").fill(TRESC_WKLEJONA)

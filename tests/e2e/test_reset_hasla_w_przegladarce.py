@@ -566,7 +566,7 @@ def test_zmiana_fragmentu_bez_tokenu_resetu_nie_zamyka_ekranu_nowego_hasla_ani_n
 
 
 def test_widok_runu_zachowuje_wpisany_ticket_po_przejsciu_do_ustawien_i_z_powrotem(
-    zalogowana_strona
+    runner_online, zalogowana_strona   # bez runnera pole ticketu jest wylaczone (HAR-122)
 ):
     strona = zalogowana_strona
     strona.get_by_label("Ticket").fill("HAR-777")
