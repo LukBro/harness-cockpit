@@ -63,7 +63,7 @@ async def _przeplot(maker, bramka: SesjaZBramka, pierwsza, druga):
     """`pierwsza` staje na bramce, `druga` biegnie do konca albo do blokady; potem zwalniamy."""
     zadania = [asyncio.create_task(pierwsza())]
     try:
-        czekanie = asyncio.create_task(bramka.stoi.wait())
+        czekanie = asyncio.create_task(asyncio.wait_for(bramka.stoi.wait(), LIMIT_S))
         await asyncio.wait(
             {czekanie, zadania[0]}, timeout=LIMIT_S, return_when=asyncio.FIRST_COMPLETED
         )
