@@ -44,7 +44,7 @@ def stan() -> StanPoczty:
         return _brak("COCKPIT_SMTP_NADAWCA")
     if not _adres_nadawcy_poprawny(settings.smtp_nadawca):
         return StanPoczty(False, KOMUNIKAT_NADAWCA)
-    if settings.smtp_uzytkownik and settings.smtp_haslo is None:
+    if settings.smtp_uzytkownik and not settings.smtp_haslo:   # puste haslo = brak hasla
         return _brak("COCKPIT_SMTP_HASLO")
     return StanPoczty(True, None)
 
@@ -59,7 +59,7 @@ def _wyslij_blokujaco(wiadomosc: EmailMessage, host: str, do: str) -> None:
     with smtp:
         if settings.smtp_starttls:
             smtp.starttls(context=ssl.create_default_context())
-        if settings.smtp_uzytkownik and settings.smtp_haslo is not None:
+        if settings.smtp_uzytkownik and settings.smtp_haslo:
             try:
                 smtp.login(settings.smtp_uzytkownik, settings.smtp_haslo.get_secret_value())
             except UnicodeError:
