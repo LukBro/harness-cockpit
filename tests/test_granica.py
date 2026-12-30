@@ -17,7 +17,9 @@ from typing import Annotated, Literal, Optional
 
 import httpx
 import pytest
-from pydantic import BaseModel, Field, StringConstraints, ValidationError
+from fastapi import APIRouter, Body, Depends, FastAPI
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, StringConstraints, ValidationError, create_model
 from procesy import uruchom_proces_sync, zakoncz_proces_sync
 from sqlalchemy import Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -35,7 +37,34 @@ from check_granica import BladNarzedzia, sprawdz  # noqa: E402
 NARZEDZIE = KORZEN / "tools" / "check_granica.py"
 LIMIT = 60
 KLIENT_RUNNERA = KORZEN / "src" / "runner" / "client.py"
-KLIENT_POPRAWNY = "from x import EventIn\n\n\ndef wyslij(kw):\n    EventIn.model_validate(kw)\n"
+
+
+def _klient(
+    send="_sprawdz(kw)\n        self._bufor.dopisz(kw)",
+    bezposrednio="_sprawdz(kw)\n        await client.post('u', json=kw)",
+    pomocniczy=(
+        "try:\n        EventIn.model_validate(kw)\n"
+        "    except ValueError as e:\n        raise RuntimeError() from e"),
+) -> str:
+    """Zrodlo atrapy klienta runnera; kazdy argument to cialo jednej funkcji."""
+    return (
+        "from x import EventIn\n\n\n"
+        f"def _sprawdz(kw):\n    {pomocniczy}\n\n\n"
+        "class Runner:\n"
+        f"    async def send_event(self, client, **kw):\n        {send}\n\n"
+        f"    async def _wyslij_bezposrednio(self, client, **kw):\n        {bezposrednio}\n")
+
+
+KLIENT_POPRAWNY = _klient()
+KLIENT_BEZ_WALIDACJI = _klient(
+    send="self._bufor.dopisz(kw)", bezposrednio="await client.post('u', json=kw)")
+
+
+def _naruszenie(funkcja: str) -> str:
+    return f"src/runner/client.py: {funkcja}: wysyłka bez walidacji EventIn"
+
+
+NARUSZENIA_KLIENTA = [_naruszenie("send_event"), _naruszenie("_wyslij_bezposrednio")]
 TEKST_CZYSTO = "limity pól wejścia zgodne z kolumnami - w porządku\n"
 
 
@@ -343,9 +372,7 @@ def test_puste_pary_to_blad_narzedzia_a_nie_czysty_wynik(klient):
 
 
 def test_modele_bez_zadnego_pola_odpowiadajacego_kolumnie_string_n_to_blad_narzedzia(klient):
-    with pytest.raises(
-        BladNarzedzia, match=r"^żaden model nie miał pola odpowiadającego kolumnie String\(n\)$"
-    ):
+    with pytest.raises(BladNarzedzia, match=r"^TylkoPolaBezDlugosci: żadne pole nie odpowiada "):
         sprawdz([(TylkoPolaBezDlugosci, Tabela)], klient)
 
 
@@ -354,53 +381,157 @@ def test_model_z_polem_tylko_przy_kolumnie_innego_typu_to_blad_narzedzia(klient)
         sprawdz([(TylkoLicznik, Tabela)], klient)
 
 
-def test_model_pokryty_pierwszy_a_niepokryty_drugi_nie_jest_bledem_narzedzia(klient):
-    assert sprawdz([(LimitRowny, Tabela), (TylkoPolaBezDlugosci, Tabela)], klient) == []
+@pytest.mark.parametrize("pary", [
+    [(LimitRowny, Tabela), (TylkoPolaBezDlugosci, Tabela)],
+    [(TylkoPolaBezDlugosci, Tabela), (LimitRowny, Tabela)],
+], ids=["niepokryty_drugi", "niepokryty_pierwszy"])
+def test_jeden_niepokryty_model_jest_bledem_mimo_pokrytego_obok(klient, pary):
+    with pytest.raises(BladNarzedzia, match=r"^TylkoPolaBezDlugosci: "):
+        sprawdz(pary, klient)
 
 
-def test_model_niepokryty_pierwszy_a_pokryty_drugi_nie_jest_bledem_narzedzia(klient):
-    assert sprawdz([(TylkoPolaBezDlugosci, Tabela), (LimitRowny, Tabela)], klient) == []
+class PodInnaNazwa(BaseModel):
+    nazwa_zespolu: str
+
+
+def test_pole_zapisywane_pod_inna_nazwa_jest_sprawdzane_przez_alias_kolumny(klient):
+    assert sprawdz([(PodInnaNazwa, Tabela, {"nazwa_zespolu": "nazwa"})], klient) == [
+        "PodInnaNazwa.nazwa_zespolu: String(36) bez max_length"]
+
+
+@pytest.mark.parametrize("alias", [
+    {"nie_ma_pola": "nazwa"},
+    {"nazwa_zespolu": "nie_ma_kolumny"},
+    {"nazwa_zespolu": "licznik"},
+    {"nazwa_zespolu": "opis"},
+], ids=["brak_pola", "brak_kolumny", "kolumna_liczbowa", "kolumna_bez_dlugosci"])
+def test_bledny_alias_pola_to_blad_narzedzia(klient, alias):
+    with pytest.raises(BladNarzedzia, match=r"^PodInnaNazwa: błędne przypisanie "):
+        sprawdz([(PodInnaNazwa, Tabela, alias)], klient)
 
 
 # --- sprawdz: statyczna kontrola klienta runnera ----------------------------------------------
 
 
-def test_klient_runnera_uzywajacy_event_in_nie_jest_naruszeniem(klient):
+def _sprawdz_klienta(tmp_path: Path, zrodlo: str) -> list[str]:
+    plik = tmp_path / "client.py"
+    plik.write_text(zrodlo, encoding="utf-8")
+    return sprawdz([(LimitRowny, Tabela)], plik)
+
+
+def test_klient_walidujacy_obie_wysylki_nie_jest_naruszeniem(klient):
     assert sprawdz([(LimitRowny, Tabela)], klient) == []
 
 
-def test_klient_runnera_bez_event_in_to_naruszenie_wyslanej_bez_walidacji(tmp_path):
-    plik = tmp_path / "client.py"
-    plik.write_text("def wyslij(kw):\n    pass\n", encoding="utf-8")
+def test_send_event_nie_wola_istniejacej_funkcji_walidujacej(tmp_path):
+    zrodlo = _klient(send="self._bufor.dopisz(kw)")
 
-    assert sprawdz([(LimitRowny, Tabela)], plik) == [
-        "src/runner/client.py: wysyłka bez walidacji EventIn"]
+    assert _sprawdz_klienta(tmp_path, zrodlo) == [_naruszenie("send_event")]
 
 
-def test_samo_wspomnienie_event_in_w_komentarzu_i_napisie_nie_jest_walidacja(tmp_path):
-    plik = tmp_path / "client.py"
-    plik.write_text('# EventIn\n"""EventIn"""\n\ndef wyslij(kw):\n    return "EventIn"\n')
+def test_wysylka_bezposrednia_nie_wola_istniejacej_funkcji_walidujacej(tmp_path):
+    zrodlo = _klient(bezposrednio="await client.post('u', json=kw)")
 
-    assert sprawdz([(LimitRowny, Tabela)], plik) == [
-        "src/runner/client.py: wysyłka bez walidacji EventIn"]
+    assert _sprawdz_klienta(tmp_path, zrodlo) == [_naruszenie("_wyslij_bezposrednio")]
 
 
-def test_nazwa_inna_niz_event_in_nie_jest_walidacja_zdarzenia(tmp_path):
-    plik = tmp_path / "client.py"
-    plik.write_text("def wyslij(kw):\n    EventInX.model_validate(kw)\n")
+@pytest.mark.parametrize("cialo", [
+    "self._bufor.dopisz(kw)\n        _sprawdz(kw)",
+    "if kw:\n            _sprawdz(kw)\n        self._bufor.dopisz(kw)",
+    "kw and _sprawdz(kw)\n        self._bufor.dopisz(kw)",
+    "EventInX.model_validate(kw)\n        self._bufor.dopisz(kw)",
+    '"EventIn"  # EventIn.model_validate(kw)\n        self._bufor.dopisz(kw)',
+    "try:\n            _sprawdz(kw)\n        except Exception:\n            pass\n"
+    "        self._bufor.dopisz(kw)",
+], ids=["po_ujsciu", "w_if", "w_wyrazeniu", "inny_model", "komentarz", "wyjatek_polkniety"])
+def test_walidacja_ktora_nie_chroni_wysylki_jest_naruszeniem(tmp_path, cialo):
+    assert _sprawdz_klienta(tmp_path, _klient(send=cialo)) == [_naruszenie("send_event")]
 
-    assert sprawdz([(LimitRowny, Tabela)], plik) == [
-        "src/runner/client.py: wysyłka bez walidacji EventIn"]
+
+@pytest.mark.parametrize("pomocniczy", [
+    "pass",
+    "if kw:\n        EventIn.model_validate(kw)",
+    "if not kw:\n        return\n    EventIn.model_validate(kw)",
+    "try:\n        EventIn.model_validate(kw)\n    except ValueError:\n        pass",
+    "_sprawdz(kw)",
+], ids=["nic_nie_waliduje", "walidacja_w_if", "wczesny_return", "polyka_blad", "rekurencja"])
+def test_funkcja_pomocnicza_ktora_nie_gwarantuje_walidacji_to_naruszenie(tmp_path, pomocniczy):
+    assert _sprawdz_klienta(tmp_path, _klient(pomocniczy=pomocniczy)) == NARUSZENIA_KLIENTA
+
+
+_TRY = "try:\n        EventIn.model_validate(kw)\n    "
+
+
+@pytest.mark.parametrize("pomocniczy", [
+    _TRY + "except ValueError:\n        if kw:\n            return\n        raise",
+    _TRY + "except TypeError:\n        raise\n    except ValueError:\n        pass",
+    _TRY + "except ValueError:\n        raise\n    finally:\n        return",
+    "for _ in kw:\n        try:\n            EventIn.model_validate(kw)\n"
+    "        finally:\n            continue",
+    "EventIn.model_validate({})",
+], ids=["handler_z_return", "drugi_handler_polyka", "finally_z_return", "finally_z_continue",
+        "pomocnicza_waliduje_nie_parametr"])
+def test_funkcja_pomocnicza_ktora_polyka_blad_albo_waliduje_co_innego_to_naruszenie(
+    tmp_path, pomocniczy
+):
+    assert _sprawdz_klienta(tmp_path, _klient(pomocniczy=pomocniczy)) == NARUSZENIA_KLIENTA
+
+
+@pytest.mark.parametrize("wywolanie", [
+    "_sprawdz({})", "EventIn.model_validate({})", "EventIn(**kw, step_id='s')", "_sprawdz(inne)",
+    "try:\n            _sprawdz(kw)\n        finally:\n            return",
+])
+def test_walidacja_innych_danych_niz_wysylane_jest_naruszeniem(tmp_path, wywolanie):
+    zrodlo = _klient(send=f"{wywolanie}\n        self._bufor.dopisz(kw)")
+
+    assert _sprawdz_klienta(tmp_path, zrodlo) == [_naruszenie("send_event")]
+
+
+@pytest.mark.parametrize("zmiana", [
+    {"pomocniczy": "return EventIn.model_validate(kw)"},
+    {"pomocniczy": "EventIn(**kw)"},
+    {"send": "_sprawdz(kw=kw)\n        self._bufor.dopisz(kw)"},
+], ids=["return_walidacji", "konstruktor", "argument_nazwany"])
+def test_rownowazne_zapisy_walidacji_nie_sa_naruszeniem(tmp_path, zmiana):
+    assert _sprawdz_klienta(tmp_path, _klient(**zmiana)) == []
+
+
+@pytest.mark.parametrize(("kw", "cialo"), [
+    ("send", "_sprawdz(kw)\n        self._bufor.dopisz()"),
+    ("bezposrednio", "_sprawdz(kw)\n        await client.post('u', data=kw)"),
+])
+def test_ujscie_bez_oczekiwanego_argumentu_to_blad_narzedzia(tmp_path, kw, cialo):
+    with pytest.raises(BladNarzedzia, match=r"nie umiem wskazać wysyłanej zmiennej$"):
+        _sprawdz_klienta(tmp_path, _klient(**{kw: cialo}))
+
+
+def test_wywolanie_asynchronicznej_funkcji_bez_await_nie_jest_walidacja(tmp_path):
+    zrodlo = _klient().replace("def _sprawdz(kw):", "async def _sprawdz(kw):")
+
+    assert _sprawdz_klienta(tmp_path, zrodlo) == NARUSZENIA_KLIENTA
+
+
+@pytest.mark.parametrize("funkcja", ["send_event", "_wyslij_bezposrednio"])
+def test_brak_funkcji_wysylajacej_to_blad_narzedzia(tmp_path, funkcja):
+    zrodlo = _klient().replace(f"def {funkcja}(", "def inna_nazwa(")
+
+    with pytest.raises(BladNarzedzia, match=rf"brak funkcji {funkcja}$"):
+        _sprawdz_klienta(tmp_path, zrodlo)
+
+
+@pytest.mark.parametrize(("kw", "ujscie"), [
+    ("send", r"self\._bufor\.dopisz"), ("bezposrednio", r"client\.post")])
+def test_funkcja_wysylajaca_bez_znanego_ujscia_to_blad_narzedzia(tmp_path, kw, ujscie):
+    with pytest.raises(BladNarzedzia, match=rf"brak ujścia {ujscie}$"):
+        _sprawdz_klienta(tmp_path, _klient(**{kw: "_sprawdz(kw)"}))
 
 
 def test_naruszenie_klienta_idzie_po_naruszeniach_limitow(tmp_path):
     plik = tmp_path / "client.py"
-    plik.write_text("def wyslij(kw):\n    pass\n", encoding="utf-8")
+    plik.write_text(KLIENT_BEZ_WALIDACJI, encoding="utf-8")
 
     assert sprawdz([(BezLimitu, Tabela)], plik) == [
-        "BezLimitu.nazwa: String(36) bez max_length",
-        "src/runner/client.py: wysyłka bez walidacji EventIn",
-    ]
+        "BezLimitu.nazwa: String(36) bez max_length", *NARUSZENIA_KLIENTA]
 
 
 def test_brakujacy_plik_klienta_to_blad_narzedzia_z_nazwa_pliku(tmp_path):
@@ -439,16 +570,147 @@ def test_prawdziwe_modele_wejscia_maja_limity_zgodne_z_kolumnami():
     assert sprawdz(check_granica.domyslne_pary()) == []
 
 
-def test_domyslne_pary_obejmuja_zdarzenie_rejestracje_runnera_i_utworzenie_runu():
-    nazwy = [(m.__name__, t.__name__) for m, t in check_granica.domyslne_pary()]
+PARY_REPOZYTORIUM = [
+    ("EventIn", "Event"), ("EventIn", "StepRun"), ("RunnerRegister", "Runner"),
+    ("RunCreate", "Run"), ("NowyProjekt", "Project"), ("DaneRejestracji", "User"),
+    ("DaneRejestracji", "Tenant"), ("NowyTokenRunnera", "Runner"), ("PominiecieIn", "Event"),
+]
 
-    assert nazwy == [("EventIn", "Event"), ("RunnerRegister", "Runner"), ("RunCreate", "Run")]
+
+def test_domyslne_pary_obejmuja_kazdy_zapisywany_model_wejscia_i_jego_tabele():
+    nazwy = [(p[0].__name__, p[1].__name__) for p in check_granica.domyslne_pary()]
+
+    assert nazwy == PARY_REPOZYTORIUM
 
 
-@pytest.mark.parametrize("indeks", [0, 1, 2])
+@pytest.mark.parametrize(
+    "indeks", range(len(PARY_REPOZYTORIUM)), ids=[f"{m}-{t}" for m, t in PARY_REPOZYTORIUM])
 def test_kazda_domyslna_para_ma_pole_odpowiadajace_kolumnie_string_n(indeks, klient):
     # pojedyncza para: gdyby model nie mial zadnego pokrytego pola, narzedzie zglosi blad
     assert sprawdz([check_granica.domyslne_pary()[indeks]], klient) == []
+
+
+@pytest.mark.parametrize(("nazwa", "tabela", "pole"), [
+    ("NowyProjekt", "Project", "path"),
+    ("DaneRejestracji", "User", "email"),
+    ("DaneRejestracji", "Tenant", "nazwa_zespolu"),
+])
+def test_projekt_i_rejestracja_bez_max_length_oblewaja_narzedzie_z_nazwa_pola(
+    monkeypatch, capsys, nazwa, tabela, pole
+):
+    para = next(p for p in check_granica.domyslne_pary()
+                if (p[0].__name__, p[1].__name__) == (nazwa, tabela))
+    bez_limitu = create_model("BezLimituWejscia", __base__=para[0], **{pole: (str, ...)})
+    monkeypatch.setattr(check_granica, "domyslne_pary", lambda: [(bez_limitu, *para[1:])])
+
+    assert check_granica.main() == 1
+
+    assert f"\nBezLimituWejscia.{pole}: String(" in capsys.readouterr().out
+
+
+# --- kazdy model body z tras ma tabele albo jawny wyjatek -----------------------------------------
+
+
+class CialoRoutera(BaseModel):
+    a: str
+
+
+class CialoZaleznosci(BaseModel):
+    b: str
+
+
+def _aplikacja_z_routerem_i_zaleznoscia() -> FastAPI:
+    def zaleznosc(tresc: CialoZaleznosci) -> None:
+        return None
+
+    router = APIRouter()
+
+    @router.post("/r")
+    def z_routera(tresc: CialoRoutera, _=Depends(zaleznosc)) -> None:
+        return None
+
+    aplikacja = FastAPI()
+    aplikacja.include_router(router)
+    return aplikacja
+
+
+def test_modele_body_z_dolaczonego_routera_i_z_zaleznosci_sa_zbierane():
+    aplikacja = _aplikacja_z_routerem_i_zaleznoscia()
+
+    assert check_granica.modele_wejscia(aplikacja.routes) == {CialoRoutera, CialoZaleznosci}
+
+
+@pytest.mark.parametrize("typ", [dict, list[CialoRoutera], Optional[CialoRoutera], str])
+def test_body_ktore_nie_jest_pojedynczym_modelem_to_blad_narzedzia(typ):
+    aplikacja = FastAPI()
+
+    def trasa(tresc=Body()) -> None:
+        return None
+
+    trasa.__annotations__["tresc"] = typ
+    aplikacja.post("/x")(trasa)
+
+    with pytest.raises(BladNarzedzia, match=r"^nie umiem sprawdzić body "):
+        check_granica.modele_wejscia(aplikacja.routes)
+
+
+def test_nierozpoznany_element_tras_to_blad_narzedzia_a_nie_pominiecie():
+    with pytest.raises(BladNarzedzia, match=r"^nierozpoznany element tras: object$"):
+        check_granica.modele_wejscia([*_aplikacja_z_routerem_i_zaleznoscia().routes, object()])
+
+
+def test_zamontowane_pliki_statyczne_nie_sa_bledem(tmp_path):
+    aplikacja = _aplikacja_z_routerem_i_zaleznoscia()
+    aplikacja.mount("/front", StaticFiles(directory=tmp_path))
+
+    assert check_granica.modele_wejscia(aplikacja.routes) == {CialoRoutera, CialoZaleznosci}
+
+
+def test_zamontowana_aplikacja_to_blad_narzedzia_a_nie_pominiecie():
+    aplikacja = _aplikacja_z_routerem_i_zaleznoscia()
+    aplikacja.mount("/inna", _aplikacja_z_routerem_i_zaleznoscia())
+
+    with pytest.raises(BladNarzedzia, match=r"^nierozpoznany element tras: Mount$"):
+        check_granica.modele_wejscia(aplikacja.routes)
+
+
+def test_zaleznosci_dolaczenia_routera_to_blad_narzedzia_a_nie_pominiecie():
+    def zaleznosc(tresc: CialoZaleznosci) -> None:
+        return None
+
+    router = APIRouter()
+
+    @router.post("/r")
+    def trasa(tresc: CialoRoutera) -> None:
+        return None
+
+    aplikacja = FastAPI()
+    aplikacja.include_router(router, dependencies=[Depends(zaleznosc)])
+
+    with pytest.raises(BladNarzedzia, match=r"^include_router z dependencies"):
+        check_granica.modele_wejscia(aplikacja.routes)
+
+
+def test_zero_modeli_w_trasach_to_blad_narzedzia():
+    with pytest.raises(BladNarzedzia, match=r"^żadna trasa nie ma modelu body$"):
+        check_granica.modele_wejscia(FastAPI().routes)
+
+
+@pytest.mark.parametrize("powod", [None, ""], ids=["bez_wpisu", "pusty_powod"])
+def test_model_wejscia_bez_tabeli_i_bez_wyjatku_z_powodem_konczy_narzedzie_kodem_dwa(
+    monkeypatch, capsys, powod
+):
+    wyjatki = check_granica.domyslne_wyjatki()
+    model = next(m for m in wyjatki if m.__name__ == "NowySkill")
+    if powod is None:
+        del wyjatki[model]      # zostaje wyjatek klasy bazowej ZapisSkilla - nie obejmuje NowySkill
+    else:
+        wyjatki[model] = powod
+    monkeypatch.setattr(check_granica, "domyslne_wyjatki", lambda: wyjatki)
+
+    assert check_granica.main() == 2
+
+    assert capsys.readouterr().err == "model wejścia bez tabeli i bez wyjątku z powodem: NowySkill\n"
 
 
 def test_klient_runnera_z_repozytorium_waliduje_event_in():
@@ -461,8 +723,20 @@ def test_po_usunieciu_walidacji_z_klienta_runnera_narzedzie_zglasza_naruszenie(t
     atrapa = tmp_path / "client.py"
     atrapa.write_text(zrodlo.replace("EventIn", "ZdarzenieBezWalidacji"), encoding="utf-8")
 
-    assert sprawdz(check_granica.domyslne_pary(), atrapa) == [
-        "src/runner/client.py: wysyłka bez walidacji EventIn"]
+    assert sprawdz(check_granica.domyslne_pary(), atrapa) == NARUSZENIA_KLIENTA
+
+
+@pytest.mark.parametrize(("funkcja", "indeks"), [("send_event", 0), ("_wyslij_bezposrednio", 1)])
+def test_usuniecie_jednego_wywolania_walidacji_z_prawdziwego_klienta_jest_naruszeniem(
+    tmp_path, funkcja, indeks
+):
+    czesci = KLIENT_RUNNERA.read_text(encoding="utf-8").split("        _sprawdz_zdarzenie(kw)\n")
+    assert len(czesci) == 3     # dokladnie dwa wywolania: po jednym w kazdej wysylce
+    czesci[indeks:indeks + 2] = ["".join(czesci[indeks:indeks + 2])]
+    atrapa = tmp_path / "client.py"
+    atrapa.write_text("        _sprawdz_zdarzenie(kw)\n".join(czesci), encoding="utf-8")
+
+    assert sprawdz(check_granica.domyslne_pary(), atrapa) == [_naruszenie(funkcja)]
 
 
 def test_ci_uruchamia_sprawdzenie_granicy_wejscia():
@@ -511,7 +785,7 @@ def test_main_z_modelami_bez_pol_string_n_zwraca_dwa(monkeypatch, capsys):
     assert check_granica.main() == 2
 
     assert capsys.readouterr().err == (
-        "żaden model nie miał pola odpowiadającego kolumnie String(n)\n")
+        "TylkoLicznik: żadne pole nie odpowiada kolumnie String(n) w Tabela\n")
 
 
 def test_main_przy_bledzie_importu_modeli_zwraca_dwa_a_nie_traceback(monkeypatch, capsys):
@@ -557,11 +831,11 @@ def _kopia_narzedzia_z_klientem(tmp_path: Path, klient: str | None) -> Path:
 
 
 def test_narzedzie_uruchomione_jako_skrypt_konczy_sie_kodem_jeden_gdy_klient_nie_waliduje(tmp_path):
-    skrypt = _kopia_narzedzia_z_klientem(tmp_path, "def wyslij(kw):\n    pass\n")
+    skrypt = _kopia_narzedzia_z_klientem(tmp_path, KLIENT_BEZ_WALIDACJI)
 
     assert _uruchom_narzedzie(str(skrypt)) == (
         1,
-        "Granica wejścia bez limitów:\nsrc/runner/client.py: wysyłka bez walidacji EventIn\n",
+        "".join(f"{x}\n" for x in ["Granica wejścia bez limitów:", *NARUSZENIA_KLIENTA]),
         "")
 
 
