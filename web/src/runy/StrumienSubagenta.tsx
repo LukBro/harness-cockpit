@@ -14,7 +14,7 @@ export function StrumienSubagenta({ stepId, agentId, zdarzenia }: { stepId: stri
       <h3 style={{ fontSize: 14, margin: "0 0 8px" }}>
         Strumień subagenta {agentId} (krok {stepId})
       </h3>
-      {wpisy.length === 0 && <p style={{ color: "var(--muted)" }}>Brak wpisów od tego subagenta.</p>}
+      {!wpisy.some((z) => z.kind === "output" && z.text) && <p style={{ color: "var(--muted)" }}>Nie zarejestrowano treści tego subagenta.</p>}
       {wpisy.map((z) =>
         z.kind.startsWith("hook:") ? (
           <details key={z.seq}>
