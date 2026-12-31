@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.constructor import DuplicateKeyError
@@ -147,7 +147,7 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
         raise BlednyProjekt(f"zduplikowany klucz{_lokalizacja(exc)}") from None
     except YAMLError as exc:
         raise BlednyProjekt(f"niepoprawny YAML{_lokalizacja(exc)}") from None
-    except (ValueError, TypeError, OverflowError, KeyError, AttributeError, IndexError):
+    except (ValueError, TypeError, OverflowError, KeyError, AttributeError, IndexError, AssertionError):
         # konstrukcja wartosci (np. data 2024-02-30, `!!bool x`), nie skladnia
         raise BlednyProjekt("niepoprawny YAML: niepoprawna wartosc") from None
     if not isinstance(mapa, CommentedMap):
@@ -163,11 +163,13 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
         else:
             capabilities.pop(nazwa, None)
     wyjscie = io.StringIO()
-    y.dump(mapa, wyjscie)
     try:
+        y.dump(mapa, wyjscie)
         po_zmianie = _zbuduj(mapa)[0].capabilities
-    except ValidationError:
-        # samotny surogat (`"\ud800"`): pydantic nie przyjmuje go jako napisu
+    except RecursionError:
+        raise BlednyProjekt(_ZA_GLEBOKO) from None
+    except ValueError:
+        # samotny surogat (pydantic ValidationError) i limit cyfr przy str() ogromnego klucza
         raise BlednyProjekt("niepoprawny YAML: niepoprawna wartosc") from None
     return wyjscie.getvalue(), po_zmianie
 

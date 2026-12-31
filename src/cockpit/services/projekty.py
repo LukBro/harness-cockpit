@@ -181,7 +181,8 @@ async def capabilities_projektu(
     polaczone: frozenset[str], wyslij: Wyslij,
 ) -> dict:
     """Capabilities z `.cockpit/project.yaml` (HAR-278), czytane przez runnera projektu, bez blokady
-    i bez zapisu. Brak pliku to pusta mapa; kazda inna odmowa albo zly plik to blad."""
+    i bez zapisu. Brak pliku to pusta mapa; kazda inna odmowa albo zly plik to blad.
+    Pozycja z bledna komenda jest pomijana tak jak w silniku."""
     projekt = await projekt_zespolu(s, tenant_id, project_id)
     try:
         tekst = await czytaj_plik_projektu(

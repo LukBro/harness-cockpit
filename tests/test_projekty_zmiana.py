@@ -792,17 +792,34 @@ KOMUNIKAT_ZA_GLEBOKO = "niepoprawny YAML: zbyt gleboko zagniezdzona struktura"
 KOMUNIKAT_ZLY_KSZTALT_TRESCI = "odpowiedz runnera ma zly ksztalt (pole tresc nie jest napisem)"
 
 
-@pytest.mark.parametrize("tresc", [
-    "utworzono: 2024-02-30\n",                              # parser rzuca ValueError
-    "utworzono: 9999-12-31T23:59:59.999999999-23:59\n",     # parser rzuca OverflowError
-    "? [a, {b: c}]\n: 1\n",                                 # parser rzuca TypeError (klucz zlozony)
-    "wartosc: !!bool x\n",
-    "wartosc: !!set x\n",
-    "wartosc: !!int 0b\n",
-], ids=["niepoprawna_data", "data_poza_zakresem", "klucz_zlozony",
-        "tag_logiczny", "tag_zbioru", "tag_liczby"])
+_OGROMNY_KLUCZ = "  ? 0x" + "f" * 4000 + "\n  : x\n"   # ponad limit 4300 cyfr przy str()
+
+# Wejscia, ktore wywracaja dopiero przetwarzanie sparsowanej tresci; wspolne dla PATCH i GET.
+ZLE_STRUKTURY = [
+    pytest.param("--- &r\ntickets: *r\n", KOMUNIKAT_ZA_GLEBOKO, id="alias_calego_pliku"),
+    pytest.param("x: !!omap [{a: 1}, {a: 2}]\n", KOMUNIKAT_NIEPOPRAWNA_WARTOSC,
+                 id="powtorzony_klucz_w_omap"),
+    pytest.param("capabilities:\n" + _OGROMNY_KLUCZ, KOMUNIKAT_NIEPOPRAWNA_WARTOSC,
+                 id="ogromny_klucz_w_capabilities"),
+    pytest.param("tickets:\n" + _OGROMNY_KLUCZ, KOMUNIKAT_NIEPOPRAWNA_WARTOSC,
+                 id="ogromny_klucz_w_tickets"),
+]
+
+
+@pytest.mark.parametrize(("tresc", "komunikat"), [
+    *[pytest.param(tresc, KOMUNIKAT_NIEPOPRAWNA_WARTOSC, id=nazwa) for nazwa, tresc in [
+        ("niepoprawna_data", "utworzono: 2024-02-30\n"),             # parser rzuca ValueError
+        ("data_poza_zakresem",
+         "utworzono: 9999-12-31T23:59:59.999999999-23:59\n"),        # parser rzuca OverflowError
+        ("klucz_zlozony", "? [a, {b: c}]\n: 1\n"),                   # parser rzuca TypeError
+        ("tag_logiczny", "wartosc: !!bool x\n"),
+        ("tag_zbioru", "wartosc: !!set x\n"),
+        ("tag_liczby", "wartosc: !!int 0b\n"),
+    ]],
+    *ZLE_STRUKTURY,
+])
 async def test_plik_z_wartoscia_ktorej_parser_nie_zbuduje_to_422_z_pelnym_komunikatem_i_bez_zapisu(
-    swiat, tresc,
+    swiat, tresc, komunikat,
 ):
     _zapisz(swiat.plik, tresc)
     klient = await swiat.zalogowany(swiat.wlasciciel_a)
@@ -810,7 +827,7 @@ async def test_plik_z_wartoscia_ktorej_parser_nie_zbuduje_to_422_z_pelnym_komuni
     odp = await _patch(swiat, klient, {"test": "pytest"})
 
     assert odp.status_code == 422
-    assert odp.json() == {"detail": KOMUNIKAT_NIEPOPRAWNA_WARTOSC}
+    assert odp.json() == {"detail": komunikat}
     assert swiat.runner.typy() == ["read_file"]
     assert _tekst(swiat.plik) == tresc
 
@@ -1182,6 +1199,18 @@ async def test_projekt_bez_komend_ma_pusta_mape_capabilities_a_plik_nie_powstaje
     assert (_tekst(swiat.plik) if swiat.plik.exists() else None) == tresc
 
 
+async def test_odczyt_capabilities_pomija_pozycje_z_bledna_komenda_i_oddaje_poprawne(swiat):
+    tresc = "capabilities:\n  test: 5\n  lint: ruff check .\n"
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _get(swiat, klient)
+
+    assert odp.status_code == 200, odp.text
+    assert odp.json()["capabilities"] == {"lint": "ruff check ."}
+    assert _tekst(swiat.plik) == tresc
+
+
 async def test_katalog_w_miejscu_pliku_projektu_to_blad_a_nie_pusta_mapa(swiat):
     swiat.plik.mkdir()
     klient = await swiat.zalogowany(swiat.wlasciciel_a)
@@ -1231,8 +1260,10 @@ async def test_brak_odpowiedzi_runnera_w_limicie_czasu_przy_odczycie_to_409_a_ni
     ("wartosc: !!set x\n", KOMUNIKAT_NIEPOPRAWNA_WARTOSC),
     ("wartosc: !!int 0b\n", KOMUNIKAT_NIEPOPRAWNA_WARTOSC),
     ('capabilities:\n  test: "\\ud800"\n', KOMUNIKAT_NIEPOPRAWNA_WARTOSC),
+    *ZLE_STRUKTURY,
 ], ids=["zly_yaml", "capabilities_lista", "pusty_plik",
-        "tag_logiczny", "tag_zbioru", "tag_liczby", "komenda_z_polowka_znaku"])
+        "tag_logiczny", "tag_zbioru", "tag_liczby", "komenda_z_polowka_znaku",
+        *[p.id for p in ZLE_STRUKTURY]])
 async def test_zepsuty_plik_projektu_przy_odczycie_to_422_a_nie_pusta_mapa(swiat, tresc, komunikat):
     _zapisz(swiat.plik, tresc)
     klient = await swiat.zalogowany(swiat.wlasciciel_a)
