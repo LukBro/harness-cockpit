@@ -267,6 +267,23 @@ class CapabilitiesProjektu(BaseModel):
     capabilities: dict[str, str]   # pelna mapa z pliku po zmianie, w kolejnosci pliku
 
 
+class WynikSprawdzenia(BaseModel):
+    stan: Literal["zaliczona", "niezaliczona", "limit_czasu"]
+    kod_wyjscia: int | None
+    wyjscie: str
+    powod: str | None
+
+
+class WarunekGotowosci(BaseModel):
+    warunek: str
+    stan: Literal["tak", "nie", "nie_sprawdzono"]
+    powod: str | None
+
+
+class Gotowosc(BaseModel):
+    warunki: list[WarunekGotowosci]
+
+
 ZakresSkilla = Literal["globalny", "lokalny", "nadpisany"]
 
 

@@ -22,14 +22,13 @@ import asyncio
 import errno
 import io
 import os
-import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
-from runner.dowody import _uruchom, _Wyjscie
+from runner.dowody import _uruchom, _Wyjscie, opcje_komendy, rozbij_komende
 from runner.operacje import _wykryj_stos
 
 POWOD_BRAK_KOMENDY = "brak komendy"
@@ -87,17 +86,12 @@ def _srodowisko() -> dict[str, str]:
 
 async def sprawdz_capability(komenda: str, worktree: Path, limit_s: float) -> WynikCapability:
     """Uruchamia `komenda` w `worktree` i ocenia, czy jest obecna (kod 0 i niepuste wyjscie)."""
-    try:
-        argv = shlex.split(komenda)
-    except ValueError:
-        argv = []
+    argv = rozbij_komende(komenda)
     if not argv:
         return WynikCapability(False, POWOD_BRAK_KOMENDY)
     try:
         proc = await asyncio.create_subprocess_exec(
-            *argv, cwd=worktree, env=_srodowisko(), start_new_session=True,
-            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT)
+            *argv, env=_srodowisko(), **opcje_komendy(worktree))
     except (FileNotFoundError, PermissionError, NotADirectoryError, ValueError):
         # brak pliku, brak prawa wykonania, skladnik sciezki nie jest katalogiem, NUL w argumencie
         return WynikCapability(False, POWOD_BRAK_KOMENDY)

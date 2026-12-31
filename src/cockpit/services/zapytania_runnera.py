@@ -55,20 +55,31 @@ async def zapytaj_runnera(
     return await _wyslij_i_sprawdz(runner.id, typ, dane, wyslij)
 
 
+def _z_kodem(blad: Exception, kod: object) -> Exception:
+    """Doklada `kod` runnera do bledu dziedziny (atrybut; kod HTTP bez zmian)."""
+    blad.kod = kod
+    return blad
+
+
 async def _wyslij_i_sprawdz(
-    runner_id: str, typ: str, dane: dict[str, Any], wyslij: Wyslij,
+    runner_id: str, typ: str, dane: dict[str, Any], wyslij: Wyslij, limit_s: float | None = None,
 ) -> Any:
+    """Bez bazy: serwisy, ktore nie moga trzymac polaczenia podczas czekania, wolaja to wprost."""
     try:
-        cialo = await wyslij(runner_id, typ, dane, settings.runner_zapytanie_timeout_s)
+        cialo = await wyslij(
+            runner_id, typ, dane, settings.runner_zapytanie_timeout_s if limit_s is None else limit_s)
     except TimeoutError:
-        raise StanNiemozliwy("runner nie odpowiedzial w limicie czasu") from None
+        raise _z_kodem(
+            StanNiemozliwy("runner nie odpowiedzial w limicie czasu"), "limit_czasu") from None
     if len(json.dumps(cialo).encode()) > settings.runner_odpowiedz_max_kb * 1024:
         raise StanNiemozliwy(
             f"odpowiedz runnera jest za duza (limit {settings.runner_odpowiedz_max_kb} KB)")
     if cialo.get("ok") is not True:
-        if cialo.get("kod") == "poza_zakresem":
-            raise PlikPozaZakresem(cialo.get("blad") or "sciezka poza zakresem runnera")
-        if cialo.get("kod") == "nie_znaleziono":   # brak ticketu u dostawcy to 404, nie 409
-            raise NieZnaleziono(cialo.get("blad") or "runner zglosil blad")
-        raise StanNiemozliwy(cialo.get("blad") or "runner zglosil blad")
+        kod = cialo.get("kod")
+        if kod == "poza_zakresem":
+            raise _z_kodem(
+                PlikPozaZakresem(cialo.get("blad") or "sciezka poza zakresem runnera"), kod)
+        if kod == "nie_znaleziono":   # brak ticketu u dostawcy to 404, nie 409
+            raise _z_kodem(NieZnaleziono(cialo.get("blad") or "runner zglosil blad"), kod)
+        raise _z_kodem(StanNiemozliwy(cialo.get("blad") or "runner zglosil blad"), kod)
     return cialo.get("wynik")

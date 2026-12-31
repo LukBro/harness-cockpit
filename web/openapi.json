@@ -932,6 +932,22 @@
         "title": "EventIn",
         "type": "object"
       },
+      "Gotowosc": {
+        "properties": {
+          "warunki": {
+            "items": {
+              "$ref": "#/components/schemas/WarunekGotowosci"
+            },
+            "title": "Warunki",
+            "type": "array"
+          }
+        },
+        "required": [
+          "warunki"
+        ],
+        "title": "Gotowosc",
+        "type": "object"
+      },
       "Katalog": {
         "properties": {
           "definicje": {
@@ -2598,6 +2614,41 @@
         "title": "UstawieniaPoczty",
         "type": "object"
       },
+      "WarunekGotowosci": {
+        "properties": {
+          "powod": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Powod"
+          },
+          "stan": {
+            "enum": [
+              "tak",
+              "nie",
+              "nie_sprawdzono"
+            ],
+            "title": "Stan",
+            "type": "string"
+          },
+          "warunek": {
+            "title": "Warunek",
+            "type": "string"
+          }
+        },
+        "required": [
+          "warunek",
+          "stan",
+          "powod"
+        ],
+        "title": "WarunekGotowosci",
+        "type": "object"
+      },
       "WerdyktKroku": {
         "properties": {
           "step_id": {
@@ -2728,6 +2779,53 @@
           "katalog"
         ],
         "title": "WpisPliku",
+        "type": "object"
+      },
+      "WynikSprawdzenia": {
+        "properties": {
+          "kod_wyjscia": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kod Wyjscia"
+          },
+          "powod": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Powod"
+          },
+          "stan": {
+            "enum": [
+              "zaliczona",
+              "niezaliczona",
+              "limit_czasu"
+            ],
+            "title": "Stan",
+            "type": "string"
+          },
+          "wyjscie": {
+            "title": "Wyjscie",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stan",
+          "kod_wyjscia",
+          "wyjscie",
+          "powod"
+        ],
+        "title": "WynikSprawdzenia",
         "type": "object"
       },
       "Zacommitowano": {
@@ -4133,6 +4231,185 @@
           }
         },
         "summary": "Zmien Projekt"
+      }
+    },
+    "/api/projects/{project_id}/capabilities/{nazwa}/sprawdzenie": {
+      "post": {
+        "operationId": "sprawdz_komende_projektu_api_projects__project_id__capabilities__nazwa__sprawdzenie_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "nazwa",
+            "required": true,
+            "schema": {
+              "title": "Nazwa",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WynikSprawdzenia"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Sprawdz Komende Projektu"
+      }
+    },
+    "/api/projects/{project_id}/gotowosc": {
+      "post": {
+        "operationId": "gotowosc_projektu_lista_api_projects__project_id__gotowosc_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Gotowosc"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Gotowosc Projektu Lista"
       }
     },
     "/api/runners": {
