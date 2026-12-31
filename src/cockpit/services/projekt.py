@@ -64,6 +64,13 @@ def _zwykle(wartosc: Any) -> Any:
     return wartosc
 
 
+def _wczytaj_yaml(y: YAML, tekst: str) -> Any:
+    try:
+        return y.load(tekst)
+    except AssertionError as exc:  # ruamel: `!!omap` z powtorzonym kluczem
+        raise ValueError from exc
+
+
 def _zbuduj(mapa: CommentedMap) -> tuple[Projekt, list[Problem]]:
     problemy: list[Problem] = []
 
@@ -89,6 +96,8 @@ def _zbuduj(mapa: CommentedMap) -> tuple[Projekt, list[Problem]]:
                 problemy.append(Problem(str(nazwa), BLEDNA_CAPABILITY, "nazwa capability musi byc napisem"))
             elif not isinstance(komenda, str) or not komenda.strip():
                 opis = "pusta" if isinstance(komenda, str) else f"typu {type(komenda).__name__}"
+                # samotny surogat w nazwie wywrocilby kodowanie odpowiedzi JSON
+                nazwa = nazwa.encode("utf-8", "backslashreplace").decode("utf-8")
                 problemy.append(
                     Problem(nazwa, BLEDNA_CAPABILITY, f"komenda capability {nazwa} musi byc niepustym napisem ({opis})")
                 )
@@ -112,7 +121,7 @@ def wczytaj_projekt(repo: Path) -> tuple[Projekt | None, list[Problem]]:
         return None, [Problem(None, BLAD_ODCZYTU, f"nie mozna odczytac pliku projektu: {exc}")]
 
     try:
-        mapa = YAML().load(tekst)
+        mapa = _wczytaj_yaml(YAML(), tekst)
         if not isinstance(mapa, CommentedMap):
             return None, [Problem(None, NIE_MAPA, "project.yaml musi byc mapa")]
         return _zbuduj(mapa)
@@ -122,6 +131,9 @@ def wczytaj_projekt(repo: Path) -> tuple[Projekt | None, list[Problem]]:
         return None, [Problem(None, ZDUPLIKOWANY_KLUCZ, f"zduplikowany klucz{_lokalizacja(exc)}")]
     except YAMLError as exc:
         return None, [Problem(None, NIEPOPRAWNY_YAML, f"niepoprawny YAML{_lokalizacja(exc)}")]
+    except (ValueError, TypeError, OverflowError, KeyError, IndexError, AttributeError):
+        # konstrukcja wartosci (data 2024-02-30, `!!bool x`, `!!set x`, `!!int 0b`), nie skladnia
+        return None, [Problem(None, NIEPOPRAWNY_YAML, "niepoprawny YAML: niepoprawna wartosc")]
 
 
 def _yaml_zapisu() -> YAML:
@@ -136,7 +148,7 @@ def _yaml_zapisu() -> YAML:
 def _wczytaj_mape(y: YAML, tekst: str) -> CommentedMap:
     """Mapa z tekstu project.yaml; zly plik to BlednyProjekt (teksty jak w `wczytaj_projekt`)."""
     try:
-        mapa = y.load(tekst)
+        mapa = _wczytaj_yaml(y, tekst)
     except RecursionError:
         raise BlednyProjekt(_ZA_GLEBOKO) from None
     except DuplicateKeyError as exc:
@@ -188,19 +200,20 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
     if "capabilities" not in mapa and any(zmiany.values()):
         mapa["capabilities"] = CommentedMap()
     capabilities = _sekcja_capabilities(mapa)
-    for nazwa, komenda in zmiany.items():
-        if komenda:
-            capabilities[nazwa] = komenda
-        else:
-            capabilities.pop(nazwa, None)
-    po_zmianie = _poprawne_capabilities(mapa)
     wyjscie = io.StringIO()
     try:
+        for nazwa, komenda in zmiany.items():
+            if komenda:
+                capabilities[nazwa] = komenda
+            else:
+                capabilities.pop(nazwa, None)
+        po_zmianie = _poprawne_capabilities(mapa)
         y.dump(mapa, wyjscie)
     except RecursionError:
         raise BlednyProjekt(_ZA_GLEBOKO) from None
     except (YAMLError, *_BLEDY_WARTOSCI):
-        # ruamel wczytuje, ale nie umie zapisac (np. `+0.e1`, `-0e3`)
+        # ruamel wczytuje, ale nie umie zapisac (np. `+0.e1`, `-0e3`) albo usunac klucza
+        # wspoldzielonego przez `<<: *kotwica` (KeyError)
         raise BlednyProjekt("nie da sie zapisac pliku projektu: zmien go recznie") from None
     return wyjscie.getvalue(), po_zmianie
 

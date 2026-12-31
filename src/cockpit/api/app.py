@@ -32,8 +32,8 @@ from sse_starlette.sse import EventSourceResponse
 from cockpit.db import session as db_session
 from cockpit.db.session import get_session
 from cockpit.services import (
-    artefakty, decyzje, dostep, graf_runu, katalog, kroki, odbior, odbior_dowody, pliki_runnera,
-    projekty, sesje, skille_api, tickety, workflowy_api,
+    artefakty, decyzje, dostep, gotowosc_projektu, graf_runu, katalog, kroki, odbior,
+    odbior_dowody, pliki_runnera, projekty, sesje, skille_api, tickety, workflowy_api,
 )
 from cockpit.services import runs as uslugi
 from cockpit.services.dostep import Kontekst, Uprawnienie
@@ -55,6 +55,7 @@ from .schematy import (
     DuplikatIn,
     EksportWorkflowu,
     EventIn,
+    Gotowosc,
     ImportWorkflowuIn,
     Katalog,
     KatalogOdswiezony,
@@ -84,6 +85,7 @@ from .schematy import (
     TicketPobrany,
     WalidacjaStruktury,
     WorkflowNaLiscie,
+    WynikSprawdzenia,
     WyborKatalogu,
     Zacommitowano,
     ZakresZapisuSkilla,
@@ -745,6 +747,32 @@ async def podlacz_projekt(
     dostep.wymagaj(k, Uprawnienie.podlaczanie_projektow)   # przed zapytaniem runnera
     return await projekty.podlacz_projekt(
         s, k.tenant_id, body.runner_id, body.path, bus.connected_runner_ids(), bus.zapytaj)
+
+
+@app.post("/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie",
+          response_model=WynikSprawdzenia,
+          responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def sprawdz_komende_projektu(
+    project_id: Annotated[str, SciezkaUrl(max_length=36)],
+    nazwa: str,
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.uruchamianie)   # przed zapytaniem runnera
+    return await gotowosc_projektu.sprawdz_komende(
+        s, k.tenant_id, project_id, nazwa, bus.connected_runner_ids(), bus.zapytaj)
+
+
+@app.post("/api/projects/{project_id}/gotowosc", response_model=Gotowosc,
+          responses=odpowiedzi_bledow(401, 403, 404, 422))
+async def gotowosc_projektu_lista(
+    project_id: Annotated[str, SciezkaUrl(max_length=36)],
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.uruchamianie)   # uruchamia komendy projektu
+    return await gotowosc_projektu.gotowosc(
+        s, k.tenant_id, project_id, bus.connected_runner_ids(), bus.zapytaj)
 
 
 @app.get("/api/projects/{project_id}", response_model=CapabilitiesProjektu,

@@ -201,6 +201,8 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("GET", "/api/ustawienia/poczta"), ("POST", "/api/ustawienia/poczta/test"),   # HAR-91
         ("POST", "/api/runnery"), ("GET", "/api/runnery"),                            # HAR-119
         ("DELETE", "/api/runnery/{runner_id}"),                                       # HAR-119
+        ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),      # HAR-280
+        ("POST", "/api/projects/{project_id}/gotowosc"),                              # HAR-280
         ("POST", "/api/projects/wybor-katalogu"),                                     # HAR-281
         ("POST", "/api/workflows/{name}/duplicate"), ("GET", "/api/workflows/{name}/export"),  # HAR-282
         ("POST", "/api/workflow-import/check"), ("POST", "/api/workflow-import"),
@@ -296,6 +298,9 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("GET", "/api/konto/konfiguracja"): ("KonfiguracjaKonta", False),           # HAR-105
         ("GET", "/api/ustawienia/poczta"): ("UstawieniaPoczty", False),             # HAR-91
         ("POST", "/api/ustawienia/poczta/test"): ("PocztaTestowaWyslana", False),   # HAR-91
+        ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"):
+            ("WynikSprawdzenia", False),                                            # HAR-280
+        ("POST", "/api/projects/{project_id}/gotowosc"): ("Gotowosc", False),       # HAR-280
     }
     rzeczywiste = {k: _model_odpowiedzi(schemat, k) for k in oczekiwane}
     assert rzeczywiste == oczekiwane
@@ -397,7 +402,11 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/runnery"), {"401", "403", "422", "500"}),                     # HAR-119
     (("GET", "/api/runnery"), {"401", "500"}),                                    # HAR-119
     (("DELETE", "/api/runnery/{runner_id}"), {"401", "403", "404", "422", "500"}),   # HAR-119
-], ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else "kody")
+    (("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),
+     {"401", "403", "404", "409", "422", "500"}),                              # HAR-280
+    # HAR-280: bez 409 - runner offline i blad jednego warunku daja 200 ze stanem warunku
+    (("POST", "/api/projects/{project_id}/gotowosc"), {"401", "403", "404", "422", "500"}),
+],ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else "kody")
 def test_trasa_opisuje_kody_bledow_ktore_faktycznie_moze_zwrocic(schemat, klucz, oczekiwane):
     assert oczekiwane <= _kody_bledow(schemat, klucz)
 
@@ -565,6 +574,10 @@ POLA_MODELI = {
     # HAR-91: poczta; brak powodu to null (poczta skonfigurowana), nigdy pusty napis
     "UstawieniaPoczty": {"skonfigurowana": {B}, "powod": {S, N}},
     "PocztaTestowaWyslana": {"do": {S}},
+    # HAR-280: brak kodu wyjscia (limit, brak startu) i brak powodu (zaliczona, tak) to null
+    "WynikSprawdzenia": {"stan": {S}, "kod_wyjscia": {INT, N}, "wyjscie": {S}, "powod": {S, N}},
+    "Gotowosc": {"warunki": {"array"}},
+    "WarunekGotowosci": {"warunek": {S}, "stan": {S}, "powod": {S, N}},
 }
 
 
@@ -609,6 +622,7 @@ def test_rodzaj_runnera_w_schemacie_to_zamknieta_lista_rodzajow(schemat):
     ("DowodyRunu", "werdykty", "WerdyktKroku"),
     ("DowodyRunu", "braki", "BrakOdbioru"),
     ("DowodyRunu", "pomiary", "PomiarKrokuOdbioru"),
+    ("Gotowosc", "warunki", "WarunekGotowosci"),   # HAR-280
 ])
 def test_pole_listowe_modelu_wskazuje_model_elementu(schemat, model, pole, element):
     wlasciwosc = schemat["components"]["schemas"][model]["properties"][pole]
@@ -628,6 +642,8 @@ def test_pole_listowe_modelu_wskazuje_model_elementu(schemat, model, pole, eleme
     ("ZapisSkilla", "scope", {"project", "global"}),
     ("NowySkill", "scope", {"project", "global"}),
     ("ProblemKroku", "poziom", {"blad", "ostrzezenie"}),
+    ("WynikSprawdzenia", "stan", {"zaliczona", "niezaliczona", "limit_czasu"}),   # HAR-280
+    ("WarunekGotowosci", "stan", {"tak", "nie", "nie_sprawdzono"}),               # HAR-280
     ("WyborKatalogu", "wynik", {"wybrano", "anulowano", "brak_sesji", "przekroczony_czas"}),
 ])
 def test_pole_odbioru_w_schemacie_to_zamknieta_lista_wartosci(schemat, model, pole, wartosci):
