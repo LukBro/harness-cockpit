@@ -161,7 +161,11 @@ export function WyborTicketu({
         if (anulowano) return;
         if (!r.ok) {
           const opis = r.status === 409 ? await detailBledu(r) : r.status === 404 ? "Nie znaleziono ticketu." : `Nie udało się pobrać ticketu (błąd ${r.status}).`;
-          if (!anulowano) setBladPodgladu(opis);
+          if (anulowano) return;
+          setBladPodgladu(opis);
+          // 409 nie mówi, czy to brak tokenu: o blokadzie pola rozstrzyga ponownie pobrana lista.
+          // `listy` celowo poza zależnościami: `ponow` to nowa funkcja co render, efekt by się zapętlił.
+          if (r.status === 409) listy.ponow();
           return;
         }
         const dane: TicketPobrany = await r.json();
