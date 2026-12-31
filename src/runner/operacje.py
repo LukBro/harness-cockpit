@@ -354,6 +354,39 @@ def _zapisz_plik(sciezka: str, dane: bytes, utworz_katalogi: bool = False) -> di
     return {"sciezka": str(cel), "rozmiar": len(dane)}
 
 
+def _utworz_plik(sciezka: str, dane: bytes, utworz_katalogi: bool = False) -> dict:
+    """Nowy plik, NIGDY nadpisanie (HAR-282): `os.link` z pliku tymczasowego jest atomowy
+    i odmawia, gdy nazwa jest zajeta."""
+    zajete = BladOperacji("istnieje", "plik o tej nazwie juz istnieje")
+    try:
+        cel = _rozwiaz(Zakres.z_konfiguracji(), sciezka, do_zapisu=True)
+    except PozaZakresem as e:
+        # dowiazanie to zajeta nazwa; ta odmowa pada dopiero po sprawdzeniu zakresu katalogu
+        if e.powod == "dowiazanie":
+            raise zajete from None
+        raise
+    try:
+        if utworz_katalogi:
+            os.makedirs(cel.parent, exist_ok=True)
+        fd, tymczasowy = tempfile.mkstemp(dir=cel.parent, prefix=f".{cel.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(dane)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tymczasowy, _TRYB_NOWEGO_PLIKU)
+            try:
+                os.link(tymczasowy, cel)
+            except FileExistsError:
+                raise zajete from None
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(tymczasowy)
+    except OSError as e:
+        raise _blad_dysku(e, brak_to_katalog=True) from None
+    return {"sciezka": str(cel), "rozmiar": len(dane)}
+
+
 def _usun_plik(sciezka: str) -> dict:
     """Usuwa sam plik (HAR-181): zakres jak przy zapisie, katalog i dowiazanie to odmowa."""
     cel = _rozwiaz(Zakres.z_konfiguracji(), sciezka, do_zapisu=True)
@@ -530,7 +563,7 @@ async def list_files(dane: dict) -> dict:
     return await asyncio.to_thread(_listuj_pliki, sciezka, wzorzec)
 
 
-async def write_file(dane: dict) -> dict:
+def _dane_zapisu(dane: dict) -> tuple[str, bytes, bool]:
     sciezka = _tekst(dane, "sciezka")
     tresc = _tekst(dane, "tresc")
     try:
@@ -540,7 +573,15 @@ async def write_file(dane: dict) -> dict:
     utworz_katalogi = dane.get("utworz_katalogi", False)
     if not isinstance(utworz_katalogi, bool):   # 1 i "tak" nie sa zgoda na tworzenie katalogow
         raise BladOperacji("zle_dane", "pole utworz_katalogi musi byc wartoscia logiczna")
-    return await asyncio.to_thread(_zapisz_plik, sciezka, surowe, utworz_katalogi)
+    return sciezka, surowe, utworz_katalogi
+
+
+async def write_file(dane: dict) -> dict:
+    return await asyncio.to_thread(_zapisz_plik, *_dane_zapisu(dane))
+
+
+async def create_file(dane: dict) -> dict:
+    return await asyncio.to_thread(_utworz_plik, *_dane_zapisu(dane))
 
 
 async def delete_file(dane: dict) -> dict:
@@ -780,6 +821,7 @@ OPERACJE: dict[str, Callable[[dict], Awaitable[Any]]] = {
     "read_artifact": read_artifact,
     "list_files": list_files,
     "write_file": write_file,
+    "create_file": create_file,
     "delete_file": delete_file,
     "katalog_definicji": katalog_definicji,
     "detect_stack": detect_stack,

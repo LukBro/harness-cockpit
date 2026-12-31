@@ -203,6 +203,19 @@ async def zapisz_plik_projektu(
         polaczone, wyslij, runner_id=projekt.runner_id)
 
 
+async def utworz_plik_projektu(
+    s: AsyncSession, tenant_id: str, projekt: Project, wzgledna: str, tresc: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> None:
+    """Nowy plik przez runnera projektu (HAR-282); zajeta nazwa to StanNiemozliwy, a stary runner
+    bez `create_file` odmawia - nigdy zastepstwo nadpisujacym `write_file`."""
+    await zapytania_runnera.zapytaj_runnera_online(
+        s, tenant_id, "create_file",
+        {"sciezka": sciezka_pliku_projektu(projekt, wzgledna), "tresc": tresc,
+         "utworz_katalogi": True},
+        polaczone, wyslij, runner_id=projekt.runner_id)
+
+
 async def usun_plik_projektu(
     s: AsyncSession, tenant_id: str, projekt: Project, wzgledna: str,
     polaczone: frozenset[str], wyslij: Wyslij,

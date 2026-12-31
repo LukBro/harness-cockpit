@@ -39,3 +39,7 @@ export type RunNaLiscie = Schemat["RunNaLiscie"];
 export type KrokGrafu = Schemat["KrokGrafu"];
 export type Artefakt = Schemat["Artefakt"];
 export type RunAnulowany = Schemat["RunAnulowany"];
+export type DuplikatIn = Schemat["DuplikatIn"];
+export type ImportWorkflowuIn = Schemat["ImportWorkflowuIn"];
+export type EksportWorkflowu = Schemat["EksportWorkflowu"];
+export type BrakiImportu = Schemat["BrakiImportu"];

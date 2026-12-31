@@ -360,6 +360,49 @@ class ZapisWorkflowu(BaseModel):
     tresc: str = Field(max_length=LIMIT_TRESCI_WORKFLOWU)
 
 
+class DuplikatIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    new_name: str   # wzorzec nazwy pliku sprawdza serwis
+
+
+class SkillImportuIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(max_length=200)      # jak kolumny `definicja`
+    nazwa: str = Field(max_length=200)
+
+
+class ImportWorkflowuIn(ZapisWorkflowu):
+    name: str = Field(max_length=64)
+    skille: list[SkillImportuIn] = Field(max_length=LIMIT_LISTY_STRUKTURY)
+
+
+class NazwaWorkflowu(BaseModel):
+    name: str
+
+
+class SkillEksportu(BaseModel):
+    id: str
+    nazwa: str
+
+
+class EksportWorkflowu(BaseModel):
+    name: str
+    tresc: str
+    skille: list[SkillEksportu]
+
+
+class BrakSkilla(BaseModel):
+    id: str
+    nazwa: str
+    globalny: bool
+
+
+class BrakiImportu(BaseModel):
+    braki: list[BrakSkilla]
+
+
 class WorkflowNaLiscie(BaseModel):
     name: str
     liczba_krokow: int
