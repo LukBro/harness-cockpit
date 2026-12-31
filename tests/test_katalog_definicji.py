@@ -437,12 +437,12 @@ async def _wiersze(zespoly) -> list[dict]:
 
 
 async def _wiersze_pelne(zespoly) -> list[dict]:
-    """Jak `_wiersze`, z polami skilla z HAR-180 (consumes, produces, zakres, problem)."""
+    """Jak `_wiersze`, z polami skilla (consumes, produces, needs, zakres, problem)."""
     async with zespoly.maker() as s:
         wiersze = (await s.execute(select(Definicja))).scalars().all()
     wynik = [{c: getattr(w, c) for c in (
         "tenant_id", "runner_id", "projekt", "rodzaj", "klucz", "nazwa", "rola", "sciezka",
-        "consumes", "produces", "zakres", "problem")} for w in wiersze]
+        "consumes", "produces", "needs", "zakres", "problem")} for w in wiersze]
     return sorted(wynik, key=lambda w: (w["tenant_id"], w["runner_id"], w["projekt"],
                                         w["rodzaj"], w["klucz"]))
 
@@ -1834,6 +1834,15 @@ async def test_skill_bez_consumes_i_produces_ma_w_wierszu_puste_listy_a_nie_brak
     assert (w["consumes"], w["produces"]) == ([], [])
 
 
+async def test_wymagane_capabilities_skilla_trafiaja_do_wiersza_a_bez_nich_jest_pusta_lista(zespoly):
+    skille = [_skill("x", _fm("x") + "needs: [test, lint]\n"), _skill("y", _fm("y"))]
+
+    await _odswiez(zespoly, zespoly.ids.a, _odp(_wpis("/p", skille=skille)))
+
+    assert {w["klucz"]: w["needs"] for w in await _wiersze_pelne(zespoly)} == {
+        "x": ["test", "lint"], "y": []}
+
+
 async def test_skill_autora_z_dwoma_artefaktami_jest_poprawny_i_zachowuje_oba(zespoly):
     fm = _fm_z_listami("x", role="author", produces=("a.md", "b.md"))
 
@@ -1870,8 +1879,8 @@ async def test_workflow_nie_ma_consumes_produces_zakresu_ani_problemu(zespoly):
     await _odswiez(zespoly, zespoly.ids.a, _odp(_wpis("/p", workflow=["w"])))
 
     [w] = await _wiersze_pelne(zespoly)
-    assert (w["rodzaj"], w["consumes"], w["produces"], w["zakres"], w["problem"]) == (
-        "workflow", None, None, None, None)
+    assert (w["rodzaj"], w["consumes"], w["produces"], w["needs"], w["zakres"], w["problem"]) == (
+        "workflow", None, None, None, None, None)
 
 
 ZAKRESY = [
@@ -1959,7 +1968,7 @@ async def test_zepsuty_skill_z_repo_ma_wiersz_z_nazwa_katalogu_komunikatem_i_bez
     assert await _wiersze_pelne(zespoly) == [{
         "tenant_id": zespoly.ids.a, "runner_id": "runner-a", "projekt": "/p", "rodzaj": "skill",
         "klucz": "zly", "nazwa": "zly", "rola": None, "sciezka": ".cockpit/skills/zly/SKILL.md",
-        "consumes": None, "produces": None, "zakres": "lokalny",
+        "consumes": None, "produces": None, "needs": None, "zakres": "lokalny",
         "problem": "nieznana rola 'czarodziej' w 'zly' "
                    "(dozwolone: author, reviewer, executor, gatherer)"}]
 
@@ -2126,11 +2135,11 @@ async def test_brak_list_zakresu_i_problemu_jest_w_bazie_brakiem_a_nie_json_null
 
     async with zespoly.maker() as s:
         wiersze = (await s.execute(text(
-            "SELECT rodzaj, consumes IS NULL, produces IS NULL, zakres IS NULL, problem IS NULL "
-            "FROM definicja ORDER BY rodzaj"))).all()
+            "SELECT rodzaj, consumes IS NULL, produces IS NULL, needs IS NULL, zakres IS NULL, "
+            "problem IS NULL FROM definicja ORDER BY rodzaj"))).all()
     assert [tuple(w) for w in wiersze] == [
-        ("skill", True, True, False, False),
-        ("workflow", True, True, True, True)]
+        ("skill", True, True, True, False, False),
+        ("workflow", True, True, True, True, True)]
 
 
 def test_kolumna_zakresu_miesci_najdluzszy_zakres_a_problem_jest_tekstem_bez_limitu():
@@ -2143,6 +2152,8 @@ def test_kolumna_zakresu_miesci_najdluzszy_zakres_a_problem_jest_tekstem_bez_lim
     assert kolumny.consumes.type.none_as_null is True
     assert type(kolumny.produces.type) is JSON
     assert kolumny.produces.type.none_as_null is True
+    assert type(kolumny.needs.type) is JSON
+    assert kolumny.needs.type.none_as_null is True
 
 
 # =================================================================================

@@ -183,6 +183,7 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("GET", "/api/runners"), ("GET", "/api/katalog"), ("POST", "/api/katalog/odswiez"),
         ("GET", "/api/projects"), ("POST", "/api/projects"),
         ("PATCH", "/api/projects/{project_id}"),
+        ("GET", "/api/projects/{project_id}"),                  # HAR-278
         ("GET", "/api/skills"), ("GET", "/api/skills/{skill_id}"),
         ("PUT", "/api/skills/{skill_id}"), ("POST", "/api/skills"),
         ("GET", "/api/workflows"), ("PUT", "/api/workflows/{name}"),
@@ -271,6 +272,7 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("POST", "/api/projects"): ("Projekt", False),
         ("POST", "/api/projects/wybor-katalogu"): ("WyborKatalogu", False),         # HAR-281
         ("PATCH", "/api/projects/{project_id}"): ("CapabilitiesProjektu", False),
+        ("GET", "/api/projects/{project_id}"): ("CapabilitiesProjektu", False),     # HAR-278
         ("GET", "/api/skills"): ("ListaSkilli", False),
         ("GET", "/api/skills/{skill_id}"): ("SkillSzczegoly", False),
         ("PUT", "/api/skills/{skill_id}"): ("SkillSzczegoly", False),
@@ -350,6 +352,7 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("GET", "/api/projects"), {"401", "500"}),
     (("POST", "/api/projects/wybor-katalogu"), {"401", "403", "404", "409", "422", "500"}),   # HAR-281
     (("PATCH", "/api/projects/{project_id}"), {"401", "403", "404", "409", "422", "500"}),
+    (("GET", "/api/projects/{project_id}"), {"401", "403", "404", "409", "422", "500"}),   # HAR-278
     (("GET", "/api/skills"), {"401", "404", "422", "500"}),
     (("GET", "/api/skills/{skill_id}"), {"401", "403", "404", "409", "422", "500"}),
     (("PUT", "/api/skills/{skill_id}"), {"401", "403", "404", "409", "422", "500"}),
@@ -500,10 +503,12 @@ POLA_MODELI = {
     "ZmianaProjektu": {"capabilities": {"object"}},
     "CapabilitiesProjektu": {"project_id": {S}, "capabilities": {"object"}},
     "SkillNaLiscie": {"id": {S}, "name": {S}, "role": {S, N}, "consumes": {"array", N},
-                      "produces": {"array", N}, "zakres": {S}, "problem": {S, N}},
+                      "produces": {"array", N}, "needs": {"array", N}, "zakres": {S},
+                      "problem": {S, N}},
     "ListaSkilli": {"odswiezono_at": {S, N}, "skille": {"array"}},
     "SkillSzczegoly": {"id": {S}, "name": {S}, "role": {S}, "consumes": {"array"},
-                       "produces": {"array"}, "zakres": {S}, "sciezka": {S}, "frontmatter": {S},
+                       "produces": {"array"}, "needs": {"array"}, "zakres": {S}, "sciezka": {S},
+                       "frontmatter": {S},
                        "brief": {S}},
     # HAR-181: zapis skilli i workflow z UI; lista i walidacja workflow z kanwy
     "ZapisSkilla": {"scope": {S}, "frontmatter": {S}, "brief": {S}},
@@ -738,6 +743,7 @@ def test_filtr_projektu_skilli_jest_wymagany_i_ma_limit_36_znakow(schemat, klucz
 
 @pytest.mark.parametrize(("klucz", "parametr"), [
     (("PATCH", "/api/projects/{project_id}"), "project_id"),
+    (("GET", "/api/projects/{project_id}"), "project_id"),
     (("GET", "/api/skills/{skill_id}"), "skill_id"),
 ], ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else v)
 def test_trasy_z_identyfikatorem_w_sciezce_opisuja_go_jako_wymagany_parametr_sciezki(
@@ -748,9 +754,10 @@ def test_trasy_z_identyfikatorem_w_sciezce_opisuja_go_jako_wymagany_parametr_sci
     assert parametry[parametr]["required"] is True
 
 
-def test_identyfikator_projektu_w_sciezce_zmiany_ma_limit_36_znakow(schemat):
+@pytest.mark.parametrize("metoda", ["PATCH", "GET"])
+def test_identyfikator_projektu_w_sciezce_zmiany_i_odczytu_ma_limit_36_znakow(schemat, metoda):
     parametry = {p["name"]: p for p in _operacja(
-        schemat, ("PATCH", "/api/projects/{project_id}"))["parameters"]}
+        schemat, (metoda, "/api/projects/{project_id}"))["parameters"]}
     assert parametry["project_id"]["schema"]["maxLength"] == 36
 
 

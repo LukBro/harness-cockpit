@@ -20,6 +20,7 @@ from runner.operacje import DOMYSLNY_LIMIT_ODCZYTU_KB
 from . import projekty, zapytania_runnera
 from .errors import BlednySkill, NiespojneDane, NieZnaleziono, PlikPozaZakresem, StanNiemozliwy
 from .katalog import _iso, _sprawdz_ksztalt, _wiersze
+from .projekty import KOMUNIKAT_BRAK_PLIKU
 from .skills import NAZWA_PLIKU, ZRODLA, Skill, podziel_skill, skill_z_tekstu
 from .zapytania_runnera import Wyslij
 
@@ -29,7 +30,6 @@ logger = logging.getLogger(__name__)
 # kropek na poczatku, spacji i znakow sterujacych (HAR-181).
 WZORZEC_BEZPIECZNEJ_NAZWY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 LIMIT_PLIKU_SKILLA_B = DOMYSLNY_LIMIT_ODCZYTU_KB * 1024   # limit odczytu runnera, w bajtach
-KOMUNIKAT_BRAK_PLIKU = "sciezka nie istnieje"   # stala tresc odmowy runnera (nie_istnieje)
 # stale tresci odmow runnera (`runner.operacje._blad_dysku`, `_czytaj_plik`) dotyczace samego pliku
 _ODMOWY_DOTYCZACE_PLIKU = frozenset({
     "sciezka jest katalogiem", "plik nie jest tekstem UTF-8",
@@ -80,7 +80,7 @@ async def rejestr_projektu(s: AsyncSession, tenant_id: str, project_id: str) -> 
         "odswiezono_at": None if najstarszy is None else _iso(najstarszy),
         "skille": [{
             "id": w.klucz, "name": w.nazwa, "role": w.rola, "consumes": w.consumes,
-            "produces": w.produces, "zakres": w.zakres, "problem": w.problem,
+            "produces": w.produces, "needs": w.needs, "zakres": w.zakres, "problem": w.problem,
         } for w in wiersze],
     }
 
@@ -111,7 +111,7 @@ async def skill_projektu(
     return {
         "id": skill.id, "name": skill.name, "role": skill.role.value,
         "consumes": list(skill.consumes), "produces": list(skill.produces),
-        "zakres": wiersz.zakres, "sciezka": wiersz.sciezka,
+        "needs": list(skill.needs), "zakres": wiersz.zakres, "sciezka": wiersz.sciezka,
         "frontmatter": frontmatter, "brief": brief,
     }
 
@@ -320,7 +320,7 @@ async def _zapisz_skill(
     return {
         "id": skill.id, "name": skill.name, "role": skill.role.value,
         "consumes": list(skill.consumes), "produces": list(skill.produces),
-        "zakres": zakres_katalogu, "sciezka": wzgledna,
+        "needs": list(skill.needs), "zakres": zakres_katalogu, "sciezka": wzgledna,
         "frontmatter": frontmatter_pliku, "brief": brief_pliku,
     }
 
