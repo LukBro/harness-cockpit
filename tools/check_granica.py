@@ -265,6 +265,8 @@ def domyslne_wyjatki() -> dict[type, str]:
         schematy.ZapisSkilla: "plik SKILL.md u runnera",
         schematy.NowySkill: "plik u runnera; `id` to nazwa katalogu sprawdzana wzorcem w serwisie",
         schematy.ZapisWorkflowu: "plik workflow u runnera",
+        schematy.ZapisStruktury: "plik workflow u runnera",
+        schematy.WalidacjaStruktury: "sama walidacja, nic nie jest zapisywane",
         konta.DaneLogowania: "dane służą do sprawdzenia konta, nie są zapisywane wprost",
         konta.ProsbaOReset: "email służy tylko do wyszukania konta",
         konta.PotwierdzenieResetu: "token i hasło nie są zapisywane jawnie",

@@ -1159,3 +1159,98 @@ def test_nieudany_zapis_zmienionego_workflow_zostawia_zmiane_niezapisana_a_ponow
     assert b"fanout: 5" in poprawny.read_bytes()
     assert not workflow._zmieniony()
 
+
+# --- HAR-279: nanoszenie struktury z kanwy na tekst workflow ------------------------------------
+# `tekst_ze_struktury(tekst: str | None, kroki: list[dict], pozycje: dict[str, dict]) -> str`;
+# `tekst=None` to nowy plik. Kroki to zwykle slowniki z polami `Krok` (bez walidacji dziedzinowej).
+
+PLIK_Z_UKLADEM = """\
+# naglowek
+name: w
+steps:
+  plan:
+    skill: planner   # kto planuje
+  review:
+    skill: recenzent
+    needs: [plan]
+    fanout: 3
+positions:
+  plan: {x: 1, y: 2}
+  review: {x: 3, y: 4}
+"""
+UKLAD = {"plan": {"x": 1.0, "y": 2.0}, "review": {"x": 3.0, "y": 4.0}}
+
+
+def _nanies(tekst, kroki, pozycje=None) -> str:
+    # import tutaj: brak funkcji to czerwony test, a nie blad zbierania calego pliku
+    from cockpit.services.workflow import tekst_ze_struktury
+
+    return tekst_ze_struktury(tekst, kroki, pozycje or {})
+
+
+def _struktura_pliku() -> list[dict]:
+    return [
+        {"id": "plan", "skill": "planner"},
+        {"id": "review", "skill": "recenzent", "needs": ["plan"], "fanout": 3},
+    ]
+
+
+def test_struktura_bez_zmian_zostawia_tekst_workflow_bez_zmian():
+    assert _nanies(PLIK_Z_UKLADEM, _struktura_pliku(), UKLAD) == PLIK_Z_UKLADEM
+
+
+def test_zmiana_pola_w_strukturze_zmienia_w_tekscie_tylko_to_pole():
+    kroki = _struktura_pliku()
+    kroki[1]["fanout"] = 5
+
+    assert _nanies(PLIK_Z_UKLADEM, kroki, UKLAD) == PLIK_Z_UKLADEM.replace("fanout: 3", "fanout: 5")
+
+
+def test_wartosc_spoza_dziedziny_trafia_do_tekstu_zeby_zglosil_ja_walidator():
+    from cockpit.services.workflow import wczytaj_workflow_z_tekstu
+
+    kroki = _struktura_pliku()
+    kroki[1]["fanout"] = 0
+
+    workflow, problemy = wczytaj_workflow_z_tekstu(_nanies(PLIK_Z_UKLADEM, kroki, UKLAD))
+
+    assert workflow is not None
+    assert workflow.niepoprawne == ["review"]
+    assert [(p.krok, p.kod) for p in problemy] == [("review", BLAD_POLA)]
+
+
+def test_nowy_workflow_ze_struktury_ma_kroki_w_podanej_kolejnosci_bez_pol_domyslnych():
+    from cockpit.services.workflow import wczytaj_workflow_z_tekstu
+
+    pelne = {nazwa: pole.get_default(call_default_factory=True)
+             for nazwa, pole in Krok.model_fields.items() if nazwa != "id"}
+    kroki = [{**pelne, "id": "zeta", "skill": "a"}, {**pelne, "id": "alfa", "skill": "b"}]
+
+    tekst = _nanies(None, kroki)
+
+    workflow, problemy = wczytaj_workflow_z_tekstu(tekst)
+    assert problemy == []
+    assert workflow is not None
+    assert [k.id for k in workflow.kroki] == ["zeta", "alfa"]
+    assert [dict(workflow.surowy_krok(i)) for i in ("zeta", "alfa")] == [{"skill": "a"}, {"skill": "b"}]
+    assert "positions" not in tekst
+
+
+def test_usuniety_krok_nie_zostawia_pozycji_w_tekscie():
+    tekst = _nanies(PLIK_Z_UKLADEM, _struktura_pliku()[:1], {"plan": UKLAD["plan"]})
+
+    assert "review" not in tekst
+
+
+@pytest.mark.parametrize(("tekst", "kroki", "pozycje"), [
+    (None, [{"id": "a", "skill": "x"}, {"id": "a", "skill": "y"}], {}),
+    (None, [{"id": "a", "skill": "x"}], {"duch": {"x": 1.0, "y": 1.0}}),
+    ("name: w\n", [{"id": "a", "skill": "x"}], {}),
+    ("name: w\nsteps:\n  plan: [niezamkniete\n", [{"id": "a", "skill": "x"}], {}),
+], ids=["zdublowany_krok", "pozycja_nieznanego_kroku", "brak_steps", "niepoprawny_yaml"])
+def test_struktura_ktorej_nie_da_sie_naniesc_jest_bledem_dziedziny(tekst, kroki, pozycje):
+    from cockpit.services.errors import NiespojneDane
+
+    with pytest.raises(NiespojneDane):
+        _nanies(tekst, kroki, pozycje)
+

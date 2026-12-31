@@ -7,6 +7,9 @@ nie zna dysku uzytkownika, wiec `Path.home()` serwera tu nie wchodzi.
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -25,7 +28,16 @@ from .errors import (
 )
 from .invariants import Rola
 from .skills import NAZWA_PLIKU, Pominiety, Rejestr, Skill
-from .workflow import Poziom, Problem, Workflow, wczytaj_workflow_z_tekstu
+from .workflow import (
+    BLAD_POLA,
+    LIMIT_LISTY_STRUKTURY,
+    Poziom,
+    Problem,
+    Workflow,
+    pozycje_workflow,
+    tekst_ze_struktury,
+    wczytaj_workflow_z_tekstu,
+)
 from .workflow_walidacja import waliduj_workflow
 from .zapytania_runnera import Wyslij
 
@@ -34,6 +46,9 @@ KATALOG_WORKFLOW = ".cockpit/workflows"
 ROZSZERZENIE = ".yaml"
 RUN_STARTUJE_ZE = "HEAD"   # run startuje z HEAD, nie z kopii roboczej
 STAN_PLIKU = "kopia robocza"   # a walidowany jest plik z kopii roboczej
+LIMIT_PLIKU_WORKFLOW_B = 512 * 1024   # limit odczytu runnera: wiekszego pliku nie odczytamy
+LIMIT_SUMY_ZALEZNOSCI = 10_000   # shortcut: stala z zapasem; podniesc, gdy prawdziwy workflow jej dotknie
+ZBYT_DLUGI_LANCUCH = "zbyt_dlugi_lancuch"
 
 
 def _zly_ksztalt(powod: str) -> StanNiemozliwy:
@@ -112,7 +127,27 @@ def _problemy_pliku(
     workflow, problemy = wczytaj_workflow_z_tekstu(tekst)
     if workflow is None:
         return None, problemy
-    return workflow, problemy + waliduj_workflow(workflow, rejestr, Path(dom))
+    return workflow, problemy + _problemy_walidatora(workflow, rejestr, dom)
+
+
+def _problemy_walidatora(workflow: Workflow, rejestr: Rejestr, dom: str) -> list[Problem]:
+    """Walidator szuka cykli rekurencyjnie: zbyt dlugi lancuch `needs` to problem pliku, nie 500."""
+    try:
+        return waliduj_workflow(workflow, rejestr, Path(dom))
+    except RecursionError:
+        return [Problem(None, ZBYT_DLUGI_LANCUCH, "zbyt dlugi lancuch zaleznosci krokow")]
+    except ValueError:   # komunikat z liczba dluzsza niz limit konwersji na napis
+        return [Problem(None, BLAD_POLA, "plik ma zbyt dluga liczbe")]
+
+
+def _sprawdz_odsylalnosc(odpowiedz: dict) -> None:
+    """YAML przyjmuje samotny surogat (`"\\ud800"`) i liczbe dluzsza niz limit konwersji,
+    a odpowiedzi HTTP nie da sie z nimi zapisac."""
+    try:
+        json.dumps(odpowiedz, ensure_ascii=False).encode()
+    except ValueError:
+        raise StanNiemozliwy(
+            "plik workflow ma wartosc, ktorego nie da sie odeslac: popraw plik recznie") from None
 
 
 def _odpowiedz(problemy: list[Problem]) -> dict:
@@ -212,10 +247,116 @@ async def zapisz(
     workflow, wczytanie = wczytaj_workflow_z_tekstu(tresc)
     if workflow is None:
         raise NiespojneDane(wczytanie[0].komunikat)
-    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id)
+    # blokada wiersza szereguje ten zapis z zapisem struktury (HAR-279)
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id, blokuj=True)
     # dom i rejestr przed zapisem: blad runnera po zapisie udawalby, ze zapis sie nie udal
     dom, _ = await _katalog_runnera(s, tenant_id, projekt, polaczone, wyslij)
     rejestr = _rejestr(await skille_api.wiersze_skilli(s, projekt), projekt, dom)
     await projekty.zapisz_plik_projektu(
         s, tenant_id, projekt, _sciezka_workflow(nazwa), tresc, polaczone, wyslij)
-    return _odpowiedz(wczytanie + waliduj_workflow(workflow, rejestr, Path(dom)))
+    return _odpowiedz(wczytanie + _problemy_walidatora(workflow, rejestr, dom))
+
+
+def _wersja(tekst: str) -> str:
+    return hashlib.sha256(tekst.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+async def _czytaj_jesli_jest(
+    s: AsyncSession, tenant_id: str, projekt: Project, nazwa: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> str | None:
+    """None tylko po jawnym `nie_istnieje` z runnera; kazdy inny nieudany odczyt leci dalej."""
+    try:
+        return await projekty.czytaj_plik_projektu(
+            s, tenant_id, projekt, _sciezka_workflow(nazwa), polaczone, wyslij)
+    except StanNiemozliwy as exc:
+        if getattr(exc, "brak_pliku", False):
+            return None
+        raise
+
+
+async def _nanies_i_waliduj(
+    s: AsyncSession, tenant_id: str, projekt: Project, tekst: str | None, kroki: list[dict],
+    pozycje: dict[str, dict], polaczone: frozenset[str], wyslij: Wyslij,
+) -> tuple[str, list[Problem]]:
+    """Wspolna sciezka walidacji i zapisu struktury: (nowy tekst pliku, jego problemy)."""
+    # przed renderem: render 100 tys. zaleznosci blokuje petle zdarzen na sekundy
+    if sum(len(k.get("needs") or []) for k in kroki) > LIMIT_SUMY_ZALEZNOSCI:
+        raise NiespojneDane(f"za duzo zaleznosci w workflow (limit {LIMIT_SUMY_ZALEZNOSCI})")
+    # w watku: duzy plik renderuje sie sekundami
+    nowy = await asyncio.to_thread(tekst_ze_struktury, tekst, kroki, pozycje)
+    if len(nowy.encode("utf-8", "surrogatepass")) > LIMIT_PLIKU_WORKFLOW_B:
+        raise NiespojneDane(
+            f"plik workflow bylby wiekszy niz {LIMIT_PLIKU_WORKFLOW_B // 1024} KB")
+    dom, _ = await _katalog_runnera(s, tenant_id, projekt, polaczone, wyslij)
+    rejestr = _rejestr(await skille_api.wiersze_skilli(s, projekt), projekt, dom)
+    workflow, problemy = _problemy_pliku(nowy, rejestr, dom)
+    zbyt_dlugi = next((p for p in problemy if p.kod == ZBYT_DLUGI_LANCUCH), None)
+    if zbyt_dlugi is not None:
+        raise NiespojneDane(zbyt_dlugi.komunikat)
+    problemy = problemy + pozycje_workflow(workflow)[1]
+    _sprawdz_odsylalnosc(_odpowiedz(problemy))   # przed zapisem pliku
+    return nowy, problemy
+
+
+async def struktura(
+    s: AsyncSession, tenant_id: str, project_id: str, nazwa: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Workflow jako kroki, pozycje i problemy (HAR-279). `wersja` wraca przy zapisie."""
+    _sprawdz_nazwe(nazwa)
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id)
+    tekst = await projekty.czytaj_plik_projektu(
+        s, tenant_id, projekt, _sciezka_workflow(nazwa), polaczone, wyslij)
+    dom, _ = await _katalog_runnera(s, tenant_id, projekt, polaczone, wyslij)
+    rejestr = _rejestr(await skille_api.wiersze_skilli(s, projekt), projekt, dom)
+    workflow, problemy = _problemy_pliku(tekst, rejestr, dom)
+    kroki, pozycje, niepoprawne = [], {}, []
+    if workflow is not None:
+        kroki = [k.model_dump() for k in workflow.kroki]
+        niepoprawne = workflow.niepoprawne
+        if len(kroki) + len(niepoprawne) > LIMIT_LISTY_STRUKTURY or any(
+                len(k["needs"]) > LIMIT_LISTY_STRUKTURY for k in kroki):
+            raise StanNiemozliwy(
+                f"workflow ma za duzo krokow albo zaleznosci (limit {LIMIT_LISTY_STRUKTURY})")
+        pozycje, problemy_pozycji = pozycje_workflow(workflow)
+        problemy = problemy + problemy_pozycji
+    odpowiedz = {
+        **_odpowiedz(problemy), "kroki": kroki, "pozycje": pozycje,
+        "niepoprawne": niepoprawne, "wersja": _wersja(tekst)}
+    _sprawdz_odsylalnosc(odpowiedz)
+    return odpowiedz
+
+
+async def waliduj_strukture(
+    s: AsyncSession, tenant_id: str, project_id: str, nazwa: str, kroki: list[dict],
+    pozycje: dict[str, dict], polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Problemy struktury naniesionej na biezacy plik; nic nie zapisuje."""
+    _sprawdz_nazwe(nazwa)
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id)
+    tekst = await _czytaj_jesli_jest(s, tenant_id, projekt, nazwa, polaczone, wyslij)
+    _, problemy = await _nanies_i_waliduj(
+        s, tenant_id, projekt, tekst, kroki, pozycje, polaczone, wyslij)
+    return _odpowiedz(problemy)
+
+
+async def zapisz_strukture(
+    s: AsyncSession, tenant_id: str, project_id: str, nazwa: str, kroki: list[dict],
+    pozycje: dict[str, dict], wersja: str | None, polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Nanosi strukture na plik, o ile nie zmienil sie od odczytu (`wersja`; None = nowy plik).
+
+    Odczyt, porownanie i zapis pod blokada wiersza projektu. Edytor poza kokpitem nadal moze
+    zapisac miedzy odczytem a zapisem - kokpit tego nie widzi."""
+    _sprawdz_nazwe(nazwa)
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id, blokuj=True)
+    tekst = await _czytaj_jesli_jest(s, tenant_id, projekt, nazwa, polaczone, wyslij)
+    if wersja != (None if tekst is None else _wersja(tekst)):
+        raise StanNiemozliwy("plik workflow zmienil sie od wczytania: wczytaj go ponownie")
+    nowy, problemy = await _nanies_i_waliduj(
+        s, tenant_id, projekt, tekst, kroki, pozycje, polaczone, wyslij)
+    if nowy != tekst:
+        await projekty.zapisz_plik_projektu(
+            s, tenant_id, projekt, _sciezka_workflow(nazwa), nowy, polaczone, wyslij)
+    return {**_odpowiedz(problemy), "wersja": _wersja(nowy)}

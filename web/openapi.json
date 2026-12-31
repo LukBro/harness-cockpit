@@ -1166,6 +1166,148 @@
         "title": "KrokRunu",
         "type": "object"
       },
+      "KrokStruktury": {
+        "additionalProperties": false,
+        "description": "Krok z kanwy (HAR-279): pola i domyslne jak w `Krok`, scisle typy, BEZ ograniczen\ndziedzinowych - te zglasza walidator jako problemy przy kroku.",
+        "properties": {
+          "approval": {
+            "default": false,
+            "title": "Approval",
+            "type": "boolean"
+          },
+          "budget_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Budget Usd"
+          },
+          "capability": {
+            "anyOf": [
+              {
+                "maxLength": 524288,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capability"
+          },
+          "consensus": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consensus"
+          },
+          "fail_on_survivors": {
+            "default": false,
+            "title": "Fail On Survivors",
+            "type": "boolean"
+          },
+          "fanout": {
+            "default": 1,
+            "title": "Fanout",
+            "type": "integer"
+          },
+          "foreach": {
+            "anyOf": [
+              {
+                "maxLength": 524288,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Foreach"
+          },
+          "id": {
+            "maxLength": 524288,
+            "title": "Id",
+            "type": "string"
+          },
+          "max_turns": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Turns"
+          },
+          "needs": {
+            "default": [],
+            "items": {
+              "maxLength": 524288,
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Needs",
+            "type": "array"
+          },
+          "on_fail": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OnFailStruktury"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "optional": {
+            "default": false,
+            "title": "Optional",
+            "type": "boolean"
+          },
+          "require_distinct_vendors": {
+            "default": false,
+            "title": "Require Distinct Vendors",
+            "type": "boolean"
+          },
+          "skill": {
+            "anyOf": [
+              {
+                "maxLength": 524288,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skill"
+          },
+          "system": {
+            "anyOf": [
+              {
+                "maxLength": 524288,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "System"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "KrokStruktury",
+        "type": "object"
+      },
       "ListaPlikow": {
         "properties": {
           "obcieto": {
@@ -1372,6 +1514,59 @@
           "stan"
         ],
         "title": "OdpowiedzWalidacji",
+        "type": "object"
+      },
+      "OdpowiedzZapisuStruktury": {
+        "properties": {
+          "problemy": {
+            "items": {
+              "$ref": "#/components/schemas/ProblemKroku"
+            },
+            "title": "Problemy",
+            "type": "array"
+          },
+          "run_startuje_ze": {
+            "const": "HEAD",
+            "title": "Run Startuje Ze",
+            "type": "string"
+          },
+          "stan": {
+            "const": "kopia robocza",
+            "title": "Stan",
+            "type": "string"
+          },
+          "wersja": {
+            "title": "Wersja",
+            "type": "string"
+          }
+        },
+        "required": [
+          "problemy",
+          "run_startuje_ze",
+          "stan",
+          "wersja"
+        ],
+        "title": "OdpowiedzZapisuStruktury",
+        "type": "object"
+      },
+      "OnFailStruktury": {
+        "additionalProperties": false,
+        "properties": {
+          "max": {
+            "title": "Max",
+            "type": "integer"
+          },
+          "retry": {
+            "maxLength": 524288,
+            "title": "Retry",
+            "type": "string"
+          }
+        },
+        "required": [
+          "retry",
+          "max"
+        ],
+        "title": "OnFailStruktury",
         "type": "object"
       },
       "OstrzezeniePominiete": {
@@ -1593,6 +1788,25 @@
           "nowe_haslo"
         ],
         "title": "PotwierdzenieResetu",
+        "type": "object"
+      },
+      "Pozycja": {
+        "additionalProperties": false,
+        "properties": {
+          "x": {
+            "title": "X",
+            "type": "number"
+          },
+          "y": {
+            "title": "Y",
+            "type": "number"
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "title": "Pozycja",
         "type": "object"
       },
       "ProblemKroku": {
@@ -2270,6 +2484,63 @@
         "title": "SkrotTicketu",
         "type": "object"
       },
+      "StrukturaWorkflowu": {
+        "properties": {
+          "kroki": {
+            "items": {
+              "$ref": "#/components/schemas/KrokStruktury"
+            },
+            "title": "Kroki",
+            "type": "array"
+          },
+          "niepoprawne": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Niepoprawne",
+            "type": "array"
+          },
+          "pozycje": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Pozycja"
+            },
+            "title": "Pozycje",
+            "type": "object"
+          },
+          "problemy": {
+            "items": {
+              "$ref": "#/components/schemas/ProblemKroku"
+            },
+            "title": "Problemy",
+            "type": "array"
+          },
+          "run_startuje_ze": {
+            "const": "HEAD",
+            "title": "Run Startuje Ze",
+            "type": "string"
+          },
+          "stan": {
+            "const": "kopia robocza",
+            "title": "Stan",
+            "type": "string"
+          },
+          "wersja": {
+            "title": "Wersja",
+            "type": "string"
+          }
+        },
+        "required": [
+          "problemy",
+          "run_startuje_ze",
+          "stan",
+          "kroki",
+          "pozycje",
+          "niepoprawne",
+          "wersja"
+        ],
+        "title": "StrukturaWorkflowu",
+        "type": "object"
+      },
       "TicketJsonOdp": {
         "description": "Kształt `ticket.json` (HAR-41) odwzorowany bez importu z runnera.",
         "properties": {
@@ -2598,6 +2869,36 @@
         "title": "UstawieniaPoczty",
         "type": "object"
       },
+      "WalidacjaStruktury": {
+        "additionalProperties": false,
+        "properties": {
+          "kroki": {
+            "items": {
+              "$ref": "#/components/schemas/KrokStruktury"
+            },
+            "maxItems": 1000,
+            "title": "Kroki",
+            "type": "array"
+          },
+          "pozycje": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Pozycja"
+            },
+            "default": {},
+            "maxProperties": 1000,
+            "propertyNames": {
+              "maxLength": 524288
+            },
+            "title": "Pozycje",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kroki"
+        ],
+        "title": "WalidacjaStruktury",
+        "type": "object"
+      },
       "WerdyktKroku": {
         "properties": {
           "step_id": {
@@ -2783,6 +3084,49 @@
           "brief"
         ],
         "title": "ZapisSkilla",
+        "type": "object"
+      },
+      "ZapisStruktury": {
+        "additionalProperties": false,
+        "properties": {
+          "kroki": {
+            "items": {
+              "$ref": "#/components/schemas/KrokStruktury"
+            },
+            "maxItems": 1000,
+            "title": "Kroki",
+            "type": "array"
+          },
+          "pozycje": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Pozycja"
+            },
+            "default": {},
+            "maxProperties": 1000,
+            "propertyNames": {
+              "maxLength": 524288
+            },
+            "title": "Pozycje",
+            "type": "object"
+          },
+          "wersja": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wersja"
+          }
+        },
+        "required": [
+          "kroki",
+          "wersja"
+        ],
+        "title": "ZapisStruktury",
         "type": "object"
       },
       "ZapisWorkflowu": {
@@ -6764,6 +7108,103 @@
       }
     },
     "/api/workflows/{name}": {
+      "get": {
+        "operationId": "struktura_workflow_api_workflows__name__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "title": "Project",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StrukturaWorkflowu"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Struktura Workflow"
+      },
       "put": {
         "operationId": "zapisz_workflow_api_workflows__name__put",
         "parameters": [
@@ -6971,6 +7412,115 @@
         "summary": "Uruchom Workflow"
       }
     },
+    "/api/workflows/{name}/structure": {
+      "put": {
+        "operationId": "zapisz_strukture_workflow_api_workflows__name__structure_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "title": "Project",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ZapisStruktury"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OdpowiedzZapisuStruktury"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Zapisz Strukture Workflow"
+      }
+    },
     "/api/workflows/{name}/validate": {
       "get": {
         "operationId": "waliduj_workflow_api_workflows__name__validate_get",
@@ -7068,6 +7618,113 @@
           }
         },
         "summary": "Waliduj Workflow"
+      },
+      "post": {
+        "operationId": "waliduj_strukture_workflow_api_workflows__name__validate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "title": "Project",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WalidacjaStruktury"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OdpowiedzWalidacji"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Waliduj Strukture Workflow"
       }
     }
   }

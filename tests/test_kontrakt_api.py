@@ -43,6 +43,7 @@ from cockpit.api.app import app
 from cockpit.api.schematy import Blad, odpowiedzi_bledow
 from cockpit.db import session as db_session
 from cockpit.db.models import Base, Event, Run, Runner, RunnerKind, RunStatus
+from cockpit.services.workflow import Krok
 from cockpit.settings import settings
 from sesja_testowa import HASLO_TESTOWE, zaloguj_klienta, zaloz_wlasciciela
 
@@ -187,6 +188,8 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("GET", "/api/workflows"), ("PUT", "/api/workflows/{name}"),
         ("GET", "/api/workflows/{name}/validate"),
         ("POST", "/api/workflows/{name}/run"),                  # HAR-182
+        ("GET", "/api/workflows/{name}"), ("POST", "/api/workflows/{name}/validate"),   # HAR-279
+        ("PUT", "/api/workflows/{name}/structure"),
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"),       # HAR-182
         ("GET", "/api/runs/{run_id}/graf"),                     # HAR-213
         ("GET", "/api/konto/ja"), ("GET", "/api/runs/{run_id}/diff"),
@@ -274,6 +277,9 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("PUT", "/api/workflows/{name}"): ("OdpowiedzWalidacji", False),
         ("GET", "/api/workflows/{name}/validate"): ("OdpowiedzWalidacji", False),
         ("POST", "/api/workflows/{name}/run"): ("RunUtworzony", False),
+        ("GET", "/api/workflows/{name}"): ("StrukturaWorkflowu", False),   # HAR-279
+        ("POST", "/api/workflows/{name}/validate"): ("OdpowiedzWalidacji", False),
+        ("PUT", "/api/workflows/{name}/structure"): ("OdpowiedzZapisuStruktury", False),
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"): ("Artefakt", False),
         ("GET", "/api/runs/{run_id}/graf"): ("KrokGrafu", True),
         ("POST", "/api/konto/rejestracja"): ("TokenCsrf", False),
@@ -350,6 +356,9 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("PUT", "/api/workflows/{name}"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/workflows/{name}/validate"), {"401", "403", "404", "409", "422", "500"}),
     (("POST", "/api/workflows/{name}/run"), {"401", "403", "404", "409", "422", "500"}),
+    (("GET", "/api/workflows/{name}"), {"401", "403", "404", "409", "422", "500"}),   # HAR-279
+    (("POST", "/api/workflows/{name}/validate"), {"401", "403", "404", "409", "422", "500"}),
+    (("PUT", "/api/workflows/{name}/structure"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/runs/{run_id}/artifacts/{p:path}"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/runs"), {"401", "422", "500"}),
     (("GET", "/api/runs/{run_id}/graf"), {"401", "403", "404", "409", "422", "500"}),   # HAR-213
@@ -498,6 +507,13 @@ POLA_MODELI = {
     "WorkflowNaLiscie": {"name": {S}, "liczba_krokow": {INT}, "liczba_bledow": {INT}},
     "ProblemKroku": {"poziom": {S}, "krok": {S, N}, "komunikat": {S}},
     "OdpowiedzWalidacji": {"problemy": {"array"}, "run_startuje_ze": {S}, "stan": {S}},
+    # HAR-279: struktura workflow dla kanwy
+    "Pozycja": {"x": {"number"}, "y": {"number"}},
+    "StrukturaWorkflowu": {"kroki": {"array"}, "pozycje": {"object"}, "niepoprawne": {"array"},
+                           "problemy": {"array"}, "wersja": {S}, "run_startuje_ze": {S},
+                           "stan": {S}},
+    "OdpowiedzZapisuStruktury": {"problemy": {"array"}, "run_startuje_ze": {S}, "stan": {S},
+                                 "wersja": {S}},
     "DiffRunu": {"diff": {S}},
     "PlikOdczytany": {"sciezka": {S}, "tresc": {S}, "rozmiar": {INT}},
     "WpisPliku": {"sciezka": {S}, "katalog": {B}},
@@ -568,6 +584,8 @@ def test_rodzaj_runnera_w_schemacie_to_zamknieta_lista_rodzajow(schemat):
     ("KatalogOdswiezony", "definicje", "DefinicjaKatalogu"),
     ("ListaSkilli", "skille", "SkillNaLiscie"),
     ("OdpowiedzWalidacji", "problemy", "ProblemKroku"),
+    ("StrukturaWorkflowu", "problemy", "ProblemKroku"),           # HAR-279
+    ("OdpowiedzZapisuStruktury", "problemy", "ProblemKroku"),
     ("DowodyRunu", "twierdzenia", "TwierdzenieRunu"),
     ("DowodyRunu", "dowody", "DowodKroku"),
     ("DowodyRunu", "werdykty", "WerdyktKroku"),
@@ -727,6 +745,8 @@ TRASY_DEFINICJI_Z_PROJEKTEM = [
     ("PUT", "/api/skills/{skill_id}"), ("POST", "/api/skills"),
     ("DELETE", "/api/skills/{skill_id}"), ("GET", "/api/workflows"),
     ("PUT", "/api/workflows/{name}"), ("GET", "/api/workflows/{name}/validate"),
+    ("GET", "/api/workflows/{name}"), ("POST", "/api/workflows/{name}/validate"),   # HAR-279
+    ("PUT", "/api/workflows/{name}/structure"),
 ]
 
 
@@ -743,6 +763,9 @@ def test_nowe_trasy_definicji_maja_wymagany_parametr_projektu_z_limitem_36_znako
     (("DELETE", "/api/skills/{skill_id}"), "skill_id"),
     (("PUT", "/api/workflows/{name}"), "name"),
     (("GET", "/api/workflows/{name}/validate"), "name"),
+    (("GET", "/api/workflows/{name}"), "name"),   # HAR-279
+    (("POST", "/api/workflows/{name}/validate"), "name"),
+    (("PUT", "/api/workflows/{name}/structure"), "name"),
 ], ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else v)
 def test_nowe_trasy_z_identyfikatorem_w_sciezce_opisuja_go_jako_wymagany_parametr_sciezki(
     schemat, klucz, parametr,
@@ -764,6 +787,8 @@ def test_usuniecie_skilla_wymaga_zakresu_project_albo_global_w_zapytaniu(schemat
     ("ZapisSkilla", {"scope", "frontmatter", "brief"}),
     ("NowySkill", {"id", "scope", "frontmatter", "brief"}),
     ("ZapisWorkflowu", {"tresc"}),
+    ("WalidacjaStruktury", {"kroki"}),             # HAR-279
+    ("ZapisStruktury", {"kroki", "wersja"}),
 ])
 def test_cialo_zapisu_definicji_wymaga_wszystkich_pol_i_zabrania_obcych(schemat, model, wymagane):
     wejscie = schemat["components"]["schemas"][model]
@@ -776,6 +801,8 @@ def test_trasy_zapisu_definicji_biora_cialo_z_wlasciwego_modelu(schemat):
         ("PUT", "/api/skills/{skill_id}"): "ZapisSkilla",
         ("POST", "/api/skills"): "NowySkill",
         ("PUT", "/api/workflows/{name}"): "ZapisWorkflowu",
+        ("POST", "/api/workflows/{name}/validate"): "WalidacjaStruktury",   # HAR-279
+        ("PUT", "/api/workflows/{name}/structure"): "ZapisStruktury",
     }
     rzeczywiste = {
         klucz: _nazwa_ref(_operacja(schemat, klucz)["requestBody"]["content"]["application/json"]["schema"])
@@ -814,6 +841,17 @@ def test_tresc_zapisywanego_workflow_ma_limit_zmieszczony_w_limicie_odczytu_runn
     # runner czyta plik do 512 KB BAJTOW, a znak ma do 4 bajtow: 512 * 1024 / 4 znakow
     wlasciwosc = schemat["components"]["schemas"]["ZapisWorkflowu"]["properties"]["tresc"]
     assert wlasciwosc["maxLength"] == 131072
+
+
+@pytest.mark.parametrize("model", ["WalidacjaStruktury", "ZapisStruktury"])
+def test_krok_przesylanej_struktury_ma_wszystkie_pola_kroku_wymaga_tylko_id_i_zabrania_obcych(
+    schemat, model,
+):
+    kroki = schemat["components"]["schemas"][model]["properties"]["kroki"]
+    krok = _rozwin(schemat, kroki["items"])
+    assert set(krok["properties"]) == set(Krok.model_fields)
+    assert set(krok["required"]) == {"id"}
+    assert krok["additionalProperties"] is False
 
 
 def test_model_katalogu_po_odswiezeniu_ma_pole_pominiete_a_sam_katalog_nie(schemat):
