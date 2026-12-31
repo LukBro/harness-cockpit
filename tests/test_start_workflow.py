@@ -206,7 +206,7 @@ async def test_workflow_z_bledami_walidacji_daje_422_z_lista_problemow_a_run_nie
     assert odp.status_code == 422, odp.text
     problemy = [(p["poziom"], p["krok"], p["komunikat"]) for p in odp.json()["problemy"]]
     assert [p for p in problemy if p[0] == BLAD] == oczekiwane_bledy
-    assert all(set(p) == {"poziom", "krok", "komunikat"} for p in odp.json()["problemy"])
+    assert all(set(p) == {"poziom", "krok", "komunikat", "kod"} for p in odp.json()["problemy"])
     assert isinstance(odp.json()["detail"], str) and odp.json()["detail"]
     assert await _runy(swiat) == []
     assert _polecenia_run_workflow(wyslane) == []
@@ -226,6 +226,7 @@ async def test_lista_problemow_ze_startu_jest_ta_sama_co_w_walidacji_tego_pliku_
     assert odp.json()["problemy"] == walidacja.json()["problemy"]
     assert [(p["poziom"], p["krok"]) for p in odp.json()["problemy"]] == [
         (OSTRZEZENIE, "review"), (BLAD, "koniec")]
+    assert odp.json()["problemy"][-1]["kod"] == "nieznany_skill"
     assert await _runy(swiat) == []
 
 

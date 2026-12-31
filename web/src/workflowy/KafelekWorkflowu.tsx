@@ -75,7 +75,7 @@ export function KafelekWorkflowu({
   // id elementu z wyjasnieniem, czemu akcje sa wylaczone.
   opisBrakuApi: string;
   uruchom: (nazwa: string) => void;
-  otworzBuilder: () => void;
+  otworzBuilder: (nazwa: string) => void;
 }) {
   return (
     <article aria-label={`Workflow ${name}`} className="min-w-0">
@@ -96,7 +96,7 @@ export function KafelekWorkflowu({
                 // Klik z modyfikatorem zostaje przegladarce (nowa karta).
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 e.preventDefault();
-                otworzBuilder();
+                otworzBuilder(name);
               }}
             >
               {liczba_bledow > 0 ? "Napraw w Builderze" : "Otwórz w Builderze"}

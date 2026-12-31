@@ -433,8 +433,8 @@ def test_problemy_bledu_to_lista_problemow_kroku_albo_brak(schemat):
     assert _typy(schemat, pole) == {"array", N}
     lista = next(w for w in pole["anyOf"] if w.get("type") == "array")
     element = _rozwin(schemat, lista["items"])
-    assert set(element["properties"]) == {"poziom", "krok", "komunikat"}
-    assert set(element["required"]) == {"poziom", "krok", "komunikat"}
+    assert set(element["properties"]) == {"poziom", "krok", "komunikat", "kod"}
+    assert set(element["required"]) == {"poziom", "krok", "komunikat", "kod"}
 
 
 def test_start_runu_workflow_i_podglad_artefaktu_odpowiadaja_kodem_200():
@@ -515,7 +515,7 @@ POLA_MODELI = {
     "NowySkill": {"id": {S}, "scope": {S}, "frontmatter": {S}, "brief": {S}},
     "ZapisWorkflowu": {"tresc": {S}},
     "WorkflowNaLiscie": {"name": {S}, "liczba_krokow": {INT}, "liczba_bledow": {INT}},
-    "ProblemKroku": {"poziom": {S}, "krok": {S, N}, "komunikat": {S}},
+    "ProblemKroku": {"poziom": {S}, "krok": {S, N}, "komunikat": {S}, "kod": {S}},
     "OdpowiedzWalidacji": {"problemy": {"array"}, "run_startuje_ze": {S}, "stan": {S}},
     # HAR-279: struktura workflow dla kanwy
     "Pozycja": {"x": {"number"}, "y": {"number"}},
