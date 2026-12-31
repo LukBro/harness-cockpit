@@ -949,6 +949,7 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("GET", "/api/projects"): {"kontekst_sesji"},
         ("POST", "/api/projects"): {"kontekst_sesji"},
         ("PATCH", "/api/projects/{project_id}"): {"kontekst_sesji"},
+        ("GET", "/api/projects/{project_id}"): {"kontekst_sesji"},   # HAR-278
         ("GET", "/api/skills"): {"kontekst_sesji"},
         ("GET", "/api/skills/{skill_id}"): {"kontekst_sesji"},
         ("PUT", "/api/skills/{skill_id}"): {"kontekst_sesji"},
@@ -1001,6 +1002,7 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("GET", "/api/projects"),
         ("POST", "/api/projects"),
         ("PATCH", "/api/projects/{project_id}"),
+        ("GET", "/api/projects/{project_id}"),   # HAR-278
         ("GET", "/api/skills"),
         ("GET", "/api/skills/{skill_id}"),
         ("PUT", "/api/skills/{skill_id}"),

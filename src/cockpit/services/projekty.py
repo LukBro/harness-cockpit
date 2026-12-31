@@ -25,6 +25,7 @@ from .zapytania_runnera import Wyslij
 _MAX_SCIEZKA = 4096   # dlugosci kolumn `project`
 _MAX_NAZWA = 200
 KOMUNIKAT_OFFLINE = "runner offline - uruchom runnera na swojej maszynie (cockpit-runner)"
+KOMUNIKAT_BRAK_PLIKU = "sciezka nie istnieje"   # stala tresc odmowy runnera (nie_istnieje)
 
 
 def _zly_ksztalt(powod: str) -> StanNiemozliwy:
@@ -173,6 +174,23 @@ async def usun_plik_projektu(
     await zapytania_runnera.zapytaj_runnera_online(
         s, tenant_id, "delete_file", {"sciezka": sciezka_pliku_projektu(projekt, wzgledna)},
         polaczone, wyslij, runner_id=projekt.runner_id)
+
+
+async def capabilities_projektu(
+    s: AsyncSession, tenant_id: str, project_id: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Capabilities z `.cockpit/project.yaml` (HAR-278), czytane przez runnera projektu, bez blokady
+    i bez zapisu. Brak pliku to pusta mapa; kazda inna odmowa albo zly plik to blad."""
+    projekt = await projekt_zespolu(s, tenant_id, project_id)
+    try:
+        tekst = await czytaj_plik_projektu(
+            s, tenant_id, projekt, PLIK_PROJEKTU.as_posix(), polaczone, wyslij)
+    except StanNiemozliwy as e:
+        if str(e) != KOMUNIKAT_BRAK_PLIKU:
+            raise
+        return {"project_id": projekt.id, "capabilities": {}}
+    return {"project_id": projekt.id, "capabilities": zmien_capabilities(tekst, {})[1]}
 
 
 async def zmien_projekt(

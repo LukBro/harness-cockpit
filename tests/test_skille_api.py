@@ -36,15 +36,18 @@ FIXTURY_Z_TEST_PROJEKTY_ZMIANA = (swiat, maker_pg)   # fixture pytest zaimportow
 
 KOMUNIKAT_SKILL_NIEZNANY = "skill nieznany"
 DOZWOLONE_ROLE = "author, reviewer, executor, gatherer"
-POLA_NA_LISCIE = {"id", "name", "role", "consumes", "produces", "zakres", "problem"}
-POLA_SZCZEGOLOW = {"id", "name", "role", "consumes", "produces", "zakres", "sciezka",
+POLA_NA_LISCIE = {"id", "name", "role", "consumes", "produces", "needs", "zakres", "problem"}
+POLA_SZCZEGOLOW = {"id", "name", "role", "consumes", "produces", "needs", "zakres", "sciezka",
                    "frontmatter", "brief"}
 STARA_DATA = datetime(2024, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
 
 def _skill(baza: Path, podkatalog: str, katalog: str, *, role: str = "author",
-           name: str | None = None, consumes=(), produces=(), brief: str = "Brief skilla.\n") -> Path:
+           name: str | None = None, consumes=(), produces=(), needs=(),
+           brief: str = "Brief skilla.\n") -> Path:
     wiersze = [f"id: {katalog}", f"name: {name or 'Skill ' + katalog}", f"role: {role}"]
+    if needs:
+        wiersze.append("needs: [" + ", ".join(needs) + "]")
     if consumes:
         wiersze.append("consumes: [" + ", ".join(consumes) + "]")
     if produces:
@@ -123,9 +126,9 @@ async def test_lista_skilli_projektu_ma_dla_kazdego_id_nazwe_role_consumes_produ
     assert all(set(w) == POLA_NA_LISCIE for w in odp.json()["skille"])
     assert odp.json()["skille"] == [
         {"id": "pisanie", "name": "Pisanie tekstu", "role": "author", "consumes": ["plan.md"],
-         "produces": ["tekst.md"], "zakres": "lokalny", "problem": None},
+         "produces": ["tekst.md"], "needs": [], "zakres": "lokalny", "problem": None},
         {"id": "recenzja", "name": "Recenzja", "role": "reviewer", "consumes": [],
-         "produces": ["raport.md"], "zakres": "globalny", "problem": None},
+         "produces": ["raport.md"], "needs": [], "zakres": "globalny", "problem": None},
     ]
 
 
@@ -184,7 +187,8 @@ async def test_lokalny_skill_o_id_globalnego_jest_oznaczony_jako_nadpisany(swiat
     assert odp.status_code == 200, odp.text
     assert odp.json()["skille"] == [
         {"id": "x", "name": "Z repo", "role": "reviewer", "consumes": ["lokalny.md"],
-         "produces": ["l.md"], "zakres": "nadpisany", "problem": None}]   # jeden wpis, dane lokalnego
+         "produces": ["l.md"], "needs": [], "zakres": "nadpisany",
+         "problem": None}]   # jeden wpis, dane lokalnego
 
 
 async def test_skill_ze_zrodla_konwencyjnego_o_id_globalnego_tez_jest_nadpisany(swiat):
@@ -237,7 +241,7 @@ async def test_skill_z_bledem_jest_na_liscie_jako_problem_a_pozostale_skille_dal
     assert wpisy["pozniejszy"]["problem"] is None
     assert wpisy["zla-rola"] == {
         "id": "zla-rola", "name": "zla-rola", "role": None, "consumes": None, "produces": None,
-        "zakres": "lokalny",
+        "needs": None, "zakres": "lokalny",
         "problem": f"nieznana rola 'czarodziej' w 'zla-rola' (dozwolone: {DOZWOLONE_ROLE})"}
     assert wpisy["dwa"]["problem"] == (
         "skill dwa: rola reviewer oddaje jeden artefakt, produces ma 2: a.md, b.md")
@@ -472,7 +476,8 @@ async def test_szczegoly_niosa_pola_skilla_zakres_i_sciezke_z_cache(swiat):
     assert set(odp.json()) == POLA_SZCZEGOLOW
     assert {k: odp.json()[k] for k in POLA_SZCZEGOLOW - {"frontmatter", "brief"}} == {
         "id": "x", "name": "Recenzja X", "role": "reviewer", "consumes": ["diff.md"],
-        "produces": ["raport.md"], "zakres": "lokalny", "sciezka": ".cockpit/skills/x/SKILL.md"}
+        "produces": ["raport.md"], "needs": [], "zakres": "lokalny",
+        "sciezka": ".cockpit/skills/x/SKILL.md"}
 
 
 async def test_skill_lokalny_jest_czytany_przez_runnera_projektu_z_bezwzgledna_sciezka_pliku(swiat):
@@ -838,3 +843,75 @@ async def test_plik_zrodla_konwencyjnego_ktory_po_odswiezeniu_przestal_byc_skill
 
     assert odp.status_code == 422
     assert odp.json() == {"detail": KOMUNIKAT_NIE_SKILL}
+
+
+# =================================================================================
+# 4. HAR-278: `needs` (wymagane capabilities) na liscie i w szczegolach
+# =================================================================================
+
+async def test_lista_i_szczegoly_skilla_niosa_wymagane_capabilities_w_kolejnosci_z_pliku(swiat):
+    _skill(swiat.korzen, ".cockpit/skills", "x", needs=("test", "lint", "build"),
+           consumes=("plan.md",), produces=("tekst.md",))
+    _skill(swiat.korzen, ".cockpit/skills", "bez-wymagan")
+    _skill(swiat.korzen, ".cockpit/skills", "zepsuty", role="czarodziej", needs=("test",))
+    klient = await _klient_z_katalogiem(swiat)
+
+    wpisy = _wpisy(await _lista(klient, swiat.projekt_a))
+    szczegoly = await _szczegoly(klient, "x", swiat.projekt_a)
+    bez = await _szczegoly(klient, "bez-wymagan", swiat.projekt_a)
+
+    assert {k: w["needs"] for k, w in wpisy.items()} == {
+        "x": ["test", "lint", "build"], "bez-wymagan": [], "zepsuty": None}
+    assert szczegoly.json()["needs"] == ["test", "lint", "build"]
+    assert bez.json()["needs"] == []
+
+
+async def test_nadpisany_skill_ma_wymagane_capabilities_z_pliku_lokalnego(swiat):
+    _skill(swiat.korzen, ".cockpit/skills", "x", needs=("lokalna",))
+    _skill(swiat.dom, ".cockpit/skills", "x", needs=("globalna",))
+    klient = await _klient_z_katalogiem(swiat)
+
+    wpis = _wpisy(await _lista(klient, swiat.projekt_a))["x"]
+
+    assert (wpis["needs"], wpis["zakres"]) == (["lokalna"], "nadpisany")
+
+
+async def test_wymagane_capabilities_na_liscie_sa_z_cache_a_w_szczegolach_z_biezacego_pliku(swiat):
+    _skill(swiat.korzen, ".cockpit/skills", "x", needs=("stara",))
+    klient = await _klient_z_katalogiem(swiat)
+    _skill(swiat.korzen, ".cockpit/skills", "x", needs=("nowa",))
+
+    wpis = _wpisy(await _lista(klient, swiat.projekt_a))["x"]
+    szczegoly = await _szczegoly(klient, "x", swiat.projekt_a)
+
+    assert (wpis["needs"], szczegoly.json()["needs"]) == (["stara"], ["nowa"])
+
+
+async def test_skill_zapisany_w_katalogu_przed_odswiezeniem_ma_nieznane_wymagania_a_nie_puste(swiat):
+    await _wstaw_definicje(swiat, swiat.tenant_a, swiat.runner_a, str(swiat.korzen), "stary")
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    wpis = _wpisy(await _lista(klient, swiat.projekt_a))["stary"]
+
+    assert (wpis["needs"], wpis["problem"]) == (None, None)
+
+
+@pytest.mark.parametrize("metoda", ["POST", "PUT"])
+async def test_odpowiedz_na_dodanie_i_zapis_skilla_niesie_wymagane_capabilities_i_lista_tez(
+    swiat, metoda,
+):
+    if metoda == "PUT":
+        _skill(swiat.korzen, ".cockpit/skills", "x", needs=("stara",))
+    klient = await _klient_z_katalogiem(swiat)
+    cialo = {"scope": "project", "brief": "Brief.\n",
+             "frontmatter": "id: x\nname: X\nrole: author\nneeds: [test, lint]\n"}
+
+    if metoda == "PUT":
+        odp = await klient.put("/api/skills/x", params={"project": swiat.projekt_a}, json=cialo)
+    else:
+        odp = await klient.post(
+            "/api/skills", params={"project": swiat.projekt_a}, json={"id": "x", **cialo})
+
+    assert odp.status_code in (200, 201), odp.text
+    assert odp.json()["needs"] == ["test", "lint"]
+    assert _wpisy(await _lista(klient, swiat.projekt_a))["x"]["needs"] == ["test", "lint"]

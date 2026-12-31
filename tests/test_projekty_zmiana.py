@@ -796,7 +796,11 @@ KOMUNIKAT_ZLY_KSZTALT_TRESCI = "odpowiedz runnera ma zly ksztalt (pole tresc nie
     "utworzono: 2024-02-30\n",                              # parser rzuca ValueError
     "utworzono: 9999-12-31T23:59:59.999999999-23:59\n",     # parser rzuca OverflowError
     "? [a, {b: c}]\n: 1\n",                                 # parser rzuca TypeError (klucz zlozony)
-], ids=["niepoprawna_data", "data_poza_zakresem", "klucz_zlozony"])
+    "wartosc: !!bool x\n",
+    "wartosc: !!set x\n",
+    "wartosc: !!int 0b\n",
+], ids=["niepoprawna_data", "data_poza_zakresem", "klucz_zlozony",
+        "tag_logiczny", "tag_zbioru", "tag_liczby"])
 async def test_plik_z_wartoscia_ktorej_parser_nie_zbuduje_to_422_z_pelnym_komunikatem_i_bez_zapisu(
     swiat, tresc,
 ):
@@ -1134,6 +1138,175 @@ async def test_projekt_zespolu_bez_jawnej_prosby_nie_blokuje_wiersza():
     await projekt_zespolu(Sesja(), "t", "p", blokuj=True)
     assert "FOR" not in zapytania[0]
     assert zapytania[1].rstrip().endswith("FOR NO KEY UPDATE")
+
+
+# =================================================================================
+# HAR-278: odczyt capabilities projektu (`GET /api/projects/{project_id}`)
+# =================================================================================
+
+async def _get(swiat, klient, projekt_id=None):
+    return await klient.get(f"/api/projects/{projekt_id or swiat.projekt_a}")
+
+
+async def test_odczyt_capabilities_oddaje_mape_z_pliku_w_kolejnosci_pliku_i_nic_nie_zapisuje(
+    swiat, plik_projektu,
+):
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _get(swiat, klient)
+
+    assert odp.status_code == 200, odp.text
+    assert odp.json() == {
+        "project_id": swiat.projekt_a,
+        "capabilities": {"test": "pytest -q", "lint": "ruff check .", "build": "make build"}}
+    assert list(odp.json()["capabilities"]) == ["test", "lint", "build"]   # nie alfabetycznie
+    assert swiat.runner.wywolania == [
+        (swiat.runner_a, "read_file", {"sciezka": str(swiat.plik)})]
+    assert _tekst(swiat.plik) == PROJECT_YAML
+
+
+@pytest.mark.parametrize("tresc", [None, PROJECT_YAML_BEZ_CAPABILITIES],
+                         ids=["brak_pliku", "plik_bez_sekcji_capabilities"])
+async def test_projekt_bez_komend_ma_pusta_mape_capabilities_a_plik_nie_powstaje_ani_sie_nie_zmienia(
+    swiat, tresc,
+):
+    if tresc is not None:
+        _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _get(swiat, klient)
+
+    assert odp.status_code == 200, odp.text
+    assert odp.json() == {"project_id": swiat.projekt_a, "capabilities": {}}
+    assert swiat.runner.typy() == ["read_file"]
+    assert (_tekst(swiat.plik) if swiat.plik.exists() else None) == tresc
+
+
+async def test_katalog_w_miejscu_pliku_projektu_to_blad_a_nie_pusta_mapa(swiat):
+    swiat.plik.mkdir()
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _get(swiat, klient)
+
+    assert odp.status_code == 409
+    assert odp.json() == {"detail": "sciezka jest katalogiem"}
+
+
+@pytest.mark.parametrize(("odpowiedz", "kod", "komunikat"), [
+    ({"ok": False, "blad": KOMUNIKAT_POZA_ZAKRESEM, "kod": "poza_zakresem"}, 403,
+     KOMUNIKAT_POZA_ZAKRESEM),
+    ({"ok": False, "blad": "brak uprawnien do pliku lub katalogu", "kod": "brak_uprawnien"}, 409,
+     "brak uprawnien do pliku lub katalogu"),
+    ({"ok": True, "wynik": {"sciezka": "x"}}, 409,
+     "odpowiedz runnera ma zly ksztalt (pole tresc nie jest napisem)"),
+], ids=["poza_zakresem", "brak_uprawnien", "zly_ksztalt"])
+async def test_odmowa_albo_zla_odpowiedz_runnera_to_blad_odczytu_a_nie_pusta_mapa(
+    swiat, plik_projektu, odpowiedz, kod, komunikat,
+):
+    swiat.runner.wymuszone["read_file"] = odpowiedz
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _get(swiat, klient)
+
+    assert (odp.status_code, odp.json()) == (kod, {"detail": komunikat})
+
+
+async def test_brak_odpowiedzi_runnera_w_limicie_czasu_przy_odczycie_to_409_a_nie_pusta_mapa(
+    swiat, plik_projektu,
+):
+    swiat.runner.wymuszone["read_file"] = TimeoutError()
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _get(swiat, klient)
+
+    assert odp.status_code == 409
+    assert set(odp.json()) == {"detail"}
+
+
+@pytest.mark.parametrize(("tresc", "komunikat"), [
+    ("capabilities: [niezamkniete\n", "niepoprawny YAML (linia 2)"),
+    ("capabilities:\n  - test\n", KOMUNIKAT_CAPABILITIES_NIE_MAPA),
+    ("", KOMUNIKAT_PLIK_NIE_MAPA),
+    ("wartosc: !!bool x\n", KOMUNIKAT_NIEPOPRAWNA_WARTOSC),
+    ("wartosc: !!set x\n", KOMUNIKAT_NIEPOPRAWNA_WARTOSC),
+    ("wartosc: !!int 0b\n", KOMUNIKAT_NIEPOPRAWNA_WARTOSC),
+    ('capabilities:\n  test: "\\ud800"\n', KOMUNIKAT_NIEPOPRAWNA_WARTOSC),
+], ids=["zly_yaml", "capabilities_lista", "pusty_plik",
+        "tag_logiczny", "tag_zbioru", "tag_liczby", "komenda_z_polowka_znaku"])
+async def test_zepsuty_plik_projektu_przy_odczycie_to_422_a_nie_pusta_mapa(swiat, tresc, komunikat):
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _get(swiat, klient)
+
+    assert (odp.status_code, odp.json()) == (422, {"detail": komunikat})
+    assert _tekst(swiat.plik) == tresc
+
+
+async def test_odczyt_capabilities_przy_runnerze_projektu_offline_to_blad_offline_bez_pytania_innego(
+    swiat, plik_projektu,
+):
+    bus.mark_runner_disconnected(swiat.runner_a)   # runner_a2 tego samego zespolu zyje
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _get(swiat, klient)
+
+    assert (odp.status_code, odp.json()) == (409, {"detail": KOMUNIKAT_OFFLINE})
+    assert swiat.runner.wywolania == []
+
+
+@pytest.mark.parametrize("projekt", ["projekt_b", "nieznany"])
+async def test_odczyt_capabilities_obcego_albo_nieznanego_projektu_to_404_bez_pytania_runnera(
+    swiat, projekt,
+):
+    _zapisz(swiat.plik_b, PROJECT_YAML)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _get(swiat, klient, getattr(swiat, projekt, "nie-ma-takiego"))
+
+    assert (odp.status_code, odp.json()) == (404, {"detail": KOMUNIKAT_PROJEKT_NIEZNANY})
+    assert swiat.runner.wywolania == []
+
+
+async def test_identyfikator_projektu_w_odczycie_capabilities_ma_najwyzej_36_znakow(swiat):
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    za_dlugi = await _get(swiat, klient, "p" * 37)
+    graniczny = await _get(swiat, klient, "p" * 36)
+
+    assert (za_dlugi.status_code, graniczny.status_code) == (422, 404)
+
+
+async def test_obserwator_zespolu_widzi_capabilities_projektu(swiat, plik_projektu):
+    klient = await swiat.zalogowany(swiat.obserwator_a)
+
+    odp = await _get(swiat, klient)
+
+    assert odp.status_code == 200, odp.text
+    assert odp.json()["capabilities"]["test"] == "pytest -q"
+
+
+async def test_bez_sesji_odczyt_capabilities_daje_401_a_runner_nie_jest_pytany(
+    swiat, plik_projektu,
+):
+    odp = await _get(swiat, swiat.nowy_klient())
+
+    assert odp.status_code == 401
+    assert swiat.runner.wywolania == []
+
+
+@pytest.mark.baza
+@tylko_postgres
+async def test_odczyt_capabilities_nie_czeka_na_zmiane_capabilities_trwajaca_u_runnera(
+    maker_pg, monkeypatch
+):
+    async with _patch_stojacy_u_runnera(maker_pg, monkeypatch, "pg-cap@example.com") as w:
+        odp = await asyncio.wait_for(
+            w.klient.get(f"/api/projects/{w.projekt}"), LIMIT_ODPOWIEDZI_S)
+
+        assert not w.patch.done()   # PATCH nadal trzyma blokade, a odczyt i tak odpowiedzial
+    assert odp.status_code == 200, odp.text
+    assert list(odp.json()["capabilities"]) == ["test", "lint", "build"]
 
 
 # =================================================================================

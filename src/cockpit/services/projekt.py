@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.constructor import DuplicateKeyError
@@ -147,8 +147,8 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
         raise BlednyProjekt(f"zduplikowany klucz{_lokalizacja(exc)}") from None
     except YAMLError as exc:
         raise BlednyProjekt(f"niepoprawny YAML{_lokalizacja(exc)}") from None
-    except (ValueError, TypeError, OverflowError):
-        # konstrukcja wartosci (np. data 2024-02-30), nie skladnia
+    except (ValueError, TypeError, OverflowError, KeyError, AttributeError, IndexError):
+        # konstrukcja wartosci (np. data 2024-02-30, `!!bool x`), nie skladnia
         raise BlednyProjekt("niepoprawny YAML: niepoprawna wartosc") from None
     if not isinstance(mapa, CommentedMap):
         raise BlednyProjekt("project.yaml musi byc mapa")
@@ -164,7 +164,12 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
             capabilities.pop(nazwa, None)
     wyjscie = io.StringIO()
     y.dump(mapa, wyjscie)
-    return wyjscie.getvalue(), _zbuduj(mapa)[0].capabilities
+    try:
+        po_zmianie = _zbuduj(mapa)[0].capabilities
+    except ValidationError:
+        # samotny surogat (`"\ud800"`): pydantic nie przyjmuje go jako napisu
+        raise BlednyProjekt("niepoprawny YAML: niepoprawna wartosc") from None
+    return wyjscie.getvalue(), po_zmianie
 
 
 @dataclass(frozen=True)
