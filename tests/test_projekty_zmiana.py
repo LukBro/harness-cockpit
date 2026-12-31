@@ -1274,6 +1274,43 @@ async def test_zepsuty_plik_projektu_przy_odczycie_to_422_a_nie_pusta_mapa(swiat
     assert _tekst(swiat.plik) == tresc
 
 
+KOMUNIKAT_NIE_DA_SIE_ZAPISAC = "nie da sie zapisac pliku projektu: zmien go recznie"
+
+# Poprawne YAML, ktore parser wczytuje, a zapis ruamel sie na nich wywraca (rozne wyjatki).
+LICZBY_NIE_DO_ZAPISANIA = pytest.mark.parametrize(
+    "liczba", ["+0.e1", "-0e3"], ids=["zero_z_plusem_i_kropka", "ujemne_zero_z_wykladnikiem"])
+
+
+def _plik_z_liczba(liczba: str) -> str:
+    return f"x: {liczba}\ncapabilities:\n  test: pytest -q\n  lint: ruff check .\n"
+
+
+@LICZBY_NIE_DO_ZAPISANIA
+async def test_odczyt_capabilities_dziala_choc_inna_liczba_w_pliku_nie_da_sie_zapisac(swiat, liczba):
+    tresc = _plik_z_liczba(liczba)
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _get(swiat, klient)
+
+    assert odp.status_code == 200, odp.text
+    assert odp.json()["capabilities"] == {"test": "pytest -q", "lint": "ruff check ."}
+    assert _tekst(swiat.plik) == tresc
+
+
+@LICZBY_NIE_DO_ZAPISANIA
+async def test_zmiana_pliku_ktorego_nie_da_sie_zapisac_to_422_z_prosba_o_reczna_zmiane(swiat, liczba):
+    tresc = _plik_z_liczba(liczba)
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _patch(swiat, klient, {"test": "pytest"})
+
+    assert (odp.status_code, odp.json()) == (422, {"detail": KOMUNIKAT_NIE_DA_SIE_ZAPISAC})
+    assert swiat.runner.typy() == ["read_file"]
+    assert _tekst(swiat.plik) == tresc
+
+
 async def test_odczyt_capabilities_przy_runnerze_projektu_offline_to_blad_offline_bez_pytania_innego(
     swiat, plik_projektu,
 ):

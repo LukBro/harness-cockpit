@@ -17,7 +17,7 @@ from cockpit.db.models import Project, Runner
 
 from . import zapytania_runnera
 from .errors import NieZnaleziono, RunnerOffline, StanNiemozliwy
-from .projekt import PLIK_PROJEKTU, zmien_capabilities
+from .projekt import PLIK_PROJEKTU, odczytaj_capabilities, zmien_capabilities
 from .runs import runner_online
 from .sesje import na_utc
 from .zapytania_runnera import Wyslij
@@ -191,7 +191,7 @@ async def capabilities_projektu(
         if str(e) != KOMUNIKAT_BRAK_PLIKU:
             raise
         return {"project_id": projekt.id, "capabilities": {}}
-    return {"project_id": projekt.id, "capabilities": zmien_capabilities(tekst, {})[1]}
+    return {"project_id": projekt.id, "capabilities": odczytaj_capabilities(tekst)}
 
 
 async def zmien_projekt(
