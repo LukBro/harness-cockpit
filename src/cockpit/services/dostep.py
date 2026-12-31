@@ -7,6 +7,10 @@ i nieistniejacego - nie zdradzamy, czy zasob jest.
 HAR-206: liczenie wlascicieli i zapis sa atomowe - wiersze wlascicieli zespolu
 sa blokowane (`FOR UPDATE`) w tej samej transakcji przed decyzja, wiec dwie
 rownolegle degradacje albo usuniecia nie zostawia zespolu bez wlasciciela.
+
+HAR-217: kazda zmiana czlonkow i zaproszen najpierw blokuje wiersz zespolu
+(`zablokuj_zespol`), dopiero potem cokolwiek innego - stala kolejnosc, bez
+zakleszczen. Uprawnienia ocenia sie na roli przeczytanej pod ta blokada.
 """
 from __future__ import annotations
 
@@ -18,7 +22,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cockpit.db.models import Membership, RolaWZespole, Tenant, User
-from cockpit.services.errors import NieZnaleziono, StanNiemozliwy, Zabronione
+from cockpit.services.errors import (
+    BrakCzlonkostwa, NieZnaleziono, StanNiemozliwy, Zabronione,
+)
 
 
 class Uprawnienie(StrEnum):
@@ -43,6 +49,7 @@ MACIERZ_ROL = MappingProxyType({
 })
 
 OSTATNI_WLASCICIEL = "nie można usunąć ani zdegradować ostatniego właściciela zespołu"
+ZESPOL_ZMIENIONY = "aktywny zespół się zmienił"
 
 _CZYNNOSCI = {
     _U.podglad: "przeglądać runów i definicji",
@@ -82,6 +89,30 @@ async def rola_czlonka(s: AsyncSession, user_id: str, tenant_id: str) -> RolaWZe
             )
         )
     ).scalar_one_or_none()
+
+
+async def zablokuj_zespol(s: AsyncSession, tenant_id: str) -> None:
+    # FOR NO KEY UPDATE: szereguje zmiany w zespole, nie wstrzymuje wstawiania wierszy z FK
+    await s.execute(select(Tenant.id).where(Tenant.id == tenant_id).with_for_update(key_share=True))
+
+
+async def zablokuj_i_odswiez(s: AsyncSession, kontekst: Kontekst) -> Kontekst:
+    """Blokada zespolu i rola wykonujacego przeczytana pod nia: ta z zadania moze byc nieaktualna."""
+    await zablokuj_zespol(s, kontekst.tenant_id)
+    rola = await rola_czlonka(s, kontekst.user_id, kontekst.tenant_id)   # kolumna: zawsze z bazy
+    if rola is None:
+        raise BrakCzlonkostwa("nie należysz już do tego zespołu")
+    return Kontekst(user_id=kontekst.user_id, tenant_id=kontekst.tenant_id, rola=rola)
+
+
+def sprawdz_aktywny_zespol(
+    kontekst: Kontekst, zespol_id: str | None, *, wymagany: bool = False
+) -> None:
+    """`zespol_id` to zespol, ktory widzi karta wysylajaca zapis (HAR-217)."""
+    if zespol_id is None and not wymagany:
+        return
+    if zespol_id != kontekst.tenant_id:
+        raise StanNiemozliwy(ZESPOL_ZMIENIONY)
 
 
 def rola_tekstem(kontekst: Kontekst) -> str:
@@ -125,6 +156,7 @@ async def _cel(s: AsyncSession, kontekst: Kontekst, user_id: str) -> Membership:
             select(Membership).where(
                 Membership.user_id == user_id, Membership.tenant_id == kontekst.tenant_id
             ).with_for_update()   # rola celu nie zmieni sie miedzy sprawdzeniem a zapisem
+            .execution_options(populate_existing=True)
         )
     ).scalar_one_or_none()
     if m is None:
@@ -134,8 +166,7 @@ async def _cel(s: AsyncSession, kontekst: Kontekst, user_id: str) -> Membership:
 
 async def _zablokuj_wlascicieli(s: AsyncSession, tenant_id: str) -> int:
     # FOR UPDATE nie laczy sie z agregatem, wiec liczymy w Pythonie; ORDER BY
-    # daje stala kolejnosc blokad (bez zakleszczen). Wolane przed `_cel`, zeby
-    # obiekt celu nie byl wczytany przed odczekaniem na blokade.
+    # daje stala kolejnosc blokad. Wolane po `zablokuj_i_odswiez`, przed `_cel`.
     wiersze = (
         await s.execute(
             select(Membership.id)
@@ -154,12 +185,13 @@ async def _sprawdz_wlasnosc(
     if cel.rola == RolaWZespole.owner or nowa_rola == RolaWZespole.owner:
         wymagaj(kontekst, Uprawnienie.przeniesienie_wlasnosci)
     traci_wlasciciela = cel.rola == RolaWZespole.owner and nowa_rola != RolaWZespole.owner
-    # <= 1: po czekaniu na blokade PostgreSQL moze nie widziec nowo nadanego wlasciciela
+    # licznik pochodzi spod blokady zespolu; <= 1, bo zespol bez wlasciciela tez zostaje nietkniety
     if traci_wlasciciela and wlasciciele <= 1:
         raise StanNiemozliwy(OSTATNI_WLASCICIEL)
 
 
 async def zmien_role(s: AsyncSession, kontekst: Kontekst, user_id: str, nowa_rola: RolaWZespole) -> Membership:
+    kontekst = await zablokuj_i_odswiez(s, kontekst)
     wymagaj(kontekst, Uprawnienie.zaproszenia_i_role)
     wlasciciele = await _zablokuj_wlascicieli(s, kontekst.tenant_id)
     cel = await _cel(s, kontekst, user_id)
@@ -172,6 +204,7 @@ async def zmien_role(s: AsyncSession, kontekst: Kontekst, user_id: str, nowa_rol
 
 
 async def usun_czlonka(s: AsyncSession, kontekst: Kontekst, user_id: str) -> None:
+    kontekst = await zablokuj_i_odswiez(s, kontekst)
     wymagaj(kontekst, Uprawnienie.zaproszenia_i_role)
     wlasciciele = await _zablokuj_wlascicieli(s, kontekst.tenant_id)
     cel = await _cel(s, kontekst, user_id)
@@ -182,6 +215,7 @@ async def usun_czlonka(s: AsyncSession, kontekst: Kontekst, user_id: str) -> Non
 
 
 async def opusc(s: AsyncSession, kontekst: Kontekst) -> None:
+    kontekst = await zablokuj_i_odswiez(s, kontekst)
     wlasciciele = await _zablokuj_wlascicieli(s, kontekst.tenant_id)
     ja = await _cel(s, kontekst, kontekst.user_id)
     if ja.rola == RolaWZespole.owner and wlasciciele <= 1:
@@ -191,14 +225,12 @@ async def opusc(s: AsyncSession, kontekst: Kontekst) -> None:
 
 
 async def przenies_wlasnosc(s: AsyncSession, kontekst: Kontekst, user_id: str) -> None:
+    kontekst = await zablokuj_i_odswiez(s, kontekst)
     wymagaj(kontekst, Uprawnienie.przeniesienie_wlasnosci)
     if user_id == kontekst.user_id:
         raise StanNiemozliwy("własności nie można przenieść na siebie")
     await _zablokuj_wlascicieli(s, kontekst.tenant_id)
-    # rola z kontekstu pochodzi sprzed blokady: rownolegle przeniesienie mogla ja juz zabrac
     ja = await _cel(s, kontekst, kontekst.user_id)
-    if ja.rola != RolaWZespole.owner:
-        raise Zabronione(f"rola {ja.rola.value} nie może {_CZYNNOSCI[_U.przeniesienie_wlasnosci]}")
     cel = await _cel(s, kontekst, user_id)
     cel.rola = RolaWZespole.owner
     ja.rola = RolaWZespole.admin

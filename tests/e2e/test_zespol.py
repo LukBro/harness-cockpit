@@ -153,6 +153,72 @@ def test_po_przelaczeniu_zespolu_nie_widac_projektow_ani_runow_poprzedniego(
     assert _zespoly_sesji(czysta_baza, email) == {zespol_b}
 
 
+def _druga_karta_przelacza_na(page, adres_kokpitu: str, nazwa: str) -> None:
+    """Druga karta tej samej sesji (to samo ciasteczko) przelacza zespol."""
+    druga = page.context.new_page()
+    druga.goto(adres_kokpitu)
+    _aktywny_w_przelaczniku(druga, NAZWA_A)
+    _przelacz_na(druga, nazwa)
+
+
+def test_opuszczenie_zespolu_w_starej_karcie_nie_zabiera_czlonkostwa_w_zespole_z_drugiej_karty(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela
+):
+    page = zalogowana_strona
+    email, _ = dane_wlasciciela
+    zespol_a, zespol_b = _dwa_zespoly(czysta_baza, email)
+    page.goto(adres_kokpitu)
+    _aktywny_w_przelaczniku(page, NAZWA_A)
+    page.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
+    opusc = page.get_by_role("region", name="Zespół", exact=True).get_by_role(
+        "button", name="Opuść zespół", exact=True)
+    expect(opusc).to_be_visible(timeout=LIMIT_MS)
+    _druga_karta_przelacza_na(page, adres_kokpitu, NAZWA_B)
+
+    page.once("dialog", lambda okno: okno.accept())
+    # stara karta: 403 CSRF, ciche odnowienie tokenu, ponowienie, przeladowanie
+    with page.expect_navigation(timeout=LIMIT_MS):
+        opusc.click(timeout=LIMIT_MS)
+
+    assert _rola(czysta_baza, email, zespol_b) == RolaWZespole.member
+    assert _rola(czysta_baza, email, zespol_a) == RolaWZespole.owner
+    _aktywny_w_przelaczniku(page, NAZWA_B)
+    expect(page).to_have_url(f"{adres_kokpitu}/", timeout=LIMIT_MS)
+
+
+@pytest.mark.parametrize("dodatkowe_env_kokpitu", [{"COCKPIT_SESJA_KONTROLA_S": "1"}])
+def test_przelaczenie_w_drugiej_karcie_przy_otwartym_runie_pokazuje_nowy_zespol_nie_logowanie(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela
+):
+    page = zalogowana_strona
+    email, _ = dane_wlasciciela
+    _, zespol_b = _dwa_zespoly(czysta_baza, email)
+
+    async def w_toku(maker):
+        async with maker() as s:
+            run = (await s.execute(select(Run).where(Run.ticket_id == DANE_A["ticket"]))).scalar_one()
+            run.status = RunStatus.running
+            await s.commit()
+
+    _w_bazie(czysta_baza, w_toku)
+    page.goto(adres_kokpitu)
+    _aktywny_w_przelaczniku(page, NAZWA_A)
+    _widac_dane_zespolu(page, DANE_A)
+    with page.expect_response(lambda r: r.url.endswith("/events"), timeout=LIMIT_MS) as strumien:
+        page.get_by_role("region", name="Lista runów", exact=True).get_by_text(
+            DANE_A["ticket"]).click(timeout=LIMIT_MS)
+    assert strumien.value.status == 200, "widok runu nie otworzyl strumienia"
+
+    with page.expect_navigation(timeout=LIMIT_MS):   # pierwsza karta przeladuje sie sama
+        _druga_karta_przelacza_na(page, adres_kokpitu, NAZWA_B)
+
+    _aktywny_w_przelaczniku(page, NAZWA_B)
+    expect(page).to_have_url(f"{adres_kokpitu}/", timeout=LIMIT_MS)
+    expect(page.get_by_role("button", name="Zaloguj", exact=True)).to_have_count(0)
+    expect(page.get_by_text("Sesja wygasła")).to_have_count(0)
+    assert _zespoly_sesji(czysta_baza, email) == {zespol_b}
+
+
 def test_zaproszona_osoba_dolacza_z_linku_a_po_usunieciu_wraca_do_swojego_zespolu(
     zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela, browser
 ):

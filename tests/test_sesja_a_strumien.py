@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from cockpit.api import bus
 from cockpit.api.app import app
-from cockpit.api.zaleznosci import NAGLOWEK_CSRF
+from cockpit.api.zaleznosci import NAGLOWEK_CSRF, NAGLOWEK_ZESPOLU
 from cockpit.db import session as db_session
 from cockpit.db.models import Base, Event, Membership, RolaWZespole, Run, RunStatus, Tenant
 from cockpit.services import runs as uslugi
@@ -670,7 +670,9 @@ async def test_usuniecie_czlonka_zamyka_jego_otwarty_strumien_runu(swiat, monkey
         assert odp.status_code == 200
         async with aclosing(_zdarzenia_sse(odp)) as strumien:
             await _poczekaj_na_subskrypcje(swiat.run)
-            usuniecie = await wlasciciel.delete(f"/api/zespol/czlonkowie/{swiat.czlonek.id}")
+            usuniecie = await wlasciciel.delete(
+                f"/api/zespol/czlonkowie/{swiat.czlonek.id}",
+                headers={NAGLOWEK_ZESPOLU: swiat.tenant})
             assert usuniecie.status_code == 204
             time.sleep(3 * KROTKI_LIMIT_KONTROLI_S)   # okno kontroli mija przed publikacją
             await bus.publish_event(swiat.run, {"seq": 1, "kind": "log", "text": "po-usunieciu"})

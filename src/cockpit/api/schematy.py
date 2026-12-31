@@ -508,6 +508,7 @@ class TokenCsrf(BaseModel):
 class Profil(BaseModel):
     email: str
     zespol: str
+    zespol_id: str   # karta odsyła go w nagłówku X-Cockpit-Zespol przy zapisie
     rola: str   # wartość RolaWZespole; samo wyliczenie jest poza api/ (check_layers)
     csrf: str
 

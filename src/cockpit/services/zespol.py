@@ -1,8 +1,8 @@
 """Zaproszenia do zespolu (HAR-217): wystawienie, ponowienie, odwolanie, przyjecie.
 
 Token zyje wylacznie w linku (fragment `#zaproszenie=`); w bazie tylko jego sha256.
-Kazda zmiana stanu zaproszenia to UPDATE z warunkiem w samym zapisie. Reguly rol sa
-w services/dostep.py.
+Kazda zmiana stanu zaproszenia to UPDATE z warunkiem w samym zapisie, pod blokada
+zespolu (`dostep.zablokuj_zespol`). Reguly rol sa w services/dostep.py.
 """
 from __future__ import annotations
 
@@ -68,6 +68,7 @@ async def _wyslij(email: str, identyfikator: str, token: str) -> Wystawione:
 
 
 async def zapros(s: AsyncSession, kontekst: Kontekst, email: str, rola: str) -> Wystawione:
+    kontekst = await dostep.zablokuj_i_odswiez(s, kontekst)
     dostep.wymagaj_zaproszenia(kontekst, rola)
     adres = konta._normalizuj(email)
     # lower() potrafi wydluzyc napis ponad String(320); NUL wywraca PostgreSQL
@@ -89,7 +90,7 @@ async def zapros(s: AsyncSession, kontekst: Kontekst, email: str, rola: str) -> 
     teraz = sesje.teraz()
     await s.execute(
         update(Zaproszenie)
-        .where(*_czynne(kontekst.tenant_id), Zaproszenie.email == adres, Zaproszenie.rola.in_(moje))
+        .where(*_czynne(kontekst.tenant_id), Zaproszenie.email == adres)
         .values(odwolane_at=teraz)
     )
     token = secrets.token_urlsafe(32)
@@ -120,6 +121,7 @@ async def oczekujace(s: AsyncSession, kontekst: Kontekst) -> list[Zaproszenie]:
 
 async def _zmien_czynne(s: AsyncSession, kontekst: Kontekst, id_: str, **wartosci) -> str:
     """Zapis w czynnym zaproszeniu wlasnego zespolu; zwraca jego adres."""
+    kontekst = await dostep.zablokuj_i_odswiez(s, kontekst)
     dostep.wymagaj(kontekst, Uprawnienie.zaproszenia_i_role)
     wiersz = (await s.execute(
         select(Zaproszenie.email, Zaproszenie.rola)
@@ -167,6 +169,7 @@ async def przyjmij(s: AsyncSession, identyfikator: str, user_id: str, token: str
     adres = (await s.execute(select(User.email).where(User.id == user_id))).scalar_one()
     if adres != z.email:
         raise Zabronione("zaproszenie wystawiono na inny adres e-mail")
+    await dostep.zablokuj_zespol(s, z.tenant_id)   # jeszcze nie czlonek: bez odczytu roli
     teraz = sesje.teraz()
     zuzyte = await s.execute(
         update(Zaproszenie)

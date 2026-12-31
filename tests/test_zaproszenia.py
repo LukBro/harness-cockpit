@@ -19,14 +19,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from cockpit.api.app import app
-from cockpit.api.zaleznosci import CIASTECZKO_SESJI, NAGLOWEK_CSRF
+from cockpit.api.zaleznosci import CIASTECZKO_SESJI, NAGLOWEK_CSRF, NAGLOWEK_ZESPOLU
 from cockpit.db import session as db_session
 from cockpit.db.models import (
-    Base, Membership, RolaWZespole, Run, RunStatus, Sesja, User, Zaproszenie,
+    Base, Membership, RolaWZespole, Run, Runner, RunStatus, Sesja, User, Zaproszenie,
 )
 from cockpit.services import dostep, poczta, sesje, zespol
-from cockpit.services.dostep import OSTATNI_WLASCICIEL, Kontekst
-from cockpit.services.errors import NieZnaleziono, StanNiemozliwy, Zabronione
+from cockpit.services.dostep import OSTATNI_WLASCICIEL, ZESPOL_ZMIENIONY, Kontekst
+from cockpit.services.errors import (
+    BrakCzlonkostwa, NieZnaleziono, StanNiemozliwy, Zabronione,
+)
 from cockpit.settings import settings
 from sesja_testowa import zaloguj_klienta, zaloz_czlonka, zaloz_wlasciciela
 from test_dostep import (  # noqa: F401 - maker_pg to fixture
@@ -76,6 +78,10 @@ async def swiat(tmp_path, monkeypatch):
     async def jako(user) -> AsyncClient:
         k = anonim()
         await zaloguj_klienta(k, maker, user)
+        # jak karta przeglądarki: zapamiętuje zespół z chwili wejścia i odsyła go przy zapisie
+        async with maker() as s:
+            k.headers[NAGLOWEK_ZESPOLU] = (await s.execute(select(Sesja.tenant_id).where(
+                Sesja.skrot == sesje.skrot(k.cookies[CIASTECZKO_SESJI])))).scalar_one()
         return k
 
     yield SimpleNamespace(
@@ -911,7 +917,7 @@ async def test_odrzucone_przeniesienie_wlasnosci_nie_zmienia_rol(swiat, kto, cel
 async def test_zespol_ma_wlasciciela_gdy_nowy_wlasciciel_traci_role_w_trakcie_przenoszenia_wlasnosci(
     maker_pg, operacja  # noqa: F811 - fixture z test_dostep
 ):
-    """Po czekaniu na blokade druga operacja nie widzi zadnego wlasciciela: zero to tez "ostatni"."""
+    """Druga operacja czeka na pierwszą i ocenia role już po niej: wykonujący nie jest właścicielem."""
     t = await _zespol(maker_pg, "A")
     o1 = await _czlonek(maker_pg, t, OWNER, "o1@przyklad.pl")
     m = await _czlonek(maker_pg, t, MEMBER, "m@przyklad.pl")
@@ -929,7 +935,9 @@ async def test_zespol_ma_wlasciciela_gdy_nowy_wlasciciel_traci_role_w_trakcie_pr
 
     assert await _liczba_wlascicieli(maker_pg, t) == 1, wyniki
     assert await _rola_w_bazie(maker_pg, t, m) == OWNER
-    assert wyniki[0] is None and type(wyniki[1]) is StanNiemozliwy, wyniki
+    # opuszczenie: m jest już jedynym właścicielem; reszta: o1 jest już tylko administratorem
+    odmowa = StanNiemozliwy if operacja == "opuszczenie" else Zabronione
+    assert wyniki[0] is None and type(wyniki[1]) is odmowa, wyniki
 
 
 @pytest.mark.parametrize("trasa", ["wyloguj", "wyloguj-wszedzie"])
@@ -978,3 +986,205 @@ async def test_opuszczenie_i_przeniesienie_wlasnosci_blokuja_wiersze_wlascicieli
                      for z in zapytania if "membership.rola =" in str(z) and str(z).startswith("SELECT")]
     assert o_wlascicieli
     assert all(sql.endswith("FOR UPDATE") for sql in o_wlascicieli), o_wlascicieli
+
+
+# --- rola wykonującego liczy się z chwili zapisu, nie z chwili wejścia żądania -------------------
+
+
+@pytest.mark.baza
+@tylko_postgres
+@pytest.mark.parametrize("operacja", ["nadanie_wlasnosci", "usuniecie_wlasciciela"])
+async def test_wlasciciel_degradowany_w_trakcie_swojej_operacji_nie_wykonuje_jej_jako_wlasciciel(
+    maker_pg, operacja  # noqa: F811
+):
+    """Trzech właścicieli: odmowa nie może wynikać z ochrony ostatniego właściciela."""
+    t = await _zespol(maker_pg, "A")
+    degradujacy = await _czlonek(maker_pg, t, OWNER, "o1@przyklad.pl")
+    wykonujacy = await _czlonek(maker_pg, t, OWNER, "o2@przyklad.pl")
+    trzeci = await _czlonek(maker_pg, t, OWNER, "o3@przyklad.pl")
+    czlonek = await _czlonek(maker_pg, t, MEMBER, "c@przyklad.pl")
+    stary = _ctx(t, wykonujacy, OWNER)   # rola z wejścia żądania, sprzed degradacji
+
+    async def operacja_b(s: AsyncSession):
+        if operacja == "nadanie_wlasnosci":
+            return await dostep.zmien_role(s, stary, czlonek, OWNER)
+        return await dostep.usun_czlonka(s, stary, trzeci)
+
+    wyniki = await _przeplot(
+        maker_pg,
+        lambda s: dostep.zmien_role(s, _ctx(t, degradujacy, OWNER), wykonujacy, ADMIN),
+        operacja_b,
+    )
+
+    assert await _rola_w_bazie(maker_pg, t, wykonujacy) == ADMIN, wyniki
+    assert await _rola_w_bazie(maker_pg, t, czlonek) == MEMBER, wyniki
+    assert await _rola_w_bazie(maker_pg, t, trzeci) == OWNER, wyniki
+    assert type(wyniki[1]) is Zabronione, wyniki
+
+
+@pytest.mark.baza
+@tylko_postgres
+async def test_zaproszenie_wystawiane_w_trakcie_przyjmowania_nie_zostawia_linku_po_usunieciu_osoby(
+    maker_pg, monkeypatch  # noqa: F811
+):
+    monkeypatch.setattr(settings, "smtp_host", None)
+    monkeypatch.setattr(settings, "adres_publiczny", None)
+    t = await _zespol(maker_pg, "A")
+    wlasciciel = await _czlonek(maker_pg, t, OWNER, "o@przyklad.pl")
+    gosc = await _czlonek(maker_pg, await _zespol(maker_pg, "B"), OWNER, GOSC)
+    ctx = _ctx(t, wlasciciel, OWNER)
+    async with maker_pg() as s:
+        sesja_goscia, _ = await sesje.utworz(s, await s.get(User, gosc))
+    async with maker_pg() as s:
+        pierwszy = _token((await zespol.zapros(s, ctx, GOSC, "member")).link)
+
+    async def przyjmij(token: str):
+        async with maker_pg() as s:
+            return await zespol.przyjmij(s, sesja_goscia, gosc, token)
+
+    # A staje po zużyciu zaproszenia, przed założeniem członkostwa i commitem
+    wyniki = await _przeplot(
+        maker_pg,
+        lambda s: zespol.przyjmij(s, sesja_goscia, gosc, pierwszy),
+        lambda s: zespol.zapros(s, ctx, GOSC, "member"),
+        znacznik="UPDATE zaproszenie",
+    )
+    assert wyniki[0] == t, wyniki
+    async with maker_pg() as s:
+        await dostep.usun_czlonka(s, ctx, gosc)
+
+    linki = [pierwszy] + [_token(w.link) for w in wyniki[1:] if isinstance(w, zespol.Wystawione)]
+    for token in linki:
+        with pytest.raises(NieZnaleziono):
+            await przyjmij(token)
+
+    assert await _rola_w_bazie(maker_pg, t, gosc) is None, wyniki
+    async with maker_pg() as s:
+        czynne = (await s.execute(select(Zaproszenie.id).where(
+            Zaproszenie.przyjete_at.is_(None), Zaproszenie.odwolane_at.is_(None)))).all()
+    assert czynne == [], wyniki
+    assert type(wyniki[1]) is StanNiemozliwy, wyniki
+
+
+async def _wiersze(swiat) -> tuple[list, list]:
+    """Pełne wiersze członkostw i zaproszeń: odmowa nie może zmienić żadnej kolumny."""
+    async with swiat.maker() as s:
+        return tuple([
+            list((await s.execute(select(model.__table__).order_by(model.id))).all())
+            for model in (Membership, Zaproszenie)
+        ])
+
+
+@pytest.mark.parametrize(("los", "odmowa"), [
+    ("zdegradowany", Zabronione), ("usuniety", BrakCzlonkostwa),
+])
+@pytest.mark.parametrize("operacja", ["zapros", "ponow", "odwolaj"])
+async def test_byly_administrator_nie_rusza_zaproszen_mimo_roli_zapamietanej_w_zadaniu(
+    swiat, operacja, los, odmowa
+):
+    wystawione = await _zapros(await swiat.jako(swiat.owner))
+    stary = Kontekst(user_id=swiat.admin.id, tenant_id=swiat.a, rola=ADMIN)
+    async with swiat.maker() as s:
+        wiersz = (await s.execute(select(Membership).where(
+            Membership.tenant_id == swiat.a, Membership.user_id == swiat.admin.id))).scalar_one()
+        if los == "usuniety":
+            await s.delete(wiersz)
+        else:
+            wiersz.rola = MEMBER
+        await s.commit()
+    przed = await _wiersze(swiat)
+
+    async with swiat.maker() as s:
+        with pytest.raises(odmowa):
+            if operacja == "zapros":
+                await zespol.zapros(s, stary, GOSC, "member")   # zastąpiłoby czynne zaproszenie
+            else:
+                await getattr(zespol, operacja)(s, stary, wystawione["id"])
+
+    assert await _wiersze(swiat) == przed
+
+
+async def test_usuniecie_ocenia_role_celu_z_bazy_a_nie_te_wczytana_wczesniej(swiat):
+    async with swiat.maker() as s:
+        # referencja trzymana: mapa tożsamości sesji jest słaba i bez niej obiekt znika
+        wczytany = await dostep.czlonkostwo(s, swiat.member.id, swiat.a)
+        async with swiat.maker() as inna:
+            wiersz = await dostep.czlonkostwo(inna, swiat.member.id, swiat.a)
+            wiersz.rola = OWNER
+            await inna.commit()
+        assert wczytany.rola == MEMBER
+        with pytest.raises(Zabronione):
+            await dostep.usun_czlonka(
+                s, Kontekst(user_id=swiat.admin.id, tenant_id=swiat.a, rola=ADMIN), swiat.member.id)
+
+    assert await _rola(swiat, swiat.a, swiat.member) == OWNER
+
+
+# --- karta pokazująca inny zespół niż aktywny w sesji ---------------------------------------------
+
+
+def _zapisy_zespolu(swiat, zaproszenie_id: str) -> dict[str, tuple]:
+    return {
+        "opuszczenie": ("POST", "/api/zespol/opusc", None),
+        "usuniecie": ("DELETE", f"{CZLONKOWIE}/{swiat.gosc.id}", None),
+        "zmiana_roli": ("PATCH", f"{CZLONKOWIE}/{swiat.gosc.id}", {"rola": "viewer"}),
+        "przekazanie_wlasnosci": ("POST", "/api/zespol/wlasnosc", {"user_id": swiat.gosc.id}),
+        "zaproszenie": ("POST", ZAPROSZENIA, {"email": "nowa@example.com", "rola": "member"}),
+        "ponowienie": ("POST", f"{ZAPROSZENIA}/{zaproszenie_id}/ponow", None),
+        "odwolanie": ("DELETE", f"{ZAPROSZENIA}/{zaproszenie_id}", None),
+    }
+
+
+@pytest.mark.parametrize("naglowek", ["zespol_z_karty", "brak"])
+@pytest.mark.parametrize("operacja", [
+    "opuszczenie", "usuniecie", "zmiana_roli", "przekazanie_wlasnosci", "zaproszenie",
+    "ponowienie", "odwolanie",
+])
+async def test_zapis_w_zespole_z_karty_pokazujacej_inny_zespol_albo_bez_wskazania_jest_odrzucony(
+    swiat, operacja, naglowek
+):
+    await _dodaj_czlonkostwo(swiat, swiat.b, swiat.owner, OWNER)
+    w_b = await _zapros(await swiat.jako(swiat.obcy_owner), "cudzy@example.com")
+    karta = await swiat.jako(swiat.owner)   # pokazuje zespół A
+    assert karta.headers[NAGLOWEK_ZESPOLU] == swiat.a
+    przelaczenie = await karta.post("/api/zespoly/aktywny", json={"zespol_id": swiat.b})
+    assert przelaczenie.status_code == 204
+    if naglowek == "brak":
+        del karta.headers[NAGLOWEK_ZESPOLU]
+    metoda, adres, cialo = _zapisy_zespolu(swiat, w_b["id"])[operacja]
+    przed = await _wiersze(swiat)
+
+    odp = await karta.request(metoda, adres, json=cialo)
+
+    assert (odp.status_code, odp.json()) == (409, {"detail": ZESPOL_ZMIENIONY})
+    assert await _wiersze(swiat) == przed
+    # ten sam zapis z właściwym zespołem przechodzi: odmowę dał wyłącznie nagłówek
+    karta.headers[NAGLOWEK_ZESPOLU] = swiat.b
+    assert (await karta.request(metoda, adres, json=cialo)).is_success
+    assert await _wiersze(swiat) != przed
+
+
+async def _liczba_runnerow(swiat) -> int:
+    async with swiat.maker() as s:
+        return len((await s.execute(select(Runner.id))).all())
+
+
+async def test_zwykly_zapis_z_karty_pokazujacej_inny_zespol_niczego_nie_tworzy(swiat):
+    karta = await swiat.jako(swiat.owner)
+    karta.headers[NAGLOWEK_ZESPOLU] = swiat.b
+
+    odp = await karta.post("/api/runnery", json={"nazwa": "laptop"})
+
+    assert (odp.status_code, odp.json()) == (409, {"detail": ZESPOL_ZMIENIONY})
+    assert await _liczba_runnerow(swiat) == 0
+    assert (await karta.get("/api/runs")).status_code == 200   # odczytu to nie dotyczy
+
+
+async def test_zwykly_zapis_poza_zespolem_nie_wymaga_wskazania_zespolu(swiat):
+    karta = await swiat.jako(swiat.owner)
+    del karta.headers[NAGLOWEK_ZESPOLU]
+
+    odp = await karta.post("/api/runnery", json={"nazwa": "laptop"})
+
+    assert odp.is_success, odp.text
+    assert await _liczba_runnerow(swiat) == 1

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { fetchZSesja, Konto, odswiezSesje, PanelKonta, ustawPoUtracieCzlonkostwa, ustawPowrotDoLogowania,ustawToken, wytnijTokenResetu } from "./Konto";
+import { fetchZSesja, Konto, odswiezSesje, PanelKonta, ustawPoUtracieCzlonkostwa, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, type Ja } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
 import { PrzyjecieZaproszenia, zaproszenieZAdresu } from "./Zespol";
 import { PrzelacznikZespolu, przejdzNaPierwszyZespol } from "./powloka/PrzelacznikZespolu";
@@ -80,7 +80,7 @@ export function App() {
     // Wspolne odswiezenie: podwojny efekt StrictMode dostaje ten sam token i ta sama odpowiedz.
     odswiezSesje().then(
       (ja) => {
-        if (!anulowano && ja) setStan({ email: ja.email, rola: ja.rola });
+        if (!anulowano && ja) pokazZalogowanego(ja);
       },
       (e) => {
         if (!anulowano) poBledzieSesji(e);
@@ -102,27 +102,29 @@ export function App() {
     return () => window.removeEventListener("hashchange", poZmianieFragmentu);
   }, []);
 
-  // Sesja wygasla w trakcie strumienia runu: czysty token CSRF i ekran logowania z komunikatem.
-  // Strumien zglasza tak samo utrate czlonkostwa, wiec najpierw pytamy "ja".
+  // Jedyne miejsce (start i logowanie), w ktorym karta przyjmuje zespol z "ja".
+  function pokazZalogowanego(ja: Ja) {
+    ustawZespol(ja.zespol_id);
+    setStan({ email: ja.email, rola: ja.rola });
+  }
+
+  // Serwer zamknal strumien runu: wygasla sesja, utrata czlonkostwa albo zmiana zespolu - rozstrzyga "ja".
   function poWygasnieciuSesji() {
-    const doLogowania = () => {
+    odswiezSesje().then((ja) => {
+      // Sesja zyje, wiec zmienil sie zespol: przeladowanie pokaze aktualny.
+      if (ja) return window.location.assign("/");
       ustawToken(null);
       setKomunikatLogowania(KOMUNIKAT_SESJA_WYGASLA);
       setStan("gosc");
-    };
-    odswiezSesje().then(doLogowania, (e: unknown) => {
-      if (e instanceof Error && e.message === "ja: 403") poBrakuCzlonkostwa();
-      else doLogowania();
-    });
+    }, poBledzieSesji);
   }
 
   function poZalogowaniu() {
     setKomunikatLogowania(null);
     setStan("ladowanie");
-    odswiezSesje().then(
-      (ja) => setStan(ja ? { email: ja.email, rola: ja.rola } : "gosc"),
-      poBledzieSesji,
-    );
+    // Zespol poprzedniego konta nie moze przezyc logowania, takze gdy "ja" da 403.
+    ustawZespol(null);
+    odswiezSesje().then((ja) => (ja ? pokazZalogowanego(ja) : setStan("gosc")), poBledzieSesji);
   }
 
   // "ja: 403" (z odswiezSesje) to sesja bez czlonkostwa w aktywnym zespole, nie awaria.

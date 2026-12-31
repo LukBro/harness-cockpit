@@ -21,6 +21,14 @@ export function ustawToken(csrf: string | null) {
   tokenCsrf = csrf;
 }
 
+// Zespol, ktory ta karta pokazuje. Ustawia go tylko App (ladowanie, logowanie), nigdy odswiezSesje:
+// odnowienie CSRF podmieniloby go na zespol wybrany w drugiej karcie.
+let zespolKarty: string | null = null;
+
+export function ustawZespol(id: string | null) {
+  zespolKarty = id;
+}
+
 export function ustawPowrotDoLogowania(cb: () => void) {
   poWylogowaniu = cb;
 }
@@ -75,14 +83,18 @@ export function odswiezSesje(): Promise<Ja | null> {
   return p;
 }
 
-async function bladCsrf(r: Response): Promise<boolean> {
-  if (r.status !== 403) return false;
+// "" gdy brak ciala JSON albo detail nie jest napisem; cialo zostaje dla wolajacego.
+async function detailZKopii(r: Response): Promise<string> {
   try {
     const d = (await r.clone().json()).detail;
-    return typeof d === "string" && d.includes("CSRF");
+    return typeof d === "string" ? d : "";
   } catch {
-    return false;
+    return "";
   }
+}
+
+async function bladCsrf(r: Response): Promise<boolean> {
+  return r.status === 403 && (await detailZKopii(r)).includes("CSRF");
 }
 
 export async function fetchZSesja(url: string, init: RequestInit = {}): Promise<Response> {
@@ -90,6 +102,7 @@ export async function fetchZSesja(url: string, init: RequestInit = {}): Promise<
   const wyslij = () => {
     const headers = new Headers(init.headers);
     if (zmienia && tokenCsrf) headers.set("X-CSRF-Token", tokenCsrf);
+    if (zmienia && zespolKarty) headers.set("X-Cockpit-Zespol", zespolKarty);
     return fetch(url, { ...init, headers });
   };
   let r = await wyslij();
@@ -99,6 +112,8 @@ export async function fetchZSesja(url: string, init: RequestInit = {}): Promise<
     r = await wyslij();
   }
   if (r.status === 401) sesjaWygasla();
+  // Sesje przelaczono w innej karcie: ta pokazuje nie ten zespol.
+  if (r.status === 409 && (await detailZKopii(r)) === "aktywny zespół się zmienił") window.location.assign("/");
   // 403 na odczycie: zwykla odmowa albo utrata czlonkostwa - rozstrzyga "ja" (tam 403 = brak czlonkostwa).
   // Inny blad "ja" pomijamy: nastepny polling sprawdzi ponownie.
   if (!zmienia && r.status === 403) {

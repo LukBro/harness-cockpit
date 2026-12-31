@@ -1918,11 +1918,16 @@
           "zespol": {
             "title": "Zespol",
             "type": "string"
+          },
+          "zespol_id": {
+            "title": "Zespol Id",
+            "type": "string"
           }
         },
         "required": [
           "email",
           "zespol",
+          "zespol_id",
           "rola",
           "csrf"
         ],
@@ -5313,6 +5318,16 @@
             },
             "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -5391,6 +5406,16 @@
               }
             },
             "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
           },
           "422": {
             "content": {
@@ -7470,6 +7495,16 @@
             },
             "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -8831,6 +8866,16 @@
             },
             "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -8911,6 +8956,16 @@
               }
             },
             "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
           },
           "422": {
             "content": {

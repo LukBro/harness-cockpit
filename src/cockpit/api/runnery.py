@@ -24,7 +24,7 @@ def _wiersz(runner) -> TokenRunnera:
     )
 
 
-@router.post("", response_model=TokenRunneraWydany, responses=odpowiedzi_bledow(401, 403, 422))
+@router.post("", response_model=TokenRunneraWydany, responses=odpowiedzi_bledow(401, 403, 409, 422))
 async def wydaj_token(
     dane: NowyTokenRunnera,
     k: Kontekst = Depends(kontekst_sesji),
@@ -55,4 +55,4 @@ async def odwolaj_token(
 # jako zapytanie do bazy, a to jest metoda HTTP (jak przy usuwaniu skilla w app.py)
 router.add_api_route(
     "/{runner_id}", odwolaj_token, methods=["DELETE"], response_model=TokenRunnera,
-    responses=odpowiedzi_bledow(401, 403, 404, 422))
+    responses=odpowiedzi_bledow(401, 403, 404, 409, 422))

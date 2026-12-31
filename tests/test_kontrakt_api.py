@@ -400,10 +400,10 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/konto/reset/potwierdz"), {"401", "409", "422", "500"}),       # HAR-105
     (("GET", "/api/konto/konfiguracja"), {"500"}),                                # HAR-105
     (("GET", "/api/ustawienia/poczta"), {"401", "500"}),                        # HAR-91
-    (("POST", "/api/ustawienia/poczta/test"), {"401", "403", "500", "502"}),      # HAR-91
-    (("POST", "/api/runnery"), {"401", "403", "422", "500"}),                     # HAR-119
+    (("POST", "/api/ustawienia/poczta/test"), {"401", "403", "409", "500", "502"}),   # HAR-91
+    (("POST", "/api/runnery"), {"401", "403", "409", "422", "500"}),              # HAR-119
     (("GET", "/api/runnery"), {"401", "500"}),                                    # HAR-119
-    (("DELETE", "/api/runnery/{runner_id}"), {"401", "403", "404", "422", "500"}),   # HAR-119
+    (("DELETE", "/api/runnery/{runner_id}"), {"401", "403", "404", "409", "422", "500"}),   # HAR-119
     # HAR-217
     (("GET", "/api/zespoly"), {"401", "500"}),
     (("GET", "/api/zespoly/token"), {"401", "500"}),
@@ -416,8 +416,8 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/zespol/wlasnosc"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/zespol/zaproszenia"), {"401", "403", "500"}),
     (("POST", "/api/zespol/zaproszenia"), {"401", "403", "409", "422", "500"}),
-    (("POST", "/api/zespol/zaproszenia/{id}/ponow"), {"401", "403", "404", "422", "500"}),
-    (("DELETE", "/api/zespol/zaproszenia/{id}"), {"401", "403", "404", "422", "500"}),
+    (("POST", "/api/zespol/zaproszenia/{id}/ponow"), {"401", "403", "404", "409", "422", "500"}),
+    (("DELETE", "/api/zespol/zaproszenia/{id}"), {"401", "403", "404", "409", "422", "500"}),
 ],ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else "kody")
 def test_trasa_opisuje_kody_bledow_ktore_faktycznie_moze_zwrocic(schemat, klucz, oczekiwane):
     assert oczekiwane <= _kody_bledow(schemat, klucz)
@@ -565,7 +565,7 @@ POLA_MODELI = {
     "Katalog": {"odswiezono_at": {S, N}, "definicje": {"array"}},
     "KatalogOdswiezony": {"odswiezono_at": {S, N}, "definicje": {"array"}, "pominiete": {INT}},
     "TokenCsrf": {"csrf": {S}},
-    "Profil": {"email": {S}, "zespol": {S}, "rola": {S}, "csrf": {S}},
+    "Profil": {"email": {S}, "zespol": {S}, "zespol_id": {S}, "rola": {S}, "csrf": {S}},
     # HAR-170: ekran dowodow odbioru; brak danych to null, nigdy zero ani pusty napis
     "TwierdzenieRunu": {"step_id": {S}, "artefakt": {S}},
     "DowodKroku": {"step_id": {S}, "capability": {S}, "source": {S}, "exit_code": {INT, N},
@@ -1113,7 +1113,7 @@ async def test_ostrzezenie_walidacji_od_runnera_trafia_do_historii_i_nie_zmienia
 async def test_profil_i_logowanie_zwracaja_ksztalt_z_tokenem_csrf(swiat):
     profil = await swiat.klient.get("/api/konto/ja")
     assert profil.status_code == 200
-    assert set(profil.json()) == {"email", "zespol", "rola", "csrf"}
+    assert set(profil.json()) == {"email", "zespol", "zespol_id", "rola", "csrf"}
     assert profil.json()["email"] == swiat.email
     assert profil.json()["zespol"] == "Browarek"
     assert profil.json()["rola"] == "owner"

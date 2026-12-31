@@ -138,7 +138,8 @@ async def ja(
 ) -> Profil:
     profil = await uslugi.profil(s, kontekst)
     csrf = await sesje.odnow_csrf(s, identyfikator)
-    return Profil(email=profil.email, zespol=profil.zespol, rola=profil.rola, csrf=csrf)
+    return Profil(email=profil.email, zespol=profil.zespol, zespol_id=profil.zespol_id,
+                  rola=profil.rola, csrf=csrf)
 
 
 @router.post("/wyloguj", status_code=204, response_model=None,

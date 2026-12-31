@@ -25,7 +25,7 @@ async def stan_poczty(_: Kontekst = Depends(kontekst_sesji)) -> UstawieniaPoczty
 
 
 @router.post("/poczta/test", response_model=PocztaTestowaWyslana,
-             responses=odpowiedzi_bledow(401, 403, 502))
+             responses=odpowiedzi_bledow(401, 403, 409, 502))
 async def wyslij_poczte_testowa(
     k: Kontekst = Depends(kontekst_sesji),
     s: AsyncSession = Depends(get_session),

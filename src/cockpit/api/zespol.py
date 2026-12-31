@@ -28,7 +28,10 @@ from .schematy import (
     ZmianaRoliIn,
     odpowiedzi_bledow,
 )
-from .zaleznosci import identyfikator_sesji, kontekst_sesji, kontekst_uzytkownika
+from .zaleznosci import (
+    identyfikator_sesji, kontekst_sesji, kontekst_uzytkownika,
+    kontekst_zapisu_zespolu,
+)
 
 router = APIRouter(prefix="/api")
 
@@ -96,7 +99,7 @@ async def czlonkowie(
 async def zmien_role_czlonka(
     user_id: Id,
     body: ZmianaRoliIn,
-    k: Kontekst = Depends(kontekst_sesji),
+    k: Kontekst = Depends(kontekst_zapisu_zespolu),
     s: AsyncSession = Depends(get_session),
 ) -> CzlonekZespolu:
     await dostep.zmien_role(s, k, user_id, body.rola)
@@ -108,7 +111,7 @@ async def zmien_role_czlonka(
 
 async def usun_czlonka(
     user_id: Id,
-    k: Kontekst = Depends(kontekst_sesji),
+    k: Kontekst = Depends(kontekst_zapisu_zespolu),
     s: AsyncSession = Depends(get_session),
 ) -> Response:
     await dostep.usun_czlonka(s, k, user_id)
@@ -118,7 +121,7 @@ async def usun_czlonka(
 @router.post("/zespol/opusc", status_code=204, response_model=None,
              responses=odpowiedzi_bledow(401, 403, 409))
 async def opusc_zespol(
-    k: Kontekst = Depends(kontekst_sesji),
+    k: Kontekst = Depends(kontekst_zapisu_zespolu),
     s: AsyncSession = Depends(get_session),
 ) -> Response:
     await dostep.opusc(s, k)
@@ -129,7 +132,7 @@ async def opusc_zespol(
              responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
 async def przenies_wlasnosc(
     body: PrzeniesienieWlasnosciIn,
-    k: Kontekst = Depends(kontekst_sesji),
+    k: Kontekst = Depends(kontekst_zapisu_zespolu),
     s: AsyncSession = Depends(get_session),
 ) -> Response:
     await dostep.przenies_wlasnosc(s, k, body.user_id)
@@ -153,17 +156,17 @@ async def zaproszenia(
              responses=odpowiedzi_bledow(401, 403, 409, 422))
 async def zapros(
     body: ZaproszenieIn,
-    k: Kontekst = Depends(kontekst_sesji),
+    k: Kontekst = Depends(kontekst_zapisu_zespolu),
     s: AsyncSession = Depends(get_session),
 ) -> ZaproszenieWystawione:
     return ZaproszenieWystawione(**asdict(await uslugi.zapros(s, k, body.email, body.rola)))
 
 
 @router.post("/zespol/zaproszenia/{id}/ponow", response_model=ZaproszenieWystawione,
-             responses=odpowiedzi_bledow(401, 403, 404, 422))
+             responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
 async def ponow_zaproszenie(
     id: Id,
-    k: Kontekst = Depends(kontekst_sesji),
+    k: Kontekst = Depends(kontekst_zapisu_zespolu),
     s: AsyncSession = Depends(get_session),
 ) -> ZaproszenieWystawione:
     return ZaproszenieWystawione(**asdict(await uslugi.ponow(s, k, id)))
@@ -171,7 +174,7 @@ async def ponow_zaproszenie(
 
 async def odwolaj_zaproszenie(
     id: Id,
-    k: Kontekst = Depends(kontekst_sesji),
+    k: Kontekst = Depends(kontekst_zapisu_zespolu),
     s: AsyncSession = Depends(get_session),
 ) -> Response:
     await uslugi.odwolaj(s, k, id)
@@ -184,4 +187,4 @@ router.add_api_route(
     response_model=None, responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
 router.add_api_route(
     "/zespol/zaproszenia/{id}", odwolaj_zaproszenie, methods=["DELETE"], status_code=204,
-    response_model=None, responses=odpowiedzi_bledow(401, 403, 404, 422))
+    response_model=None, responses=odpowiedzi_bledow(401, 403, 404, 409, 422))

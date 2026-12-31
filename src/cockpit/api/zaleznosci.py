@@ -2,6 +2,7 @@
 
 Brak ciasteczka albo sesja niewazna to 401 (BrakDostepu); brak lub zly naglowek
 CSRF przy operacji zmieniajacej stan to 403 (Zabronione). Kolejnosc: najpierw sesja.
+Zapis z karty pokazujacej inny zespol niz aktywny w sesji to 409 (HAR-217).
 """
 from __future__ import annotations
 
@@ -11,12 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cockpit.db import session as db_session
 from cockpit.db.session import get_session
 from cockpit.services import runs as uslugi_runow
-from cockpit.services import sesje
+from cockpit.services import dostep, sesje
 from cockpit.services.dostep import Kontekst
 from cockpit.services.errors import BrakDostepu, Zabronione
 
 CIASTECZKO_SESJI = "cockpit_sesja"
 NAGLOWEK_CSRF = "X-CSRF-Token"
+NAGLOWEK_ZESPOLU = "X-Cockpit-Zespol"
 METODY_BEZPIECZNE = frozenset({"GET", "HEAD"})
 
 
@@ -53,6 +55,16 @@ async def _rozstrzygnij_kontekst(
 ) -> Kontekst:
     kontekst = await sesje.rozstrzygnij(s, identyfikator)
     await _sprawdz_csrf_zapisu(request, identyfikator, s)
+    if request.method not in METODY_BEZPIECZNE:
+        dostep.sprawdz_aktywny_zespol(kontekst, request.headers.get(NAGLOWEK_ZESPOLU))
+    return kontekst
+
+
+async def kontekst_zapisu_zespolu(
+    request: Request, kontekst: Kontekst = Depends(kontekst_sesji)
+) -> Kontekst:
+    """`kontekst_sesji` dla zapisow w `/api/zespol/*`: tu naglowek zespolu jest obowiazkowy."""
+    dostep.sprawdz_aktywny_zespol(kontekst, request.headers.get(NAGLOWEK_ZESPOLU), wymagany=True)
     return kontekst
 
 
