@@ -78,6 +78,7 @@ from .schematy import (
     TicketPobrany,
     WorkflowNaLiscie,
     WynikSprawdzenia,
+    WyborKatalogu,
     Zacommitowano,
     ZakresZapisuSkilla,
     ZapisSkilla,
@@ -763,6 +764,22 @@ async def gotowosc_projektu_lista(
     dostep.wymagaj(k, Uprawnienie.uruchamianie)   # uruchamia komendy projektu
     return await gotowosc_projektu.gotowosc(
         s, k.tenant_id, project_id, bus.connected_runner_ids(), bus.zapytaj)
+
+
+class ProsbaOWyborKatalogu(BaseModel):
+    runner_id: str = Field(min_length=1, max_length=36)
+
+
+@app.post("/api/projects/wybor-katalogu", response_model=WyborKatalogu,
+          responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def wybor_katalogu(
+    body: ProsbaOWyborKatalogu,
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.podlaczanie_projektow)   # przed zapytaniem runnera
+    return await projekty.wybierz_katalog(
+        s, k.tenant_id, body.runner_id, bus.connected_runner_ids(), bus.zapytaj)
 
 
 @app.patch("/api/projects/{project_id}", response_model=CapabilitiesProjektu,

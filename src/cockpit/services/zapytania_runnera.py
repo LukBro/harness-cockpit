@@ -62,12 +62,14 @@ def _z_kodem(blad: Exception, kod: object) -> Exception:
 
 
 async def _wyslij_i_sprawdz(
-    runner_id: str, typ: str, dane: dict[str, Any], wyslij: Wyslij, limit_s: float | None = None,
+    runner_id: str, typ: str, dane: dict[str, Any], wyslij: Wyslij,
+    limit_czekania_s: float | None = None,
 ) -> Any:
     """Bez bazy: serwisy, ktore nie moga trzymac polaczenia podczas czekania, wolaja to wprost."""
     try:
         cialo = await wyslij(
-            runner_id, typ, dane, settings.runner_zapytanie_timeout_s if limit_s is None else limit_s)
+            runner_id, typ, dane,
+            settings.runner_zapytanie_timeout_s if limit_czekania_s is None else limit_czekania_s)
     except TimeoutError:
         raise _z_kodem(
             StanNiemozliwy("runner nie odpowiedzial w limicie czasu"), "limit_czasu") from None

@@ -685,6 +685,12 @@ async def stan_claude(dane: dict) -> dict:
     return {"zainstalowany": True, "zalogowany": zalogowany}
 
 
+async def wybierz_katalog(dane: dict) -> dict:
+    """Natywne okno wyboru katalogu na maszynie uzytkownika (HAR-281)."""
+    from runner import wybor_katalogu   # import w funkcji: ten modul importuje `operacje`
+    return await wybor_katalogu.wybierz_katalog(dane)
+
+
 def _worktree_runu(run_id: str, base_commit: str) -> Path:
     """Worktree runu policzony przez runnera z `run_id`; sciezek od kokpitu runner nie bierze."""
     try:
@@ -783,6 +789,7 @@ OPERACJE: dict[str, Callable[[dict], Awaitable[Any]]] = {
     "probe": probe,
     "run_check": run_check,
     "stan_claude": stan_claude,
+    "wybierz_katalog": wybierz_katalog,
     "collect": collect,
     "integrate": integrate,
     "commit": commit,

@@ -198,6 +198,7 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("DELETE", "/api/runnery/{runner_id}"),                                       # HAR-119
         ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),      # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"),                              # HAR-280
+        ("POST", "/api/projects/wybor-katalogu"),                                     # HAR-281
     })
     assert znane <= set(TRASY), f"brakuje tras: {sorted(znane - set(TRASY))}"
 
@@ -267,6 +268,7 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("POST", "/api/katalog/odswiez"): ("KatalogOdswiezony", False),
         ("GET", "/api/projects"): ("Projekt", True),
         ("POST", "/api/projects"): ("Projekt", False),
+        ("POST", "/api/projects/wybor-katalogu"): ("WyborKatalogu", False),         # HAR-281
         ("PATCH", "/api/projects/{project_id}"): ("CapabilitiesProjektu", False),
         ("GET", "/api/skills"): ("ListaSkilli", False),
         ("GET", "/api/skills/{skill_id}"): ("SkillSzczegoly", False),
@@ -345,6 +347,7 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/katalog/odswiez"), {"401", "409", "500"}),
     (("POST", "/api/projects"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/projects"), {"401", "500"}),
+    (("POST", "/api/projects/wybor-katalogu"), {"401", "403", "404", "409", "422", "500"}),   # HAR-281
     (("PATCH", "/api/projects/{project_id}"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/skills"), {"401", "404", "422", "500"}),
     (("GET", "/api/skills/{skill_id}"), {"401", "403", "404", "409", "422", "500"}),
@@ -491,6 +494,8 @@ POLA_MODELI = {
     "Projekt": {"id": {S}, "runner_id": {S}, "path": {S}, "name": {S}, "stack": {"array"},
                 "created_at": {S}},
     "NowyProjekt": {"runner_id": {S}, "path": {S}},
+    # HAR-281: brak sciezki to null, gdy nic nie wybrano
+    "WyborKatalogu": {"wynik": {S}, "sciezka": {S, N}},
     # HAR-180: capabilities projektu w project.yaml i skille projektu ze znacznikiem zakresu
     "ZmianaProjektu": {"capabilities": {"object"}},
     "CapabilitiesProjektu": {"project_id": {S}, "capabilities": {"object"}},
@@ -608,6 +613,7 @@ def test_pole_listowe_modelu_wskazuje_model_elementu(schemat, model, pole, eleme
     ("ProblemKroku", "poziom", {"blad", "ostrzezenie"}),
     ("WynikSprawdzenia", "stan", {"zaliczona", "niezaliczona", "limit_czasu"}),   # HAR-280
     ("WarunekGotowosci", "stan", {"tak", "nie", "nie_sprawdzono"}),               # HAR-280
+    ("WyborKatalogu", "wynik", {"wybrano", "anulowano", "brak_sesji", "przekroczony_czas"}),
 ])
 def test_pole_odbioru_w_schemacie_to_zamknieta_lista_wartosci(schemat, model, pole, wartosci):
     wlasciwosc = schemat["components"]["schemas"][model]["properties"][pole]
@@ -678,6 +684,7 @@ def test_stos_projektu_w_schemacie_to_lista_napisow(schemat):
 
 def test_podlaczenie_projektu_odpowiada_kodem_201_a_lista_projektow_200():
     assert TRASY[("POST", "/api/projects")].status_code == 201
+    assert (TRASY[("POST", "/api/projects/wybor-katalogu")].status_code or 200) == 200
     assert (TRASY[("GET", "/api/projects")].status_code or 200) == 200
 
 
@@ -685,6 +692,14 @@ def test_ograniczenia_dlugosci_pol_nowego_projektu_sa_w_schemacie(schemat):
     pola = schemat["components"]["schemas"]["NowyProjekt"]["properties"]
     assert (pola["runner_id"]["minLength"], pola["runner_id"]["maxLength"]) == (1, 36)
     assert (pola["path"]["minLength"], pola["path"]["maxLength"]) == (1, 4096)
+
+
+def test_prosba_o_okno_wyboru_katalogu_niesie_tylko_runnera_z_limitem_jak_przy_podlaczeniu(schemat):
+    op = _operacja(schemat, ("POST", "/api/projects/wybor-katalogu"))
+    wejscie = _rozwin(schemat, _tresc_json(op["requestBody"]))
+    assert set(wejscie["properties"]) == set(wejscie["required"]) == {"runner_id"}
+    pole = wejscie["properties"]["runner_id"]
+    assert (pole["minLength"], pole["maxLength"]) == (1, 36)
 
 
 def test_filtr_projektu_na_liscie_runow_ma_limit_36_znakow_i_jest_opcjonalny(schemat):

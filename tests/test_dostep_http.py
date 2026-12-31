@@ -876,6 +876,58 @@ async def test_komendy_projektu_bez_poprawnego_tokenu_csrf_dostaja_403_a_runner_
     assert runner_nie_jest_pytany == []
 
 
+# --- HAR-281: okno wyboru katalogu na maszynie runnera ----------------------------------------
+
+
+async def _popros_o_okno(klient, runner_id: str, naglowki=None):
+    return await klient.post(
+        "/api/projects/wybor-katalogu", json={"runner_id": runner_id}, headers=naglowki)
+
+
+async def test_obserwator_nie_otwiera_okna_wyboru_katalogu(swiat, runner_nie_jest_pytany):
+    klient = await _zalogowany(swiat, swiat.obserwator_a)
+
+    odp = await _popros_o_okno(klient, swiat.runner_a)
+
+    # runner zespolu A jest online, wiec 403 to odmowa roli, nie brak runnera (409)
+    assert odp.status_code == 403
+    assert odp.json() == {"detail": "rola viewer nie może podłączać projektów"}
+    assert runner_nie_jest_pytany == []
+
+
+@pytest.mark.parametrize("naglowki", [None, {"Authorization": f"Bearer {TOKEN_A}"}],
+                         ids=["bez_niczego", "token_runnera"])
+async def test_bez_sesji_okno_wyboru_katalogu_daje_401_takze_na_localhoscie(
+    swiat, runner_nie_jest_pytany, naglowki,
+):
+    klient = swiat.nowy_klient()
+    assert klient.base_url.host == "127.0.0.1"
+
+    odp = await _popros_o_okno(klient, swiat.runner_a, naglowki)
+
+    assert odp.status_code == 401
+    assert runner_nie_jest_pytany == []
+
+
+@pytest.mark.parametrize(("token", "komunikat"), [
+    (None, "brak tokenu CSRF"), ("zly-token", "nieprawidłowy token CSRF")],
+    ids=["brak_tokenu", "zly_token"])
+async def test_okno_wyboru_katalogu_bez_poprawnego_tokenu_csrf_dostaje_403(
+    swiat, runner_nie_jest_pytany, token, komunikat,
+):
+    klient = await _zalogowany(swiat, swiat.wlasciciel_a)
+    if token is None:
+        del klient.headers[NAGLOWEK_CSRF]
+    else:
+        klient.headers[NAGLOWEK_CSRF] = token
+
+    odp = await _popros_o_okno(klient, swiat.runner_a)
+
+    assert odp.status_code == 403
+    assert odp.json() == {"detail": komunikat}
+    assert runner_nie_jest_pytany == []
+
+
 # --- trasy publiczne dzialaja bez sesji -------------------------------------------------------
 
 
@@ -1019,6 +1071,7 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("POST", "/api/katalog/odswiez"): {"kontekst_sesji"},
         ("GET", "/api/projects"): {"kontekst_sesji"},
         ("POST", "/api/projects"): {"kontekst_sesji"},
+        ("POST", "/api/projects/wybor-katalogu"): {"kontekst_sesji"},   # HAR-281
         ("PATCH", "/api/projects/{project_id}"): {"kontekst_sesji"},
         ("GET", "/api/skills"): {"kontekst_sesji"},
         ("GET", "/api/skills/{skill_id}"): {"kontekst_sesji"},
@@ -1074,6 +1127,7 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("POST", "/api/katalog/odswiez"),
         ("GET", "/api/projects"),
         ("POST", "/api/projects"),
+        ("POST", "/api/projects/wybor-katalogu"),   # HAR-281
         ("PATCH", "/api/projects/{project_id}"),
         ("GET", "/api/skills"),
         ("GET", "/api/skills/{skill_id}"),
