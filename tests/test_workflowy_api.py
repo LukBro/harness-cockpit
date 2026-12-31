@@ -21,18 +21,31 @@ Nazwy testow w jezyku dziedziny, nie technologii (CLAUDE.md).
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import os
+import resource
+import sys
 from pathlib import Path
 
 import pytest
 
 from types import SimpleNamespace
 
+from httpx import AsyncClient
+from ruamel.yaml import YAML
+from transport_asgi import TransportASGIStrumieniujacy
+
 from cockpit.api import bus
+from cockpit.api.app import app
+from cockpit.db import session as db_session
 from cockpit.db.models import Project
 from cockpit.services import workflowy_api
 from cockpit.services.invariants import Rola
 from cockpit.services.skills import Rejestr
+from procesy import uruchom_i_zbierz
+from sesja_testowa import zaloguj_klienta, zaloz_runnera, zaloz_wlasciciela
+from test_dostep import LIMIT_S, _czeka_na_blokade_wiersza, maker_pg, tylko_postgres
 from test_projekty_zmiana import (
     KOMUNIKAT_OFFLINE,
     KOMUNIKAT_POZA_ZAKRESEM,
@@ -1141,3 +1154,1622 @@ def test_problemy_pliku_to_problemy_wczytania_a_potem_walidacji_workflow():
 
     assert workflow is not None
     assert [(p.krok, p.komunikat) for p in problemy] == [("plan", "nieznany skill: planner")]
+
+
+# =================================================================================
+# HAR-279: struktura workflow do odczytu i zapisu oraz walidacja bez zapisu
+#   GET  /api/workflows/{name}            -> StrukturaWorkflowu
+#   POST /api/workflows/{name}/validate   {kroki, pozycje}          -> OdpowiedzWalidacji
+#   PUT  /api/workflows/{name}/structure  {kroki, pozycje, wersja}  -> OdpowiedzZapisuStruktury
+# =================================================================================
+
+WF_Z_POZYCJAMI = """\
+# naglowek workflow
+name: wydanie
+steps:
+  # komentarz przed planem
+  plan:
+    skill: planner   # kto planuje
+  review:
+    skill: recenzent
+    needs:
+      - plan
+    fanout: 3   # trzech recenzentow
+    consensus: 2
+  # komentarz przed wdrozeniem
+  koniec:
+    skill: planner
+    needs: [review]
+positions:
+  # uklad z kanwy
+  plan: {x: 10, y: 20}
+  review: {x: 210, y: 20.5}
+  koniec: {x: 410, y: 20}
+"""
+POZYCJE = {"plan": {"x": 10.0, "y": 20.0}, "review": {"x": 210.0, "y": 20.5},
+           "koniec": {"x": 410.0, "y": 20.0}}
+
+
+def _sha(tresc: str) -> str:
+    return hashlib.sha256(tresc.encode("utf-8")).hexdigest()
+
+
+def _k(id_kroku: str, **pola) -> dict:
+    return {"id": id_kroku, **pola}
+
+
+def _kroki_pliku_z_pozycjami() -> list[dict]:
+    return [
+        _k("plan", skill="planner"),
+        _k("review", skill="recenzent", needs=["plan"], fanout=3, consensus=2),
+        _k("koniec", skill="planner", needs=["review"]),
+    ]
+
+
+async def _czytaj(klient, nazwa, projekt):
+    return await klient.get(f"/api/workflows/{nazwa}", params={"project": projekt})
+
+
+async def _waliduj_strukture(klient, nazwa, projekt, kroki, pozycje=None):
+    return await klient.post(
+        f"/api/workflows/{nazwa}/validate", params={"project": projekt},
+        json={"kroki": kroki, "pozycje": pozycje or {}})
+
+
+async def _zapisz_strukture(klient, nazwa, projekt, kroki, pozycje=None, *, wersja):
+    return await klient.put(
+        f"/api/workflows/{nazwa}/structure", params={"project": projekt},
+        json={"kroki": kroki, "pozycje": pozycje or {}, "wersja": wersja})
+
+
+def _dane_pliku(plik: Path) -> dict:
+    return YAML(typ="safe").load(plik.read_text(encoding="utf-8"))
+
+
+async def _swiat_z_plikiem(swiat, tresc=WF_Z_POZYCJAMI, user=None):
+    _skille_testowe(swiat)
+    plik = _zapisz_wf_na_dysku(swiat, "x", tresc)
+    klient = await _klient_z_katalogiem(swiat, user) if user else await _klient_z_katalogiem(swiat)
+    return klient, plik
+
+
+def _nietkniety(swiat, plik, tresc=WF_Z_POZYCJAMI) -> None:
+    assert plik.read_bytes() == tresc.encode("utf-8")
+    assert "write_file" not in _typy_wywolan(swiat)
+
+
+# --- kryterium 1: walidacja bez zapisu ------------------------------------------------------
+
+async def test_walidacja_niezapisanej_struktury_z_cyklem_wskazuje_kroki_cyklu_a_plik_zostaje(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    przed = _drzewo(swiat)
+
+    odp = await _waliduj_strukture(klient, "x", swiat.projekt_a, [
+        _k("plan", skill="planner", needs=["review"]),
+        _k("review", skill="recenzent", needs=["plan"])])
+
+    assert _problemy(odp) == [
+        (BLAD, "plan", "cykl w needs: plan → review → plan"),
+        (BLAD, "review", "cykl w needs: review → plan → review")]
+    _nietkniety(swiat, plik, WF_POPRAWNY)
+    assert _drzewo(swiat) == przed
+
+
+@pytest.mark.parametrize(("krok", "fragment"), [
+    (_k("plan", skill="planner", fanout=0), "fanout"),
+    (_k("plan"), "krok nie ma pola skill ani system"),
+], ids=["zerowy_fanout", "krok_bez_skilla"])
+async def test_blad_dziedzinowy_struktury_to_problem_przy_kroku_a_nie_odmowa_zadania(
+    swiat, krok, fragment,
+):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+
+    odp = await _waliduj_strukture(klient, "x", swiat.projekt_a, [krok])
+
+    problemy = _problemy(odp)
+    assert any(p[:2] == (BLAD, "plan") and fragment in p[2] for p in problemy), problemy
+    _nietkniety(swiat, plik, WF_POPRAWNY)
+
+
+async def test_walidacja_struktury_nowego_workflow_bez_pliku_dziala_i_nic_nie_tworzy(swiat):
+    _skille_testowe(swiat)
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _waliduj_strukture(klient, "nowy", swiat.projekt_a, [_k("plan", skill="ghost")])
+
+    assert _problemy(odp) == [(BLAD, "plan", "nieznany skill: ghost")]
+    assert not _plik_wf(swiat, "nowy").exists()
+    assert "write_file" not in _typy_wywolan(swiat)
+
+
+async def test_walidacja_struktury_i_zapis_tej_samej_struktury_zglaszaja_te_same_problemy(swiat):
+    # `role` jest tylko w pliku: widzi ja wylacznie walidacja nanoszaca strukture na biezacy plik
+    tresc = "name: x\nsteps:\n  plan:\n    skill: planner\n    role: reviewer\n"
+    klient, _ = await _swiat_z_plikiem(swiat, tresc)
+    kroki = [_k("plan", skill="planner"), _k("b", skill="ghost")]
+
+    walidacja = _problemy(await _waliduj_strukture(klient, "x", swiat.projekt_a, kroki))
+    zapis = _problemy(await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, kroki, wersja=_sha(tresc)))
+
+    assert walidacja == zapis == [
+        (OSTRZEZENIE, "plan", "role w kroku jest ignorowane: krok pojdzie z rola author"),
+        (BLAD, "b", "nieznany skill: ghost")]
+
+
+# --- kryterium 2: zapis i odczyt ------------------------------------------------------------
+
+async def test_odczyt_workflow_oddaje_kroki_zaleznosci_pozycje_i_wersje_pliku(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat)
+
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 200, odp.text
+    dane = odp.json()
+    assert [(k["id"], k["skill"], k["needs"], k["fanout"], k["consensus"]) for k in dane["kroki"]] == [
+        ("plan", "planner", [], 1, None), ("review", "recenzent", ["plan"], 3, 2),
+        ("koniec", "planner", ["review"], 1, None)]
+    assert dane["pozycje"] == POZYCJE
+    assert dane["niepoprawne"] == []
+    assert dane["wersja"] == _sha(WF_Z_POZYCJAMI)
+    assert (dane["run_startuje_ze"], dane["stan"]) == ("HEAD", "kopia robocza")
+    _nietkniety(swiat, plik)
+
+
+async def test_odczyt_workflow_zglasza_te_same_problemy_co_walidacja_pliku(swiat):
+    klient, _ = await _swiat_z_plikiem(swiat, WF_DWA_BLEDY)
+
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+    walidacja = await _waliduj(klient, "x", swiat.projekt_a)
+
+    assert odczyt.status_code == 200, odczyt.text
+    assert odczyt.json()["problemy"] == walidacja.json()["problemy"] != []
+
+
+async def test_zapisana_struktura_nowego_workflow_wraca_w_odczycie_z_tymi_samymi_krokami_i_pozycjami(
+    swiat,
+):
+    _skille_testowe(swiat)
+    klient = await _klient_z_katalogiem(swiat)
+    assert not (swiat.korzen / ".cockpit" / "workflows").exists()
+    kroki = [
+        _k("plan", skill="planner"),
+        _k("review", skill="recenzent", needs=["plan"], fanout=3, consensus=2, approval=True,
+           on_fail={"retry": "plan", "max": 2}, budget_usd=5, max_turns=7)]
+    pozycje = {"plan": {"x": -5, "y": 0}, "review": {"x": 200.5, "y": 40}}
+
+    zapis = await _zapisz_strukture(klient, "nowy", swiat.projekt_a, kroki, pozycje, wersja=None)
+    odczyt = await _czytaj(klient, "nowy", swiat.projekt_a)
+
+    assert _problemy(zapis) == []
+    assert odczyt.status_code == 200, odczyt.text
+    wrocone = odczyt.json()["kroki"]
+    assert [k["id"] for k in wrocone] == ["plan", "review"]
+    for wyslany, wrocony in zip(kroki, wrocone, strict=True):
+        assert {pole: wrocony[pole] for pole in wyslany} == wyslany
+    assert odczyt.json()["pozycje"] == pozycje
+    plik = _plik_wf(swiat, "nowy")
+    assert _dane_pliku(plik)["positions"] == pozycje
+    assert zapis.json()["wersja"] == odczyt.json()["wersja"] == _sha(plik.read_text("utf-8"))
+
+
+async def test_zapis_struktury_bez_zmian_po_odczycie_nie_zmienia_tekstu_pliku(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    odczyt = (await _czytaj(klient, "x", swiat.projekt_a)).json()
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, odczyt["kroki"], odczyt["pozycje"], wersja=odczyt["wersja"])
+
+    assert odp.status_code == 200, odp.text
+    assert plik.read_bytes() == WF_Z_POZYCJAMI.encode("utf-8")
+    assert odp.json()["wersja"] == _sha(WF_Z_POZYCJAMI)
+
+
+async def test_zapis_bez_zmian_niekanonicznie_sformatowanego_pliku_nie_zmienia_ani_bajtu(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, PLIK_NIEKANONICZNY)
+    odczyt = (await _czytaj(klient, "x", swiat.projekt_a)).json()
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, odczyt["kroki"], odczyt["pozycje"], wersja=odczyt["wersja"])
+
+    assert odp.status_code == 200, odp.text
+    assert plik.read_bytes() == PLIK_NIEKANONICZNY.encode("utf-8")
+
+
+async def test_zmiana_samych_pozycji_trafia_do_pliku_a_kroki_zostaja_bez_zmian(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    pozycje = {**POZYCJE, "review": {"x": 999.0, "y": 1.0}}
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, _kroki_pliku_z_pozycjami(), pozycje,
+        wersja=_sha(WF_Z_POZYCJAMI))
+
+    assert odp.status_code == 200, odp.text
+    assert _dane_pliku(plik)["positions"] == pozycje
+    tekst = plik.read_text("utf-8")
+    assert tekst.split("positions:")[0] == WF_Z_POZYCJAMI.split("positions:")[0]
+
+
+async def test_pierwsze_pozycje_w_pliku_bez_ukladu_dopisuja_sie_za_dotychczasowa_trescia(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a,
+        [_k("plan", skill="planner"), _k("review", skill="recenzent", needs=["plan"])],
+        {"plan": {"x": 1, "y": 2}}, wersja=_sha(WF_POPRAWNY))
+
+    assert odp.status_code == 200, odp.text
+    assert plik.read_text("utf-8").startswith(WF_POPRAWNY)
+    assert _dane_pliku(plik)["positions"] == {"plan": {"x": 1.0, "y": 2.0}}
+
+
+async def test_usuniety_krok_znika_z_pliku_razem_ze_swoja_pozycja(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    pozycje = {i: POZYCJE[i] for i in ("plan", "review")}
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, _kroki_pliku_z_pozycjami()[:2], pozycje,
+        wersja=_sha(WF_Z_POZYCJAMI))
+
+    assert odp.status_code == 200, odp.text
+    dane = _dane_pliku(plik)
+    assert list(dane["steps"]) == ["plan", "review"]
+    assert dane["positions"] == pozycje
+
+
+async def test_wersja_z_zapisu_struktury_wystarcza_do_nastepnego_zapisu(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    kroki = _kroki_pliku_z_pozycjami()
+    kroki[1]["fanout"] = 4
+    pierwszy = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, kroki, POZYCJE, wersja=_sha(WF_Z_POZYCJAMI))
+    assert pierwszy.status_code == 200, pierwszy.text
+    kroki[1]["fanout"] = 5
+
+    drugi = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, kroki, POZYCJE, wersja=pierwszy.json()["wersja"])
+
+    assert drugi.status_code == 200, drugi.text
+    assert _dane_pliku(plik)["steps"]["review"]["fanout"] == 5
+
+
+async def test_struktura_z_bledami_walidatora_jest_zapisywana(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("plan", skill="ghost")], wersja=_sha(WF_POPRAWNY))
+
+    assert _problemy(odp) == [(BLAD, "plan", "nieznany skill: ghost")]
+    assert _dane_pliku(plik)["steps"]["plan"]["skill"] == "ghost"
+
+
+# --- kryterium 3: komentarze i kolejnosc ----------------------------------------------------
+
+async def test_zmiana_jednego_kroku_zachowuje_komentarze_i_kolejnosc_pozostalych_kluczy(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    kroki = _kroki_pliku_z_pozycjami()
+    kroki[1]["fanout"] = 5
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, kroki, POZYCJE, wersja=_sha(WF_Z_POZYCJAMI))
+
+    assert odp.status_code == 200, odp.text
+    assert plik.read_text("utf-8") == WF_Z_POZYCJAMI.replace("fanout: 3 ", "fanout: 5 ")
+
+
+# --- kroki i uklad, ktorych nie da sie odczytac ---------------------------------------------
+
+WF_Z_KROKIEM_NIEPOPRAWNYM = """\
+name: x
+steps:
+  plan:
+    skill: planner
+  zly:   # do poprawienia recznie
+    skill: planner
+    fanout: trzy
+  luzny: tylko napis
+positions:
+  plan: {x: 1, y: 2}
+  zly: {x: 3, y: 4}
+"""
+
+
+async def test_odczyt_wymienia_kroki_niepoprawne_a_zapis_bez_zmian_ich_nie_usuwa(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_Z_KROKIEM_NIEPOPRAWNYM)
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+    assert odp.status_code == 200, odp.text
+    odczyt = odp.json()
+    assert sorted(odczyt["niepoprawne"]) == ["luzny", "zly"]
+    assert [k["id"] for k in odczyt["kroki"]] == ["plan"]
+
+    zapis = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, odczyt["kroki"], odczyt["pozycje"], wersja=odczyt["wersja"])
+
+    assert zapis.status_code == 200, zapis.text
+    assert plik.read_bytes() == WF_Z_KROKIEM_NIEPOPRAWNYM.encode()
+
+
+async def test_zmiana_poprawnego_kroku_nie_usuwa_z_pliku_krokow_niepoprawnych_ani_ich_pozycji(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_Z_KROKIEM_NIEPOPRAWNYM)
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+    assert odp.status_code == 200, odp.text
+    odczyt = odp.json()
+    odczyt["kroki"][0]["skill"] = "ghost"
+
+    zapis = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, odczyt["kroki"], odczyt["pozycje"], wersja=odczyt["wersja"])
+
+    assert zapis.status_code == 200, zapis.text
+    assert plik.read_text("utf-8") == WF_Z_KROKIEM_NIEPOPRAWNYM.replace(
+        "skill: planner", "skill: ghost", 1)
+
+
+async def test_krok_przeslany_pod_nazwa_kroku_ktory_w_pliku_nie_jest_mapa_jest_odrzucony(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_Z_KROKIEM_NIEPOPRAWNYM)
+    kroki = [_PLAN, _k("luzny", skill="planner")]
+
+    walidacja = await _waliduj_strukture(klient, "x", swiat.projekt_a, kroki)
+    zapis = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, kroki, wersja=_sha(WF_Z_KROKIEM_NIEPOPRAWNYM))
+
+    assert (walidacja.status_code, zapis.status_code) == (422, 422), (walidacja.text, zapis.text)
+    _nietkniety(swiat, plik, WF_Z_KROKIEM_NIEPOPRAWNYM)
+
+
+ZLE_UKLADY = {
+    "liczba": "positions: 5\n",
+    "lista": "positions: [plan]\n",
+    "pozycja_liczba": "positions:\n  plan: 5\n",
+    "x_napis": "positions:\n  plan: {x: lewo, y: 1}\n",
+    "brak_y": "positions:\n  plan: {x: 1}\n",
+    "nie_liczba": "positions:\n  plan: {x: .nan, y: 1}\n",
+}
+
+
+@pytest.mark.parametrize("uklad", ZLE_UKLADY.values(), ids=ZLE_UKLADY.keys())
+async def test_zle_zbudowany_uklad_w_pliku_to_problem_w_odczycie_a_zapis_go_nie_rusza(swiat, uklad):
+    tresc = "name: x\nsteps:\n  plan:\n    skill: planner\n" + uklad
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+    zapis = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("plan", skill="planner")], wersja=_sha(tresc))
+
+    assert (odczyt.status_code, zapis.status_code) == (200, 200), (odczyt.text, zapis.text)
+    assert odczyt.json()["problemy"], "zly uklad pominiety po cichu"
+    _nietkniety(swiat, plik, tresc)
+
+
+@pytest.mark.parametrize("tresc", [WF_NIEPOPRAWNY_YAML, "name: w\n"], ids=["yaml", "brak_steps"])
+async def test_plik_nie_do_wczytania_nie_jest_nadpisywany_struktura(swiat, tresc):
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+    zapis = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("plan", skill="planner")], wersja=_sha(tresc))
+
+    assert (odczyt.status_code, zapis.status_code) == (200, 422), (odczyt.text, zapis.text)
+    assert odczyt.json()["kroki"] == []
+    assert [p["krok"] for p in odczyt.json()["problemy"]] == [None]
+    _nietkniety(swiat, plik, tresc)
+
+
+async def test_struktura_dajaca_plik_wiekszy_niz_limit_odczytu_runnera_nie_jest_zapisana(swiat):
+    # 512 KB to limit odczytu runnera: plik tuz pod limitem da sie czytac, po dodaniu kroku juz nie
+    poczatek = "name: x\nsteps:\n  plan:\n    skill: planner\n# "
+    tresc = poczatek + "z" * (512 * 1024 - len(poczatek) - 20) + "\n"
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    assert (await _czytaj(klient, "x", swiat.projekt_a)).status_code == 200
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a,
+        [_k("plan", skill="planner"), _k("nastepny-krok", skill="planner", needs=["plan"])],
+        wersja=_sha(tresc))
+
+    assert odp.status_code == 422, odp.text[:300]
+    _nietkniety(swiat, plik, tresc)
+
+
+# --- kryterium 4: zapis po zmianie pliku ----------------------------------------------------
+
+async def test_zapis_po_zmianie_pliku_od_wczytania_jest_odrzucony_a_plik_nietkniety(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    wersja = (await _czytaj(klient, "x", swiat.projekt_a)).json()["wersja"]
+    zmieniona = WF_Z_POZYCJAMI + "# dopisane w edytorze\n"
+    plik.write_bytes(zmieniona.encode())
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("plan", skill="planner")], wersja=wersja)
+
+    assert odp.status_code == 409, odp.text
+    _nietkniety(swiat, plik, zmieniona)
+
+
+async def test_zapis_bez_wersji_nie_nadpisuje_istniejacego_pliku(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat)
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("plan", skill="planner")], wersja=None)
+
+    assert odp.status_code == 409, odp.text
+    _nietkniety(swiat, plik)
+
+
+async def test_zapis_z_wersja_pliku_ktory_zniknal_nie_tworzy_go_od_nowa(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    plik.unlink()
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("plan", skill="planner")], wersja=_sha(WF_Z_POZYCJAMI))
+
+    assert odp.status_code == 409, odp.text
+    assert not plik.exists()
+
+
+async def test_nowy_plik_powstaje_po_odpowiedzi_runnera_ze_pliku_nie_ma_bez_wzgledu_na_jej_tresc(swiat):
+    _skille_testowe(swiat)
+    klient = await _klient_z_katalogiem(swiat)
+    swiat.runner.wymuszone["read_file"] = {
+        "ok": False, "blad": "inny komunikat", "kod": "nie_istnieje"}
+
+    odp = await _zapisz_strukture(
+        klient, "nowy", swiat.projekt_a, [_k("plan", skill="planner")], wersja=None)
+
+    assert odp.status_code == 200, odp.text
+    assert _dane_pliku(_plik_wf(swiat, "nowy"))["steps"] == {"plan": {"skill": "planner"}}
+
+
+NIEUDANE_ODCZYTY = {
+    "blad_dysku_z_komunikatem_o_braku": {
+        "ok": False, "blad": "sciezka nie istnieje", "kod": "blad_dysku"},
+    "za_duzy": {"ok": False, "blad": "plik jest za duzy", "kod": "za_duzy"},
+    "binarny": {"ok": False, "blad": "plik nie jest tekstem", "kod": "binarny"},
+    "brak_odpowiedzi": TimeoutError(),
+    "zly_ksztalt": {"ok": True, "wynik": {"sciezka": "x"}},
+}
+
+
+@pytest.mark.parametrize("odpowiedz", NIEUDANE_ODCZYTY.values(), ids=NIEUDANE_ODCZYTY.keys())
+async def test_nieudany_odczyt_pliku_nie_jest_brakiem_pliku_i_nic_nie_zapisuje(swiat, odpowiedz):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    swiat.runner.wymuszone["read_file"] = odpowiedz
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("plan", skill="planner")], wersja=None)
+
+    assert odp.status_code == 409, odp.text
+    _nietkniety(swiat, plik)
+
+
+async def test_odczyt_struktury_nieistniejacego_workflow_to_409_z_komunikatem_runnera(swiat):
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _czytaj(klient, "nie-ma", swiat.projekt_a)
+
+    assert (odp.status_code, odp.json()) == (409, {"detail": "sciezka nie istnieje"})
+
+
+async def test_zly_ksztalt_katalogu_runnera_przy_zapisie_struktury_to_409_bez_zapisu(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    _wymus_katalog(swiat, [1])
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("plan", skill="planner")], wersja=_sha(WF_Z_POZYCJAMI))
+
+    assert odp.status_code == 409, odp.text
+    _nietkniety(swiat, plik)
+
+
+@pytest.mark.parametrize(("kod", "status"), [("poza_zakresem", 403), ("blad_dysku", 409)])
+async def test_odmowa_runnera_przy_zapisie_struktury_wraca_jako_blad_a_plik_zostaje(swiat, kod, status):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    swiat.runner.wymuszone["write_file"] = {"ok": False, "blad": "odmowa runnera", "kod": kod}
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("plan", skill="planner")], wersja=_sha(WF_Z_POZYCJAMI))
+
+    assert (odp.status_code, odp.json()) == (status, {"detail": "odmowa runnera"})
+    assert plik.read_bytes() == WF_Z_POZYCJAMI.encode()
+
+
+# --- zle cialo zadania ----------------------------------------------------------------------
+
+_PLAN = _k("plan", skill="planner")
+ZLE_STRUKTURY = {
+    "fanout_napis": {"kroki": [_k("plan", skill="planner", fanout="3")]},
+    "fanout_bool": {"kroki": [_k("plan", skill="planner", fanout=True)]},
+    "approval_liczba": {"kroki": [_k("plan", skill="planner", approval=1)]},
+    "needs_napis": {"kroki": [_k("plan", skill="planner", needs="review")]},
+    "max_napis": {"kroki": [_k("plan", skill="planner", on_fail={"retry": "a", "max": "2"})]},
+    "nieznane_pole_kroku": {"kroki": [_k("plan", skill="planner", role="author")]},
+    "nieznane_pole_ciala": {"kroki": [_PLAN], "tresc": "steps: {}"},
+    "krok_bez_id": {"kroki": [{"skill": "planner"}]},
+    "brak_krokow": {},
+    "za_dlugi_napis": {"kroki": [_k("plan", skill="x" * 1_000_000)]},
+    "za_dluga_lista": {"kroki": [_k("plan", skill="planner", needs=["a"] * 100_000)]},
+    "zdublowany_krok": {"kroki": [_PLAN, _PLAN]},
+    "pozycja_nieznanego_kroku": {"kroki": [_PLAN], "pozycje": {"duch": {"x": 1, "y": 1}}},
+}
+
+
+@pytest.mark.parametrize("cialo", ZLE_STRUKTURY.values(), ids=ZLE_STRUKTURY.keys())
+async def test_zle_cialo_struktury_to_422_na_walidacji_i_zapisie_a_plik_zostaje(swiat, cialo):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    params = {"project": swiat.projekt_a}
+
+    walidacja = await klient.post("/api/workflows/x/validate", params=params, json=cialo)
+    zapis = await klient.put(
+        "/api/workflows/x/structure", params=params,
+        json={**cialo, "wersja": _sha(WF_Z_POZYCJAMI)})
+
+    assert (walidacja.status_code, zapis.status_code) == (422, 422), (walidacja.text, zapis.text)
+    _nietkniety(swiat, plik)
+
+
+async def test_zapis_struktury_bez_pola_wersja_to_422_a_plik_zostaje(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat)
+
+    odp = await klient.put(
+        "/api/workflows/x/structure", params={"project": swiat.projekt_a},
+        json={"kroki": [_PLAN]})
+
+    assert odp.status_code == 422, odp.text
+    _nietkniety(swiat, plik)
+
+
+@pytest.mark.parametrize("liczba", ["NaN", "Infinity"])
+async def test_pozycja_ktora_nie_jest_skonczona_liczba_to_422_a_plik_zostaje(swiat, liczba):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    cialo = ('{"kroki": [{"id": "plan", "skill": "planner"}], "pozycje": {"plan": '
+             f'{{"x": {liczba}, "y": 1}}}}, "wersja": "{_sha(WF_Z_POZYCJAMI)}"}}')
+
+    odp = await klient.put(
+        "/api/workflows/x/structure", params={"project": swiat.projekt_a}, content=cialo,
+        headers={"Content-Type": "application/json"})
+
+    assert odp.status_code == 422, odp.text
+    _nietkniety(swiat, plik)
+
+
+# --- kryterium 5: uprawnienia i zespoly -----------------------------------------------------
+
+async def _trasa_struktury(klient, rodzaj, nazwa, projekt, wersja=None):
+    if rodzaj == "odczyt":
+        return await _czytaj(klient, nazwa, projekt)
+    if rodzaj == "walidacja":
+        return await _waliduj_strukture(klient, nazwa, projekt, [_PLAN])
+    return await _zapisz_strukture(klient, nazwa, projekt, [_PLAN], wersja=wersja)
+
+
+TRASY_STRUKTURY = ["odczyt", "walidacja", "zapis"]
+
+
+async def test_obserwator_czyta_i_sprawdza_workflow_ale_go_nie_zapisuje(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, user=swiat.obserwator_a)
+
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+    walidacja = await _waliduj_strukture(klient, "x", swiat.projekt_a, [_PLAN])
+    zapis = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_PLAN], wersja=_sha(WF_Z_POZYCJAMI))
+
+    assert (odczyt.status_code, walidacja.status_code, zapis.status_code) == (200, 200, 403)
+    _nietkniety(swiat, plik)
+
+
+async def test_czlonek_zespolu_zapisuje_strukture_workflow(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, user=swiat.czlonek_a)
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_PLAN], wersja=_sha(WF_Z_POZYCJAMI))
+
+    assert odp.status_code == 200, odp.text
+    assert list(_dane_pliku(plik)["steps"]) == ["plan"]
+
+
+@pytest.mark.parametrize("rodzaj", TRASY_STRUKTURY)
+async def test_workflow_innego_zespolu_daje_404_a_jego_plik_zostaje(swiat, rodzaj):
+    cudzy_plik = swiat.korzen_b / ".cockpit" / "workflows" / "x.yaml"
+    cudzy_plik.parent.mkdir(parents=True)
+    cudzy_plik.write_bytes(WF_POPRAWNY.encode())
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _trasa_struktury(klient, rodzaj, "x", swiat.projekt_b, _sha(WF_POPRAWNY))
+
+    assert (odp.status_code, odp.json()) == (404, {"detail": KOMUNIKAT_PROJEKT_NIEZNANY})
+    assert swiat.runner.wywolania == []
+    assert cudzy_plik.read_bytes() == WF_POPRAWNY.encode()
+
+
+@pytest.mark.parametrize("rodzaj", TRASY_STRUKTURY)
+async def test_runner_offline_daje_409_na_trasach_struktury_workflow(swiat, rodzaj):
+    klient, plik = await _swiat_z_plikiem(swiat)
+    for rid in (swiat.runner_a, swiat.runner_a2):
+        bus.mark_runner_disconnected(rid)
+
+    odp = await _trasa_struktury(klient, rodzaj, "x", swiat.projekt_a, _sha(WF_Z_POZYCJAMI))
+
+    assert (odp.status_code, odp.json()) == (409, {"detail": KOMUNIKAT_OFFLINE})
+    assert swiat.runner.wywolania == []
+    assert plik.read_bytes() == WF_Z_POZYCJAMI.encode()
+
+
+@pytest.mark.parametrize("rodzaj", TRASY_STRUKTURY)
+async def test_zla_nazwa_workflow_to_422_na_trasach_struktury(swiat, rodzaj):
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _trasa_struktury(klient, rodzaj, ".ukryta", swiat.projekt_a)
+
+    assert (odp.status_code, odp.json()) == (422, {"detail": KOMUNIKAT_NAZWY})
+    assert swiat.runner.wywolania == []
+
+
+# --- poprawka po krytyku: wejscia, ktore nie moga konczyc sie awaria --------------------------
+
+@pytest.mark.parametrize("trasa", ["walidacja", "zapis"])
+async def test_cykl_tysiaca_krokow_to_odmowa_a_nie_awaria_i_plik_zostaje(swiat, trasa):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    kroki = [_k(f"k{i}", skill="planner", needs=[f"k{(i + 1) % 1000}"]) for i in range(1000)]
+
+    if trasa == "walidacja":
+        odp = await _waliduj_strukture(klient, "x", swiat.projekt_a, kroki)
+    else:
+        odp = await _zapisz_strukture(
+            klient, "x", swiat.projekt_a, kroki, wersja=_sha(WF_POPRAWNY))
+
+    assert odp.status_code == 422, odp.text[:300]
+    _nietkniety(swiat, plik, WF_POPRAWNY)
+
+
+async def test_odczyt_workflow_z_nazwa_kroku_ktorej_nie_da_sie_odeslac_to_409_a_nie_awaria(swiat):
+    tresc = 'name: x\nsteps:\n  "\\ud800":\n    skill: planner\n'
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 409, odp.text[:300]
+    _nietkniety(swiat, plik, tresc)
+
+
+# --- poprawka po krytyku: zapis nie zmienia niczego poza tym, o co proszono ---------------------
+
+WF_KROKI_ZE_SCALENIA = "x: &x {a: {skill: planner}}\nsteps: {<<: *x, b: {skill: planner}}\n"
+WF_POLE_ZE_SCALENIA = """\
+name: x
+steps:
+  a: &a
+    skill: planner
+    consensus: 1
+  b:
+    <<: *a
+"""
+WF_WSPOLNE_SCALENIE = """\
+name: x
+steps:
+  a: &a
+    skill: planner
+    fanout: 2
+  b:
+    <<: *a
+"""
+WF_ALIAS_KROKU = """\
+name: x
+steps:
+  a: &a
+    skill: planner
+    fanout: 2
+  b: *a
+"""
+NIE_DO_NANIESIENIA = {
+    "usuniecie_kroku_ze_scalenia": (WF_KROKI_ZE_SCALENIA, [_k("b", skill="planner")]),
+    "usuniecie_pola_ze_scalenia": (
+        WF_POLE_ZE_SCALENIA,
+        [_k("a", skill="planner", consensus=1), _k("b", skill="planner")]),
+    "zmiana_kroku_dziedziczonego_przez_scalenie": (
+        WF_WSPOLNE_SCALENIE,
+        [_k("a", skill="planner", fanout=4), _k("b", skill="planner", fanout=2)]),
+    # b=5, nie 2: przy 2 wspolny wezel wraca do starej wartosci i tekst sie nie zmienia
+    "rozne_wartosci_dla_kroku_i_jego_aliasu": (
+        WF_ALIAS_KROKU,
+        [_k("a", skill="planner", fanout=4), _k("b", skill="planner", fanout=5)]),
+}
+
+
+@pytest.mark.parametrize(("tresc", "kroki"), NIE_DO_NANIESIENIA.values(), ids=NIE_DO_NANIESIENIA.keys())
+async def test_zmiana_ktorej_nie_da_sie_zapisac_bez_skutkow_ubocznych_jest_odrzucona(
+    swiat, tresc, kroki,
+):
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _zapisz_strukture(klient, "x", swiat.projekt_a, kroki, wersja=_sha(tresc))
+
+    assert odp.status_code == 422, (odp.text, plik.read_text("utf-8"))
+    _nietkniety(swiat, plik, tresc)
+
+
+async def test_przesuniecie_jednego_kroku_nie_przesuwa_po_cichu_drugiego_o_wspolnej_pozycji(swiat):
+    tresc = WF_POPRAWNY + "positions:\n  plan: &p {x: 1, y: 2}\n  review: *p\n"
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a,
+        [_k("plan", skill="planner"), _k("review", skill="recenzent", needs=["plan"])],
+        {"plan": {"x": 50, "y": 2}, "review": {"x": 1, "y": 2}}, wersja=_sha(tresc))
+
+    assert odp.status_code == 422, (odp.text, plik.read_text("utf-8"))
+    _nietkniety(swiat, plik, tresc)
+
+
+async def test_zapis_zostawia_w_pliku_pozycje_ktorej_nie_dalo_sie_odczytac(swiat):
+    tresc = "name: x\nsteps:\n  plan:\n    skill: planner\npositions:\n  plan: {x: lewo, y: 1}\n"
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    odczyt = (await _czytaj(klient, "x", swiat.projekt_a)).json()
+    assert odczyt["pozycje"] == {}
+    odczyt["kroki"][0]["skill"] = "ghost"
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, odczyt["kroki"], odczyt["pozycje"], wersja=odczyt["wersja"])
+
+    assert odp.status_code == 200, odp.text
+    assert plik.read_text("utf-8") == tresc.replace("skill: planner", "skill: ghost")
+
+
+# --- poprawka po krytyku (kryterium 3): komentarz nastepnego kroku ------------------------------
+# ruamel trzyma komentarz sprzed `c` przy ostatniej wartosci kroku `b`
+
+WF_KOMENTARZ_PRZED_C = """\
+name: x
+steps:
+  a:
+    skill: planner
+  d:
+    skill: planner
+  b:
+    skill: planner
+    needs:
+      - a
+  # komentarz c
+  c:
+    skill: planner
+"""
+
+
+def _kroki_przed_c(**b) -> list[dict]:
+    return [_k("a", skill="planner"), _k("d", skill="planner"),
+            _k("b", skill="planner", **b), _k("c", skill="planner")]
+
+
+async def _zapisz_i_przeczytaj(swiat, tresc, kroki, pozycje=None) -> str:
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, kroki, pozycje, wersja=_sha(tresc))
+    assert odp.status_code == 200, odp.text
+    return plik.read_text("utf-8")
+
+
+ZALEZNOSCI = "    needs:\n      - a\n"
+DWIE_ZALEZNOSCI = "    needs:\n      - a\n      - d\n"
+ZMIANY_OSTATNIEGO_POLA = {
+    "zmiana_zaleznosci": (
+        WF_KOMENTARZ_PRZED_C, _kroki_przed_c(needs=["d"]),
+        WF_KOMENTARZ_PRZED_C.replace(ZALEZNOSCI, "    needs:\n      - d\n")),
+    "dodanie_zaleznosci": (
+        WF_KOMENTARZ_PRZED_C, _kroki_przed_c(needs=["a", "d"]),
+        WF_KOMENTARZ_PRZED_C.replace(ZALEZNOSCI, DWIE_ZALEZNOSCI)),
+    "usuniecie_zaleznosci": (
+        WF_KOMENTARZ_PRZED_C.replace(ZALEZNOSCI, DWIE_ZALEZNOSCI), _kroki_przed_c(needs=["a"]),
+        WF_KOMENTARZ_PRZED_C),
+    "usuniecie_ostatniego_pola": (
+        WF_KOMENTARZ_PRZED_C.replace(ZALEZNOSCI, ZALEZNOSCI + "    consensus: 3\n"),
+        _kroki_przed_c(needs=["a"]), WF_KOMENTARZ_PRZED_C),
+    "usuniecie_kroku": (
+        WF_KOMENTARZ_PRZED_C,
+        [k for k in _kroki_przed_c() if k["id"] != "b"],
+        WF_KOMENTARZ_PRZED_C.replace("  b:\n    skill: planner\n" + ZALEZNOSCI, "")),
+}
+
+
+@pytest.mark.parametrize(("tresc", "kroki", "oczekiwany"), ZMIANY_OSTATNIEGO_POLA.values(),
+                         ids=ZMIANY_OSTATNIEGO_POLA.keys())
+async def test_zmiana_konca_kroku_nie_kasuje_komentarza_nastepnego_kroku(
+    swiat, tresc, kroki, oczekiwany,
+):
+    assert await _zapisz_i_przeczytaj(swiat, tresc, kroki) == oczekiwany
+
+
+async def test_usuniecie_wszystkich_zaleznosci_nie_kasuje_komentarza_nastepnego_kroku(swiat):
+    tekst = await _zapisz_i_przeczytaj(swiat, WF_KOMENTARZ_PRZED_C, _kroki_przed_c(needs=[]))
+
+    assert "\n  # komentarz c\n  c:\n" in tekst
+    assert YAML(typ="safe").load(tekst)["steps"]["b"].get("needs", []) == []
+
+
+async def test_przestawienie_krokow_przenosi_komentarz_razem_z_krokiem_ktory_opisuje(swiat):
+    a, d, b, c = _kroki_przed_c(needs=["a"])
+
+    tekst = await _zapisz_i_przeczytaj(swiat, WF_KOMENTARZ_PRZED_C, [a, d, c, b])
+
+    assert list(YAML(typ="safe").load(tekst)["steps"]) == ["a", "d", "c", "b"]
+    assert "\n  # komentarz c\n  c:\n" in tekst
+    assert tekst.count("# komentarz c") == 1
+
+
+async def test_dodany_na_koncu_krok_nie_wciaga_do_krokow_komentarza_sprzed_ukladu(swiat):
+    tresc = (
+        "name: x\nsteps:\n  a:\n    skill: planner\n  b:\n    skill: planner\n"
+        "    needs:\n      - a\n# komentarz ukladu\npositions:\n  a: {x: 1, y: 2}\n")
+    kroki = [_k("a", skill="planner"), _k("b", skill="planner", needs=["a"]),
+             _k("c", skill="planner")]
+
+    tekst = await _zapisz_i_przeczytaj(swiat, tresc, kroki, {"a": {"x": 1, "y": 2}})
+
+    assert list(YAML(typ="safe").load(tekst)["steps"]) == ["a", "b", "c"]
+    assert "\n# komentarz ukladu\npositions:\n" in tekst
+    assert tekst.count("# komentarz ukladu") == 1
+
+
+# --- poprawka po krytyku: tresc, ktora tylko wyglada na komentarz -------------------------------
+
+WF_TEKST_WIELOLINIOWY = """\
+name: x
+steps:
+  a:
+    skill: planner
+    notatka: |
+      tekst
+      # to tresc, nie komentarz
+
+      dalej
+      # ostatnia linia
+  b:
+    skill: planner
+    fanout: 2
+"""
+WF_TEKST_NA_KONCU_PLIKU = (
+    "name: x\nsteps:\n  a:\n    skill: planner\nopis: |\n  tekst\n  # ostatnia linia\n")
+WF_TEKST_Z_PUSTYMI_LINIAMI = (
+    "name: x\nsteps:\n  a:\n    skill: planner\n    notatka: |+\n      tekst\n\n\n"
+    "  b:\n    skill: planner\n    fanout: 2\n")
+TEKSTY_WIELOLINIOWE = {
+    "zmiana_nastepnego_kroku": (
+        WF_TEKST_WIELOLINIOWY, [_k("a", skill="planner"), _k("b", skill="planner", fanout=3)], None,
+        WF_TEKST_WIELOLINIOWY.replace("fanout: 2", "fanout: 3")),
+    "nowe_pole_za_tekstem": (
+        WF_TEKST_WIELOLINIOWY,
+        [_k("a", skill="planner", fanout=3), _k("b", skill="planner", fanout=2)], None,
+        WF_TEKST_WIELOLINIOWY.replace("  b:\n", "    fanout: 3\n  b:\n")),
+    "tekst_na_koncu_pliku": (
+        WF_TEKST_NA_KONCU_PLIKU, [_k("a", skill="planner", fanout=3)], None,
+        WF_TEKST_NA_KONCU_PLIKU.replace("opis:", "    fanout: 3\nopis:")),
+    "tekst_na_koncu_pliku_i_pierwsze_pozycje": (
+        WF_TEKST_NA_KONCU_PLIKU, [_k("a", skill="planner")], {"a": {"x": 1, "y": 2}},
+        WF_TEKST_NA_KONCU_PLIKU + "positions:\n  a: {x: 1.0, y: 2.0}\n"),
+    "zachowane_puste_linie_tekstu": (
+        WF_TEKST_Z_PUSTYMI_LINIAMI,
+        [_k("a", skill="planner"), _k("b", skill="planner", fanout=3)], None,
+        WF_TEKST_Z_PUSTYMI_LINIAMI.replace("fanout: 2", "fanout: 3")),
+}
+
+
+@pytest.mark.parametrize(("tresc", "kroki", "pozycje", "oczekiwany"), TEKSTY_WIELOLINIOWE.values(),
+                         ids=TEKSTY_WIELOLINIOWE.keys())
+async def test_zapis_nie_rusza_tresci_tekstu_wieloliniowego(swiat, tresc, kroki, pozycje, oczekiwany):
+    assert await _zapisz_i_przeczytaj(swiat, tresc, kroki, pozycje) == oczekiwany
+
+
+WF_ZAKOMENTOWANE_POLE = WF_KOMENTARZ_PRZED_C.replace("  # komentarz c\n", "    # fanout: 3\n")
+
+
+async def test_zmiana_zaleznosci_zostawia_zakomentowane_pole_na_koncu_kroku(swiat):
+    tekst = await _zapisz_i_przeczytaj(swiat, WF_ZAKOMENTOWANE_POLE, _kroki_przed_c(needs=["d"]))
+
+    assert tekst == WF_ZAKOMENTOWANE_POLE.replace(ZALEZNOSCI, "    needs:\n      - d\n")
+
+
+async def test_usuniecie_ostatniego_kroku_zostawia_komentarz_nad_ukladem(swiat):
+    poczatek = "name: x\nsteps:\n  a:\n    skill: planner\n"
+    ostatni = "  b:\n    skill: planner\n    needs:\n      - a\n"
+    uklad = "# komentarz ukladu\npositions:\n  a: {x: 1, y: 2}\n"
+
+    tekst = await _zapisz_i_przeczytaj(
+        swiat, poczatek + ostatni + uklad + "  b: {x: 3, y: 4}\n",
+        [_k("a", skill="planner")], {"a": {"x": 1, "y": 2}})
+
+    assert tekst == poczatek + uklad
+
+
+async def test_zapis_pliku_z_koncami_linii_windows_ich_nie_zmienia(swiat):
+    tresc = WF_KOMENTARZ_PRZED_C.replace("\n", "\r\n")
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, _kroki_przed_c(needs=["d"]), wersja=_sha(tresc))
+
+    assert odp.status_code == 200, odp.text
+    oczekiwany = WF_KOMENTARZ_PRZED_C.replace(ZALEZNOSCI, "    needs:\n      - d\n")
+    assert plik.read_bytes() == oczekiwany.replace("\n", "\r\n").encode()
+
+
+# --- poprawka po krytyku: limit zaleznosci i napis nie do odeslania -----------------------------
+
+def _kroki_z_tysiacem_zaleznosci(ile: int) -> list[dict]:
+    return [_k("plan", skill="planner")] + [
+        _k(f"s{i}", skill="planner", needs=["plan"] * 1000) for i in range(ile)]
+
+
+@pytest.mark.parametrize("trasa", ["walidacja", "zapis"])
+async def test_ponad_10000_zaleznosci_lacznie_to_odmowa_a_plik_zostaje(swiat, trasa):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    kroki = _kroki_z_tysiacem_zaleznosci(10) + [_k("jeszcze", skill="planner", needs=["plan"])]
+
+    if trasa == "walidacja":
+        odp = await _waliduj_strukture(klient, "x", swiat.projekt_a, kroki)
+    else:
+        odp = await _zapisz_strukture(
+            klient, "x", swiat.projekt_a, kroki, wersja=_sha(WF_POPRAWNY))
+
+    assert (odp.status_code, odp.json()) == (
+        422, {"detail": "za duzo zaleznosci w workflow (limit 10000)"})
+    _nietkniety(swiat, plik, WF_POPRAWNY)
+
+
+async def test_rowno_10000_zaleznosci_lacznie_jest_sprawdzane(swiat):
+    klient, _ = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+
+    odp = await _waliduj_strukture(
+        klient, "x", swiat.projekt_a, _kroki_z_tysiacem_zaleznosci(10))
+
+    assert odp.status_code == 200, odp.text[:300]
+
+
+@pytest.mark.parametrize("trasa", ["walidacja", "zapis"])
+async def test_struktura_na_pliku_z_napisem_nie_do_odeslania_to_409_a_plik_zostaje(swiat, trasa):
+    # krok nie bedacy mapa zostaje w pliku, a jego problem niesie nazwe z samotnym surogatem
+    tresc = 'name: x\nsteps:\n  plan:\n    skill: planner\n  "\\ud800": tylko napis\n'
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    kroki = [_k("plan", skill="planner", fanout=2)]
+
+    if trasa == "walidacja":
+        odp = await _waliduj_strukture(klient, "x", swiat.projekt_a, kroki)
+    else:
+        odp = await _zapisz_strukture(klient, "x", swiat.projekt_a, kroki, wersja=_sha(tresc))
+
+    assert odp.status_code == 409, odp.text[:300]
+    _nietkniety(swiat, plik, tresc)
+
+
+async def test_zmiana_zaleznosci_powtorzonych_aliasem_poza_krokami_jest_odrzucona(swiat):
+    # kroki i pozycje wyszlyby zgodne z przyslanymi; po cichu zmienilaby sie tylko `kopia`
+    tresc = (
+        "name: x\nsteps:\n  plan:\n    skill: planner\n  koniec:\n    skill: planner\n"
+        "  review:\n    skill: recenzent\n    needs: &z [plan]\nkopia: *z\n")
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    kroki = [_k("plan", skill="planner"), _k("koniec", skill="planner"),
+             _k("review", skill="recenzent", needs=["plan", "koniec"])]
+
+    odp = await _zapisz_strukture(klient, "x", swiat.projekt_a, kroki, wersja=_sha(tresc))
+
+    assert odp.status_code == 422, (odp.text, plik.read_text("utf-8"))
+    _nietkniety(swiat, plik, tresc)
+
+
+# --- runda 2 krytyka: zapis zmienia tylko zadana roznice albo odmawia ----------------------------
+
+WF_JEDEN_KROK = "name: x\nsteps:\n  a:\n    skill: planner\n"
+NIE_DO_PRZENIESIENIA = {
+    "same_znaki_cr_jako_konce_linii": WF_JEDEN_KROK.replace("\n", "\r"),
+    "liczba_szesnastkowa_na_5000_cyfr": "t: 0x" + "f" * 5000 + "\n" + WF_JEDEN_KROK,
+}
+
+
+@pytest.mark.parametrize("tresc", NIE_DO_PRZENIESIENIA.values(), ids=NIE_DO_PRZENIESIENIA.keys())
+async def test_plik_ktorego_zapis_nie_umie_przeniesc_jest_odrzucony_a_nie_konczy_sie_awaria(
+    swiat, tresc,
+):
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("a", skill="planner", fanout=2)], wersja=_sha(tresc))
+
+    assert odp.status_code == 422, odp.text[:300]
+    _nietkniety(swiat, plik, tresc)
+
+
+ZALEZNOSCI_Z_KOMENTARZAMI = "      - a   # bo a\n      # dlaczego c\n      - c   # bo c\n"
+WF_KOMENTARZE_ZALEZNOSCI = (
+    WF_JEDEN_KROK + "  c:\n    skill: planner\n  d:\n    skill: planner\n"
+    "  b:\n    skill: planner\n    needs:\n" + ZALEZNOSCI_Z_KOMENTARZAMI)
+
+
+@pytest.mark.parametrize(("needs", "linie"), [
+    (["a", "c", "d"], ZALEZNOSCI_Z_KOMENTARZAMI + "      - d\n"),
+    (["c", "d"], "      # dlaczego c\n      - c   # bo c\n      - d\n"),
+], ids=["dopisana_zaleznosc", "dopisana_i_usunieta"])
+async def test_zmiana_zaleznosci_zachowuje_komentarze_pozostajacych_zaleznosci(swiat, needs, linie):
+    kroki = [_k("a", skill="planner"), _k("c", skill="planner"), _k("d", skill="planner"),
+             _k("b", skill="planner", needs=needs)]
+
+    tekst = await _zapisz_i_przeczytaj(swiat, WF_KOMENTARZE_ZALEZNOSCI, kroki)
+
+    assert tekst == WF_KOMENTARZE_ZALEZNOSCI.replace(ZALEZNOSCI_Z_KOMENTARZAMI, linie)
+
+
+@pytest.mark.parametrize("przed_dokumentem", [
+    "# naglowek\n---\n", "%YAML 1.1\n---\n", "# naglowek\n\n---\n", "# naglowek\n--- # wydanie\n",
+], ids=["komentarz_i_znacznik_dokumentu", "dyrektywa_yaml", "pusta_linia_przed_znacznikiem",
+        "komentarz_przy_znaczniku"])
+async def test_zapis_zachowuje_to_co_stoi_przed_dokumentem(swiat, przed_dokumentem):
+    tresc = przed_dokumentem + WF_JEDEN_KROK
+
+    tekst = await _zapisz_i_przeczytaj(swiat, tresc, [_k("a", skill="planner", fanout=2)])
+
+    assert tekst == tresc + "    fanout: 2\n"
+
+
+async def test_zmiana_liczby_ponowien_zachowuje_nieznany_klucz_w_on_fail(swiat):
+    tresc = (
+        WF_JEDEN_KROK + "  b:\n    skill: planner\n"
+        "    on_fail: {retry: a, max: 2, note: wazne}\n")
+
+    tekst = await _zapisz_i_przeczytaj(swiat, tresc, [
+        _k("a", skill="planner"), _k("b", skill="planner", on_fail={"retry": "a", "max": 3})])
+
+    assert tekst == tresc.replace("max: 2", "max: 3")
+
+
+async def test_zmiana_zaleznosci_powtorzonych_aliasem_w_innym_kroku_jest_odrzucona(swiat):
+    tresc = (
+        WF_JEDEN_KROK + "    needs: &z [b]\n  b:\n    skill: planner\n    notatka: *z\n"
+        "  c:\n    skill: planner\n")
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    kroki = [_k("a", skill="planner", needs=["b", "c"]), _k("b", skill="planner"),
+             _k("c", skill="planner")]
+
+    odp = await _zapisz_strukture(klient, "x", swiat.projekt_a, kroki, wersja=_sha(tresc))
+
+    assert odp.status_code == 422, (odp.text, plik.read_text("utf-8"))
+    _nietkniety(swiat, plik, tresc)
+
+
+async def test_przesuniecie_kroku_o_pozycji_powtorzonej_w_cudzym_wpisie_ukladu_jest_odrzucone(swiat):
+    tresc = WF_JEDEN_KROK + "positions:\n  a: &p {x: 1, y: 2}\n  duch: *p\n"
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("a", skill="planner")], {"a": {"x": 5, "y": 2}},
+        wersja=_sha(tresc))
+
+    assert odp.status_code == 422, (odp.text, plik.read_text("utf-8"))
+    _nietkniety(swiat, plik, tresc)
+
+
+async def test_przesuniecie_kroku_zostawia_w_ukladzie_wpis_po_nieistniejacym_kroku(swiat):
+    tresc = WF_JEDEN_KROK + "positions:\n  a: {x: 1, y: 2}\n  duch: {x: 9, y: 9}\n"
+
+    tekst = await _zapisz_i_przeczytaj(
+        swiat, tresc, [_k("a", skill="planner")], {"a": {"x": 5, "y": 2}})
+
+    assert tekst == tresc.replace("x: 1,", "x: 5.0,")
+
+
+async def test_odczyt_struktury_z_dlugim_cyklem_zaleznosci_to_problem_pliku_a_nie_awaria(swiat):
+    tresc = "name: x\nsteps:\n" + "".join(
+        f"  k{i}:\n    skill: planner\n    needs: [k{(i + 1) % 1000}]\n" for i in range(1000))
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert _problemy(odp) == [(BLAD, None, "zbyt dlugi lancuch zaleznosci krokow")]
+    assert len(odp.json()["kroki"]) == 1000
+    _nietkniety(swiat, plik, tresc)
+
+
+# --- runda 2 krytyka: galezie, ktore po naprawie chronia tresc pliku ----------------------------
+
+WF_TRZY_KROKI = WF_JEDEN_KROK + "  c:\n    skill: planner\n  d:\n    skill: planner\n"
+
+
+def _trzy_kroki_i_b(needs: list[str]) -> list[dict]:
+    return [_k("a", skill="planner"), _k("c", skill="planner"), _k("d", skill="planner"),
+            _k("b", skill="planner", needs=needs)]
+
+
+async def _odrzucony_zapis(swiat, tresc, kroki, pozycje=None) -> str:
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, kroki, pozycje, wersja=_sha(tresc))
+    assert odp.status_code == 422, (odp.text, plik.read_bytes())
+    _nietkniety(swiat, plik, tresc)
+    return odp.json()["detail"]
+
+
+async def test_zmiana_ktora_zgubilaby_komentarz_przy_zaleznosci_jest_odrzucona(swiat):
+    tresc = (
+        WF_TRZY_KROKI + "  b:\n    skill: planner\n    needs: [\n"
+        "      a,   # bo a\n      c    # bo c\n    ]\n")
+
+    detail = await _odrzucony_zapis(swiat, tresc, _trzy_kroki_i_b(["c", "a"]))
+
+    assert detail == "zapis zgubilby komentarz z pliku: wprowadz te zmiane recznie"
+
+
+async def test_dodanie_zaleznosci_do_listy_w_jednej_linii_zostawia_jej_komentarz(swiat):
+    tresc = WF_TRZY_KROKI + "  b:\n    skill: planner\n    needs: [a]   # bo a\n"
+
+    tekst = await _zapisz_i_przeczytaj(swiat, tresc, _trzy_kroki_i_b(["a", "d"]))
+
+    assert tekst == tresc.replace("[a]   # bo a", "[a, d] # bo a")
+
+
+async def test_zmiana_zaleznosci_zostawia_komentarz_na_koncu_pliku(swiat):
+    tresc = WF_TRZY_KROKI + "  b:\n    skill: planner\n    needs: [a]\n# koniec\n"
+
+    tekst = await _zapisz_i_przeczytaj(swiat, tresc, _trzy_kroki_i_b(["d"]))
+
+    assert tekst == tresc.replace("needs: [a]", "needs: [d]")
+
+
+WF_MIESZANE_KONCE_LINII = WF_JEDEN_KROK.replace("name: x\n", "name: x\r\n")
+
+
+async def test_zmiana_pliku_z_niejednolitymi_koncami_linii_jest_odrzucona(swiat):
+    detail = await _odrzucony_zapis(
+        swiat, WF_MIESZANE_KONCE_LINII, [_k("a", skill="planner", fanout=2)])
+
+    assert detail == "konce linii w pliku sa niejednolite: popraw plik recznie"
+
+
+async def test_zapis_bez_zmian_pliku_z_niejednolitymi_koncami_linii_przechodzi(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_MIESZANE_KONCE_LINII)
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("a", skill="planner")],
+        wersja=_sha(WF_MIESZANE_KONCE_LINII))
+
+    assert odp.status_code == 200, odp.text
+    _nietkniety(swiat, plik, WF_MIESZANE_KONCE_LINII)
+
+
+@pytest.mark.parametrize("uklad", ["positions: 5\n", "positions: [a]\n"], ids=["liczba", "lista"])
+async def test_nowe_pozycje_nie_nadpisuja_ukladu_ktory_nie_jest_mapa(swiat, uklad):
+    detail = await _odrzucony_zapis(
+        swiat, WF_JEDEN_KROK + uklad, [_k("a", skill="planner")], {"a": {"x": 1, "y": 1}})
+
+    assert detail == "sekcja positions w pliku nie jest mapa: popraw plik recznie"
+
+
+async def test_zmiana_zaleznosci_powtorzonych_aliasem_w_ukladzie_niebedacym_mapa_jest_odrzucona(swiat):
+    tresc = (
+        WF_JEDEN_KROK + "    needs: &z [c]\n  c:\n    skill: planner\n  d:\n    skill: planner\n"
+        "positions: *z\n")
+
+    await _odrzucony_zapis(swiat, tresc, [
+        _k("a", skill="planner", needs=["c", "d"]), _k("c", skill="planner"),
+        _k("d", skill="planner")])
+
+
+async def test_zmiana_kroku_nie_usuwa_z_pliku_pustego_ukladu(swiat):
+    tresc = WF_JEDEN_KROK + "positions: {}\n"
+
+    tekst = await _zapisz_i_przeczytaj(swiat, tresc, [_k("a", skill="planner", fanout=2)])
+
+    assert tekst == tresc.replace("positions:", "    fanout: 2\npositions:")
+
+
+# --- wartosci, ktorych rozwiniecie konczy sie awaria albo nie konczy sie wcale ------------------
+
+async def test_krok_z_liczba_nie_do_odeslania_jest_niepoprawny_w_odczycie_a_zapis_bez_niego_go_zostawia(
+    swiat,
+):
+    tresc = WF_JEDEN_KROK + "    fanout: 0x" + "f" * 5000 + "\n"
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 200, odp.text[:300]
+    assert (odp.json()["kroki"], odp.json()["niepoprawne"]) == ([], ["a"])
+
+    zapis = await _zapisz_strukture(klient, "x", swiat.projekt_a, [], wersja=_sha(tresc))
+
+    assert zapis.status_code == 200, zapis.text[:300]
+    _nietkniety(swiat, plik, tresc)
+
+
+# 10 poziomow po 10 aliasow: rozwiniete to 10^10 napisow
+WF_ZAGNIEZDZONE_ALIASY = (
+    "l0: &l0 [" + ", ".join(["x"] * 10) + "]\n"
+    + "".join(f"l{n}: &l{n} [" + ", ".join([f"*l{n - 1}"] * 10) + "]\n" for n in range(1, 10))
+    + WF_JEDEN_KROK)
+LIMIT_SCENARIUSZA_S = 30
+LIMIT_PAMIECI_B = 4 * 1024 ** 3
+
+
+# Nie `test_`: uruchamia go tylko test nizej, w osobnym procesie. Petla w kodzie synchronicznym
+# (albo w watku) nie da sie przerwac z wnetrza testu, a proces da sie zabic.
+@pytest.mark.parametrize("trasa", ["walidacja", "zapis"])
+async def scenariusz_zagniezdzone_aliasy(swiat, trasa):
+    kroki = [_k("a", skill="planner", fanout=2)]
+
+    if trasa == "walidacja":
+        klient, plik = await _swiat_z_plikiem(swiat, WF_ZAGNIEZDZONE_ALIASY)
+        odp = await _waliduj_strukture(klient, "x", swiat.projekt_a, kroki)
+
+        assert odp.status_code == 200, odp.text[:300]
+        assert _problemy(odp) == []
+        _nietkniety(swiat, plik, WF_ZAGNIEZDZONE_ALIASY)
+    else:
+        tekst = await _zapisz_i_przeczytaj(swiat, WF_ZAGNIEZDZONE_ALIASY, kroki)
+
+        # Kotwica, do ktorej nic sie nie odwoluje (&l9), ginie przy zapisie.
+        assert tekst == (WF_ZAGNIEZDZONE_ALIASY + "    fanout: 2\n").replace("&l9 ", "")
+
+
+def _przejdz_w_osobnym_procesie(scenariusz: str) -> None:
+    wynik = uruchom_i_zbierz(
+        [sys.executable, "-m", "pytest", f"{__file__}::{scenariusz}",
+         "-o", "python_functions=scenariusz_*", "-q", "-p", "no:cacheprovider"],
+        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True,
+        timeout=LIMIT_SCENARIUSZA_S,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_AS, (LIMIT_PAMIECI_B,) * 2))
+
+    assert wynik.returncode == 0 and "1 passed" in wynik.stdout, wynik.stdout[-3000:] + wynik.stderr
+
+
+@pytest.mark.parametrize("trasa", ["walidacja", "zapis"])
+def test_plik_z_zagniezdzonymi_aliasami_jest_obslugiwany_w_limicie_czasu_i_nie_rozwijany(trasa):
+    _przejdz_w_osobnym_procesie(f"scenariusz_zagniezdzone_aliasy[{trasa}]")
+
+
+async def scenariusz_nazwa_z_aliasow(swiat):
+    tresc = WF_ZAGNIEZDZONE_ALIASY.replace("name: x\n", "name: *l9\n")
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert _problemy(odp) == []
+    assert [k["id"] for k in odp.json()["kroki"]] == ["a"]
+    _nietkniety(swiat, plik, tresc)
+
+
+def test_nazwa_bedaca_lista_aliasow_nie_jest_rozwijana_i_workflow_czyta_sie_w_limicie_czasu():
+    _przejdz_w_osobnym_procesie("scenariusz_nazwa_z_aliasow")
+
+
+LICZBA_NIE_DO_ZAPISANIA = "0x" + "f" * 5000
+PLIKI_Z_WARTOSCIA_NIE_DO_WCZYTANIA = {
+    "lista_list_jako_klucz": (
+        WF_JEDEN_KROK + "? [[x]]\n: 1\n", "niepoprawny YAML: nieprawidlowa wartosc"),
+    "ogromna_liczba_jako_nazwa_kroku": (
+        WF_JEDEN_KROK + f"  ? {LICZBA_NIE_DO_ZAPISANIA}\n  :\n    skill: planner\n",
+        "niepoprawny YAML: liczba jest zbyt dluga"),
+    "ogromna_liczba_jako_nazwa_workflow": (
+        WF_JEDEN_KROK.replace("name: x", f"name: {LICZBA_NIE_DO_ZAPISANIA}"),
+        "niepoprawny YAML: liczba jest zbyt dluga"),
+}
+
+
+@pytest.mark.parametrize(("tresc", "komunikat"), PLIKI_Z_WARTOSCIA_NIE_DO_WCZYTANIA.values(),
+                         ids=PLIKI_Z_WARTOSCIA_NIE_DO_WCZYTANIA.keys())
+async def test_plik_z_wartoscia_nie_do_wczytania_to_problem_w_odczycie_i_odmowa_zapisu(
+    swiat, tresc, komunikat,
+):
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+    zapis = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("a", skill="planner", fanout=2)], wersja=_sha(tresc))
+
+    assert _problemy(odczyt) == [(BLAD, None, komunikat)]
+    assert odczyt.json()["kroki"] == []
+    assert (zapis.status_code, zapis.json()) == (422, {"detail": komunikat})
+    _nietkniety(swiat, plik, tresc)
+
+
+# --- strażnik decyzji: dlugi klucz YAML (liczba nie do zamiany na napis) w roznych miejscach -------
+
+DLUGI_KLUCZ = "0x" + "f" * 5000
+UKLAD_Z_DLUGIM_KLUCZEM = (
+    f"positions:\n  a: {{x: 1, y: 2}}\n  ? {DLUGI_KLUCZ}\n  : {{x: 3, y: 4}}\n")
+PLIKI_Z_DLUGIM_KLUCZEM = {
+    "najwyzszy_poziom": WF_JEDEN_KROK + f"? {DLUGI_KLUCZ}\n: 1\n",
+    "pole_kroku": WF_JEDEN_KROK + f"    ? {DLUGI_KLUCZ}\n    : 1\n",
+    "uklad": WF_JEDEN_KROK + UKLAD_Z_DLUGIM_KLUCZEM,
+    "uklad_przy_niejednolitych_koncach_linii": WF_MIESZANE_KONCE_LINII + UKLAD_Z_DLUGIM_KLUCZEM,
+}
+
+
+@pytest.mark.parametrize("trasa", ["walidacja", "zapis"])
+@pytest.mark.parametrize("tresc", PLIKI_Z_DLUGIM_KLUCZEM.values(), ids=PLIKI_Z_DLUGIM_KLUCZEM.keys())
+async def test_zmiana_pliku_z_kluczem_nie_do_zapisania_jest_odrzucona_a_plik_zostaje(
+    swiat, tresc, trasa,
+):
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    kroki = [_k("a", skill="planner", fanout=2)]
+    pozycje = {"a": {"x": 1, "y": 2}}
+
+    if trasa == "walidacja":
+        odp = await _waliduj_strukture(klient, "x", swiat.projekt_a, kroki, pozycje)
+    else:
+        odp = await _zapisz_strukture(
+            klient, "x", swiat.projekt_a, kroki, pozycje, wersja=_sha(tresc))
+
+    assert odp.status_code == 422, odp.text[:300]
+    _nietkniety(swiat, plik, tresc)
+
+
+@pytest.mark.parametrize("tresc", PLIKI_Z_DLUGIM_KLUCZEM.values(), ids=PLIKI_Z_DLUGIM_KLUCZEM.keys())
+async def test_odczyt_pliku_z_kluczem_nie_do_zapisania_nie_konczy_sie_awaria(swiat, tresc):
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code in (200, 409), odp.text[:300]
+    _nietkniety(swiat, plik, tresc)
+
+
+async def test_odczyt_pliku_z_napisem_dluzszym_niz_512_kb_to_409_a_nie_awaria(swiat, monkeypatch):
+    # runner z podniesionym limitem odczytu oddaje plik, ktorego odpowiedz HTTP nie pomiesci
+    monkeypatch.setenv("COCKPIT_MAX_READ_KB", "2048")
+    tresc = WF_JEDEN_KROK + "    foreach: " + "z" * (512 * 1024 + 1) + "\n"
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    # kontrola: runner czyta ten plik, wiec 409 ponizej nie pochodzi z jego limitu
+    assert (await _waliduj(klient, "x", swiat.projekt_a)).status_code == 200
+
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 409, odp.text[:300]
+    _nietkniety(swiat, plik, tresc)
+
+
+# --- strażnik decyzji: krok z bledem tylko dziedzinowym to nadal krok na kanwie --------------------
+
+POZYCJE_DWOCH = {"plan": {"x": 1.0, "y": 2.0}, "zly": {"x": 3.0, "y": 4.0}}
+UKLAD_DWOCH = "positions:\n  plan: {x: 1, y: 2}\n  zly: {x: 3, y: 4}\n"
+WF_PLAN = "name: x\nsteps:\n  plan:\n    skill: planner\n"
+# (pola kroku `zly` poza `needs`, fragment komunikatu jego bledu)
+BLEDY_DZIEDZINOWE = {
+    "bez_skilla": ({}, "krok nie ma pola skill ani system"),
+    "zerowy_fanout": ({"skill": "planner", "fanout": 0}, "fanout"),
+}
+
+
+def _plik_z_krokiem_dziedzinowo_blednym(pola: dict) -> str:
+    wiersze = "".join(f"    {pole}: {wartosc}\n" for pole, wartosc in pola.items())
+    return WF_PLAN + "  zly:   # do poprawienia na kanwie\n    needs: [plan]\n" + wiersze + UKLAD_DWOCH
+
+
+def _sprawdz_krok_dziedzinowo_bledny(odp, pola: dict, fragment: str) -> None:
+    assert odp.status_code == 200, odp.text
+    dane = odp.json()
+    assert dane["niepoprawne"] == []
+    assert [k["id"] for k in dane["kroki"]] == ["plan", "zly"]
+    zly = dane["kroki"][1]
+    oczekiwane = {"skill": None, "fanout": 1, "needs": ["plan"], **pola}
+    assert {pole: zly[pole] for pole in oczekiwane} == oczekiwane
+    assert dane["pozycje"] == POZYCJE_DWOCH
+    assert any(
+        (p["poziom"], p["krok"]) == (BLAD, "zly") and fragment in p["komunikat"]
+        for p in dane["problemy"]), dane["problemy"]
+
+
+@pytest.mark.parametrize(("pola", "fragment"), BLEDY_DZIEDZINOWE.values(), ids=BLEDY_DZIEDZINOWE.keys())
+async def test_zapisany_krok_z_bledem_dziedzinowym_wraca_w_odczycie_jako_krok_z_tymi_samymi_polami(
+    swiat, pola, fragment,
+):
+    _skille_testowe(swiat)
+    klient = await _klient_z_katalogiem(swiat)
+    kroki = [_k("plan", skill="planner"), _k("zly", needs=["plan"], **pola)]
+
+    zapis = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, kroki, POZYCJE_DWOCH, wersja=None)
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert zapis.status_code == 200, zapis.text
+    _sprawdz_krok_dziedzinowo_bledny(odczyt, pola, fragment)
+    assert _dane_pliku(_plik_wf(swiat, "x"))["steps"]["zly"] == {"needs": ["plan"], **pola}
+
+
+@pytest.mark.parametrize(("pola", "fragment"), BLEDY_DZIEDZINOWE.values(), ids=BLEDY_DZIEDZINOWE.keys())
+async def test_krok_z_bledem_dziedzinowym_odeslany_bez_zmian_nie_zmienia_ani_bajtu_pliku(
+    swiat, pola, fragment,
+):
+    tresc = _plik_z_krokiem_dziedzinowo_blednym(pola)
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+    _sprawdz_krok_dziedzinowo_bledny(odczyt, pola, fragment)
+    dane = odczyt.json()
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, dane["kroki"], dane["pozycje"], wersja=dane["wersja"])
+
+    assert odp.status_code == 200, odp.text
+    assert plik.read_bytes() == tresc.encode()
+
+
+@pytest.mark.parametrize(("pola", "_fragment"), BLEDY_DZIEDZINOWE.values(), ids=BLEDY_DZIEDZINOWE.keys())
+async def test_usuniety_z_kanwy_krok_z_bledem_dziedzinowym_znika_z_pliku_razem_z_pozycja(
+    swiat, pola, _fragment,
+):
+    tresc = _plik_z_krokiem_dziedzinowo_blednym(pola)
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("plan", skill="planner")],
+        {"plan": POZYCJE_DWOCH["plan"]}, wersja=_sha(tresc))
+
+    assert odp.status_code == 200, odp.text
+    dane = _dane_pliku(plik)
+    assert list(dane["steps"]) == ["plan"]
+    assert dane["positions"] == {"plan": POZYCJE_DWOCH["plan"]}
+
+
+# `zly` z liczba na 5000 cyfr ma osobny test wyzej
+KROKI_NIEPRZEDSTAWIALNE = {
+    "nie_mapa": "  zly: tylko napis\n",
+    "zly_typ_pola": "  zly:\n    skill: planner\n    fanout: trzy\n",
+    "nieskonczony_budzet": "  zly:\n    skill: planner\n    budget_usd: .inf\n",
+    "liczba_spoza_64_bitow": "  zly:\n    skill: planner\n    fanout: 18446744073709551616\n",
+}
+
+
+@pytest.mark.parametrize("krok", KROKI_NIEPRZEDSTAWIALNE.values(), ids=KROKI_NIEPRZEDSTAWIALNE.keys())
+async def test_krok_nie_do_przedstawienia_na_kanwie_jest_niepoprawny_a_zapis_innego_go_zostawia(
+    swiat, krok,
+):
+    tresc = WF_PLAN + krok + UKLAD_DWOCH
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+    assert odczyt.status_code == 200, odczyt.text
+    dane = odczyt.json()
+    assert dane["niepoprawne"] == ["zly"]
+    assert [k["id"] for k in dane["kroki"]] == ["plan"]
+    dane["kroki"][0]["skill"] = "ghost"
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, dane["kroki"], dane["pozycje"], wersja=dane["wersja"])
+
+    assert odp.status_code == 200, odp.text
+    assert plik.read_text("utf-8") == tresc.replace("skill: planner", "skill: ghost", 1)
+
+
+# --- strażnik decyzji: nieskonczony budzet w surowym ciele zadania ---------------------------------
+
+@pytest.mark.parametrize(("budzet", "status"), [("Infinity", 422), ("5", 200)],
+                         ids=["nieskonczony", "kontrolny_skonczony"])
+@pytest.mark.parametrize("trasa", ["walidacja", "zapis"])
+async def test_nieskonczony_budzet_kroku_jest_odrzucony_a_plik_zostaje(swiat, trasa, budzet, status):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    kroki = f'"kroki": [{{"id": "plan", "skill": "planner", "budget_usd": {budzet}}}]'
+    params = {"project": swiat.projekt_a}
+    naglowki = {"Content-Type": "application/json"}
+
+    if trasa == "walidacja":
+        odp = await klient.post(
+            "/api/workflows/x/validate", params=params, content=f"{{{kroki}}}", headers=naglowki)
+    else:
+        odp = await klient.put(
+            "/api/workflows/x/structure", params=params,
+            content=f'{{{kroki}, "wersja": "{_sha(WF_POPRAWNY)}"}}', headers=naglowki)
+
+    assert odp.status_code == status, odp.text[:300]
+    if status == 422:
+        _nietkniety(swiat, plik, WF_POPRAWNY)
+
+
+# --- strażnik decyzji: alias wskazujacy na samego siebie -------------------------------------------
+# ruamel wczytuje go jako null, wiec zapis po cichu zamienilby `*l` na `null`
+
+ALIASY_NA_SIEBIE = {"lista": "l: &l [*l]\n", "mapa": "m: &m {a: *m}\n"}
+
+
+@pytest.mark.parametrize("alias", ALIASY_NA_SIEBIE.values(), ids=ALIASY_NA_SIEBIE.keys())
+async def test_zmiana_pliku_z_aliasem_na_samego_siebie_jest_odrzucona_a_plik_zostaje(swiat, alias):
+    await _odrzucony_zapis(swiat, alias + WF_JEDEN_KROK, [_k("a", skill="planner", fanout=2)])
+
+
+@pytest.mark.parametrize("alias", ALIASY_NA_SIEBIE.values(), ids=ALIASY_NA_SIEBIE.keys())
+async def test_zapis_bez_zmian_pliku_z_aliasem_na_samego_siebie_przechodzi(swiat, alias):
+    tresc = alias + WF_JEDEN_KROK
+
+    assert await _zapisz_i_przeczytaj(swiat, tresc, [_k("a", skill="planner")]) == tresc
+
+
+async def test_zmiana_pliku_ze_zwyklym_aliasem_w_nieznanym_kluczu_jest_zapisywana(swiat):
+    tresc = "w: &w [x]\nkopia: *w\n" + WF_JEDEN_KROK
+
+    tekst = await _zapisz_i_przeczytaj(swiat, tresc, [_k("a", skill="planner", fanout=2)])
+
+    assert tekst == tresc + "    fanout: 2\n"
+
+
+# --- rownolegle zapisy tego samego pliku (PostgreSQL) ---------------------------------------
+
+FIXTURY_Z_TEST_DOSTEP = (maker_pg,)
+
+
+class RunnerWstrzymujacyZapis:
+    """Plik w pamieci. Pierwszy zapis stoi przed wykonaniem, az test go zwolni."""
+
+    def __init__(self, tresc: str) -> None:
+        self.tresc = tresc
+        self.zapisy = 0
+        self.pierwszy_zapis = asyncio.Event()
+        self.zwolnij = asyncio.Event()
+
+    async def __call__(self, runner_id, typ, dane, timeout_s):
+        if typ == "katalog_definicji":
+            return {"ok": True, "wynik": {"dom": "/d", "projekty": []}}
+        if typ == "read_file":
+            return {"ok": True, "wynik": {"sciezka": dane["sciezka"], "tresc": self.tresc}}
+        self.zapisy += 1
+        if self.zapisy == 1:
+            self.pierwszy_zapis.set()
+            await asyncio.wait_for(self.zwolnij.wait(), LIMIT_S)
+        self.tresc = dane["tresc"]
+        return {"ok": True, "wynik": {"sciezka": dane["sciezka"]}}
+
+
+WF_SUROWY = "name: x\nsteps:\n  surowy:\n    skill: planner\n"
+
+
+def _zadanie_zapisu(klient, rodzaj, projekt, skill):
+    if rodzaj == "surowy":
+        return klient.put("/api/workflows/x", params={"project": projekt}, json={"tresc": WF_SUROWY})
+    return _zapisz_strukture(klient, "x", projekt, [_k("plan", skill=skill)], wersja=_sha(WF_POPRAWNY))
+
+
+@pytest.mark.baza
+@tylko_postgres
+@pytest.mark.parametrize(("pierwszy", "drugi", "kody"), [
+    ("struktura", "struktura", (200, 409)),
+    ("struktura", "surowy", (200, 200)),
+    ("surowy", "struktura", (200, 409)),
+])
+async def test_dwa_rownolegle_zapisy_tego_samego_workflow_nie_gubia_sie_nawzajem(
+    maker_pg, monkeypatch, pierwszy, drugi, kody,
+):
+    # Pierwszy zapis sprawdzil wersje i stoi przed zapisem pliku. Bez blokady drugi przechodzi
+    # to samo sprawdzenie i jeden z zapisow ginie.
+    monkeypatch.setattr(db_session, "SessionLocal", maker_pg)
+    runner_atrapa = RunnerWstrzymujacyZapis(WF_POPRAWNY)
+    monkeypatch.setattr(bus, "zapytaj", runner_atrapa)
+    wlasciciel, tenant = await zaloz_wlasciciela(maker_pg, "pg-struktura@example.com")
+    runner = await zaloz_runnera(maker_pg, tenant, "laptop-pg", "token-pg")
+    async with maker_pg() as s:
+        projekt = Project(tenant_id=tenant, runner_id=runner, path="/pg/projekt", name="app")
+        s.add(projekt)
+        await s.commit()
+    bus.mark_runner_connected(runner)
+    klienci = [AsyncClient(transport=TransportASGIStrumieniujacy(app), base_url="http://127.0.0.1")
+               for _ in range(2)]
+    zadania = []
+    try:
+        for klient in klienci:
+            await zaloguj_klienta(klient, maker_pg, wlasciciel)
+        zadania.append(asyncio.create_task(
+            _zadanie_zapisu(klienci[0], pierwszy, projekt.id, "pierwszy")))
+        await asyncio.wait_for(runner_atrapa.pierwszy_zapis.wait(), LIMIT_S)
+        zadania.append(asyncio.create_task(
+            _zadanie_zapisu(klienci[1], drugi, projekt.id, "drugi")))
+        # drugi zapis albo konczy sie (brak blokady), albo staje na blokadzie wiersza projektu
+        koniec = asyncio.get_running_loop().time() + LIMIT_S
+        while not zadania[1].done() and not await _czeka_na_blokade_wiersza(maker_pg):
+            assert asyncio.get_running_loop().time() < koniec, "drugi zapis ani nie konczy, ani nie czeka"
+            await asyncio.sleep(0.05)
+        runner_atrapa.zwolnij.set()
+        odp_a, odp_b = await asyncio.wait_for(asyncio.gather(*zadania), LIMIT_S)
+    finally:
+        runner_atrapa.zwolnij.set()
+        for zadanie in zadania:
+            zadanie.cancel()
+        await asyncio.wait_for(asyncio.gather(*zadania, return_exceptions=True), LIMIT_S)
+        for klient in klienci:
+            await klient.aclose()
+        while runner in bus.connected_runner_ids():
+            bus.mark_runner_disconnected(runner)
+        getattr(bus, "_rozlaczone", {}).pop(runner, None)
+
+    assert (odp_a.status_code, odp_b.status_code) == kody, (odp_a.text, odp_b.text)
+    if "surowy" in (pierwszy, drugi):
+        assert runner_atrapa.tresc == WF_SUROWY   # surowy zapis nie moze zginac pod struktura
+    else:
+        assert "skill: pierwszy" in runner_atrapa.tresc

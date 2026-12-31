@@ -60,6 +60,7 @@ from .schematy import (
     ListaSkilli,
     NowySkill,
     OdpowiedzWalidacji,
+    OdpowiedzZapisuStruktury,
     OstrzezeniePominiete,
     PlikOdczytany,
     PlikZapisany,
@@ -74,12 +75,15 @@ from .schematy import (
     RunUtworzony,
     SkillSzczegoly,
     SkrotTicketu,
+    StrukturaWorkflowu,
     TicketPobrany,
+    WalidacjaStruktury,
     WorkflowNaLiscie,
     WyborKatalogu,
     Zacommitowano,
     ZakresZapisuSkilla,
     ZapisSkilla,
+    ZapisStruktury,
     ZapisWorkflowu,
     ZdarzeniePrzyjete,
     ZdarzenieRunu,
@@ -890,6 +894,51 @@ async def waliduj_workflow(
     dostep.wymagaj(k, Uprawnienie.podglad)
     return await workflowy_api.waliduj(
         s, k.tenant_id, project, name, bus.connected_runner_ids(), bus.zapytaj)
+
+
+@app.get("/api/workflows/{name}", response_model=StrukturaWorkflowu,
+         responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def struktura_workflow(
+    name: str,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.podglad)
+    return await workflowy_api.struktura(
+        s, k.tenant_id, project, name, bus.connected_runner_ids(), bus.zapytaj)
+
+
+@app.post("/api/workflows/{name}/validate", response_model=OdpowiedzWalidacji,
+          responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def waliduj_strukture_workflow(
+    name: str,
+    body: WalidacjaStruktury,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.podglad)
+    dane = body.model_dump()
+    return await workflowy_api.waliduj_strukture(
+        s, k.tenant_id, project, name, dane["kroki"], dane["pozycje"],
+        bus.connected_runner_ids(), bus.zapytaj)
+
+
+@app.put("/api/workflows/{name}/structure", response_model=OdpowiedzZapisuStruktury,
+         responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def zapisz_strukture_workflow(
+    name: str,
+    body: ZapisStruktury,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.edycja_definicji)
+    dane = body.model_dump()
+    return await workflowy_api.zapisz_strukture(
+        s, k.tenant_id, project, name, dane["kroki"], dane["pozycje"], dane["wersja"],
+        bus.connected_runner_ids(), bus.zapytaj)
 
 
 @app.post("/api/workflows/{name}/run", response_model=RunUtworzony,
