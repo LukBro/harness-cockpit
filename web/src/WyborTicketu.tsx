@@ -38,6 +38,8 @@ function LinkUstawien({ naUstawienia }: { naUstawienia?: () => void }) {
 // dotyczy tylko ticketow. Wynik niesie id projektu: odpowiedz o innym projekcie sie nie liczy.
 export function useListyProjektu(projektId: string, offline: boolean) {
   const [proba, setProba] = useState(0);
+  // Osobno od `proba`: odswiezenie po 409 podgladu nie przeladowuje workflow.
+  const [probaTicketow, setProbaTicketow] = useState(0);
   const [tickety, setTickety] = useState<{ projekt: string; skroty: SkrotTicketu[]; blokada: string | null; blad: boolean } | null>(null);
   const [workflowy, setWorkflowy] = useState<{ projekt: string; lista: WorkflowNaLiscie[]; blad: string | null } | null>(null);
   const [wybrany, wybierz] = useState("");
@@ -49,7 +51,9 @@ export function useListyProjektu(projektId: string, offline: boolean) {
     if (offline || projektId === "") return;
     let anulowano = false;
     const zapisz = (w: { skroty?: SkrotTicketu[]; blokada?: string; blad?: boolean }) => {
-      if (!anulowano) setTickety({ projekt: projektId, skroty: [], blokada: null, blad: false, ...w });
+      if (anulowano) return;
+      // Nieudane pobranie nie kasuje dobrej listy tego samego projektu.
+      setTickety((p) => ({ projekt: projektId, skroty: w.blad && p?.projekt === projektId ? p.skroty : [], blokada: null, blad: false, ...w }));
     };
     (async () => {
       try {
@@ -65,7 +69,7 @@ export function useListyProjektu(projektId: string, offline: boolean) {
     return () => {
       anulowano = true;
     };
-  }, [projektId, offline, proba]);
+  }, [projektId, offline, proba, probaTicketow]);
 
   // null = ladowanie.
   useEffect(() => {
@@ -106,6 +110,7 @@ export function useListyProjektu(projektId: string, offline: boolean) {
     brakWorkflow: wf !== null && dostepne.length === 0,
     wybierz,
     ponow: () => setProba((p) => p + 1),
+    odswiezTickety: () => setProbaTicketow((p) => p + 1),
   };
 }
 
@@ -164,8 +169,9 @@ export function WyborTicketu({
           if (anulowano) return;
           setBladPodgladu(opis);
           // 409 nie mówi, czy to brak tokenu: o blokadzie pola rozstrzyga ponownie pobrana lista.
-          // `listy` celowo poza zależnościami: `ponow` to nowa funkcja co render, efekt by się zapętlił.
-          if (r.status === 409) listy.ponow();
+          // `listy` celowo poza zależnościami: to nowy obiekt i nowe funkcje co render, efekt by się zapętlił.
+          // Nie `ponow`: przeładowałby workflow i skasował komunikat o nieudanym uruchomieniu.
+          if (r.status === 409) listy.odswiezTickety();
           return;
         }
         const dane: TicketPobrany = await r.json();
