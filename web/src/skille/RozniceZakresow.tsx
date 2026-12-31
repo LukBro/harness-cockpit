@@ -101,7 +101,7 @@ export function RozniceZakresow({
         </>
       )}
       <div className="flex flex-wrap gap-2">
-        <Przycisk wariant="drugorzedny" onClick={onAnuluj}>
+        <Przycisk wariant="drugorzedny" disabled={zajete} onClick={onAnuluj}>
           Anuluj
         </Przycisk>
         <Przycisk disabled={!gotowe || zajete} onClick={onPrzywroc}>

@@ -25,6 +25,9 @@ import pytest
 from playwright.sync_api import expect
 from ruamel.yaml import YAML
 
+from cockpit.services.skills import rozstrzygnij_rejestr
+from cockpit.services.workflow import wczytaj_workflow
+from cockpit.services.workflow_walidacja import waliduj_workflow
 from test_wybor_ticketu import (
     NAZWA_PROJEKTU,
     WORKFLOW,
@@ -699,6 +702,54 @@ def test_zmiana_produces_pokazuje_przed_zapisem_workflow_hotfix_i_tylko_te_ktore
     assert _braki_hotfixa(kokpit), "zasiew: po zapisie Hotfix mial przestac sie walidowac"
 
 
+def _plik_nowszy_niz_katalog(kokpit, w_katalogu: str, na_dysku: str) -> tuple[Path, bytes]:
+    """Katalog zna `implementuj` w wersji `w_katalogu`, a plik zmienil sie juz po odswiezeniu."""
+    _pisz(kokpit.repo, "implementuj", w_katalogu)
+    _workflowy_z_hotfixem(kokpit)
+    plik = _pisz(kokpit.repo, "implementuj", na_dysku)
+    return plik, plik.read_bytes()
+
+
+def test_usuniecie_artefaktu_dodanego_po_odswiezeniu_katalogu_ostrzega_o_hotfixie(kokpit):
+    plik, przed = _plik_nowszy_niz_katalog(kokpit, *(
+        _skill("implementuj", "Implementuj", "author", consumes=["plan.md"], produces=[artefakt])
+        for artefakt in ("stare.md", "zmiana.md")))
+    wpis = _lista_api(kokpit)["implementuj"]
+    assert (wpis["problem"], wpis["produces"]) == (None, ["stare.md"]), wpis
+    _wejdz(kokpit)
+    zapisy = _zapisy(kokpit.page)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+    expect(_pole(dialog, "Produkuje")).to_have_value("zmiana.md")    # formularz pokazuje dysk
+
+    _pole(dialog, "Produkuje").fill("inna.md")
+
+    _ma_ostrzezenie(dialog, PRZESTANA, "Hotfix")
+    expect(_ostrzezenie(dialog)).not_to_contain_text("Wydanie")
+    expect(_ostrzezenie(dialog)).not_to_contain_text(NIE_SPRAWDZONO)
+    assert zapisy == []
+    assert plik.read_bytes() == przed
+
+
+def test_zmiana_roli_na_recenzenta_porownuje_z_rola_z_pliku_a_nie_ze_starym_katalogiem(kokpit):
+    plik, przed = _plik_nowszy_niz_katalog(kokpit, *(
+        _skill("implementuj", "Implementuj", rola, consumes=["plan.md"], produces=["zmiana.md"],
+               needs=["smoke"])
+        for rola in ("reviewer", "author")))
+    wpis = _lista_api(kokpit)["implementuj"]
+    assert (wpis["problem"], wpis["role"], wpis["needs"]) == (None, "reviewer", ["smoke"]), wpis
+    _wejdz(kokpit)
+    zapisy = _zapisy(kokpit.page)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+    expect(_rola(dialog)).to_have_value("author")    # formularz pokazuje dysk
+
+    _rola(dialog).select_option(value="reviewer")
+
+    _ma_ostrzezenie(dialog, PRZESTANA, "Hotfix")
+    expect(_ostrzezenie(dialog)).not_to_contain_text(NIE_SPRAWDZONO)
+    assert zapisy == []
+    assert plik.read_bytes() == przed
+
+
 @pytest.mark.parametrize("status", [500, 409])
 def test_bez_listy_workflow_edytor_mowi_ze_wplywu_nie_sprawdzono(kokpit, status):
     _workflowy_z_hotfixem(kokpit)
@@ -770,6 +821,217 @@ def test_gdy_listy_skilli_nie_udalo_sie_pobrac_zaden_workflow_nie_jest_uznany_za
     expect(ostrzezenie).to_contain_text("Hotfix")
 
 
+def _ma_ostrzezenie(dialog, prefiks: str, nazwa: str) -> None:
+    """Nazwa workflow stoi w TYM zdaniu ostrzezenia, nie gdziekolwiek w regionie."""
+    expect(_ostrzezenie(dialog)).to_contain_text(
+        re.compile(rf"{re.escape(prefiks)}: [^.]*{nazwa}"), timeout=LIMIT_MS)
+
+
+PRZESTANA = "Po zapisie przestaną się walidować"
+
+
+def _problemy(kokpit, workflow: str) -> list[dict]:
+    return _api(kokpit, f"/api/workflows/{workflow}/validate?project={kokpit.projekt}")["problemy"]
+
+
+def _kody_u_runnera(kokpit, workflow: str) -> set[str]:
+    """Produkcyjny walidator na plikach z dysku, jak przy starcie runu: `/validate` kokpitu nie zna
+    `needs` skilli, wiec blad roli bez prawa zapisu widac dopiero tutaj."""
+    wczytany, _ = wczytaj_workflow(kokpit.repo / ".cockpit" / "workflows" / f"{workflow}.yaml")
+    rejestr = rozstrzygnij_rejestr(kokpit.repo, kokpit.dom)
+    return {p.kod for p in waliduj_workflow(wczytany, rejestr, kokpit.dom)}
+
+
+def test_zmiana_roli_na_recenzenta_przy_skillu_wymagajacym_capability_pokazuje_przed_zapisem_hotfix(
+    kokpit,
+):
+    _pisz(kokpit.repo, "implementuj", _skill(
+        "implementuj", "Implementuj", "author", consumes=["plan.md"], produces=["zmiana.md"],
+        needs=["smoke"]))
+    _workflowy_z_hotfixem(kokpit)
+    plik = _plik(kokpit.repo, "implementuj")
+    przed = plik.read_bytes()
+    _wejdz(kokpit)
+    zapisy = _zapisy(kokpit.page)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+
+    _rola(dialog).select_option(value="reviewer")
+
+    _ma_ostrzezenie(dialog, PRZESTANA, "Hotfix")
+    # author i reviewer maja ten sam tier: nie ma czego "nie sprawdzic"
+    expect(_ostrzezenie(dialog)).not_to_contain_text(NIE_SPRAWDZONO)
+    expect(_ostrzezenie(dialog)).not_to_contain_text(WORKFLOW)
+    assert zapisy == []
+    assert plik.read_bytes() == przed
+    _zapisz(kokpit.page, dialog, "PUT")
+    assert "capability_bez_uprawnien_roli" in _kody_u_runnera(kokpit, "Hotfix")
+
+
+def test_dopisanie_capability_recenzentowi_pokazuje_przed_zapisem_workflow_ktory_go_uzywa(kokpit):
+    _workflowy_z_hotfixem(kokpit)
+    plik = _plik(kokpit.repo, "sprawdz-zmiane")
+    przed = plik.read_bytes()
+    _wejdz(kokpit)
+    zapisy = _zapisy(kokpit.page)
+    dialog = _edytor(kokpit, "sprawdz-zmiane", "Sprawdź zmianę")
+
+    _pole(dialog, "Wymaga").fill("smoke")
+
+    _ma_ostrzezenie(dialog, PRZESTANA, "Hotfix")
+    expect(_ostrzezenie(dialog)).not_to_contain_text("Porzadki")    # tam recenzenta nie ma
+    assert zapisy == []
+    assert plik.read_bytes() == przed
+    _zapisz(kokpit.page, dialog, "PUT")
+    assert "capability_bez_uprawnien_roli" in _kody_u_runnera(kokpit, "Hotfix")
+
+
+def _workflow_notatki(kokpit) -> None:
+    """`Notatki`: za krokiem globalnego `zbierz` stoi konsument `notatki.md`."""
+    _pisz(kokpit.repo, "czytaj-notatki", _skill(
+        "czytaj-notatki", "Czytaj notatki", "reviewer", consumes=["notatki.md"],
+        produces=["streszczenie.md"]))
+    (kokpit.repo / ".cockpit" / "workflows" / "Notatki.yaml").write_text(
+        "name: Notatki\nsteps:\n  a: {skill: zbierz}\n"
+        "  b: {skill: czytaj-notatki, needs: [a]}\n")
+    _odswiez_katalog(kokpit)
+    assert not [p for p in _problemy(kokpit, "Notatki") if "notatki.md" in p["komunikat"]]
+
+
+def test_nowy_skill_o_identyfikatorze_globalnego_pokazuje_workflow_ktory_straci_artefakt(kokpit):
+    _workflowy_z_hotfixem(kokpit)
+    _workflow_notatki(kokpit)
+    _wejdz(kokpit)
+    zapisy = _zapisy(kokpit.page)
+    dialog = _nowy(kokpit)
+
+    _pole(dialog, "Identyfikator").fill("zbierz")
+    _pole(dialog, "Nazwa").fill("Zbierz po swojemu")
+    _rola(dialog).select_option(value="gatherer")    # ten sam tier co przeslaniany
+    _pole(dialog, "Produkuje").fill("inne.md")
+    _pole(dialog, "Brief").fill("Brief.")
+
+    _ma_ostrzezenie(dialog, PRZESTANA, "Notatki")
+    expect(_ostrzezenie(dialog)).not_to_contain_text("Hotfix")    # nikt tam nie czyta notatek
+    expect(_ostrzezenie(dialog)).not_to_contain_text(NIE_SPRAWDZONO)
+    assert zapisy == []
+    assert not _plik(kokpit.repo, "zbierz").exists()
+    _zapisz(kokpit.page, dialog, "POST")
+    assert [p for p in _problemy(kokpit, "Notatki") if "notatki.md" in p["komunikat"]]
+
+
+def test_duplikat_innego_skilla_o_identyfikatorze_globalnego_pokazuje_workflow_ktory_straci_artefakt(
+    kokpit,
+):
+    _workflow_notatki(kokpit)
+    _wejdz(kokpit)
+    zapisy = _zapisy(kokpit.page)
+    _przycisk(_edytor(kokpit, "implementuj", "Implementuj"), "Duplikuj").click()
+    dialog = kokpit.page.get_by_role("dialog", name="Nowy skill", exact=True)
+
+    # `Produkuje` zostaje jak w zrodle: liczy sie roznica wobec przeslanianego, nie wobec zrodla
+    _pole(dialog, "Identyfikator").fill("zbierz")
+    _rola(dialog).select_option(value="gatherer")
+
+    _ma_ostrzezenie(dialog, PRZESTANA, "Notatki")
+    expect(_ostrzezenie(dialog)).not_to_contain_text(NIE_SPRAWDZONO)
+    assert zapisy == []
+    assert not _plik(kokpit.repo, "zbierz").exists()
+    _zapisz(kokpit.page, dialog, "POST")
+    assert [p for p in _problemy(kokpit, "Notatki") if "notatki.md" in p["komunikat"]]
+
+
+def test_zmiana_tieru_roli_przy_kroku_z_wpisanym_tierem_to_nie_sprawdzono_a_nie_czysto(kokpit):
+    (kokpit.repo / ".cockpit" / "workflows" / "Tierowy.yaml").write_text(
+        "name: Tierowy\nsteps:\n  a: {skill: implementuj, tier: judgment}\n")
+    _odswiez_katalog(kokpit)
+    struktura = _api(kokpit, f"/api/workflows/Tierowy?project={kokpit.projekt}")
+    assert struktura["niepoprawne"] == [] and len(struktura["kroki"]) == 1, struktura
+    assert not any("tier" in p["komunikat"] for p in _problemy(kokpit, "Tierowy"))
+    _wejdz(kokpit)
+    zapisy = _zapisy(kokpit.page)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+
+    _rola(dialog).select_option(value="executor")
+
+    _ma_ostrzezenie(dialog, NIE_SPRAWDZONO, "Tierowy")
+    expect(_ostrzezenie(dialog)).not_to_contain_text("Żaden workflow")
+    assert zapisy == []
+    _zapisz(kokpit.page, dialog, "PUT")
+    assert any("tier" in p["komunikat"] for p in _problemy(kokpit, "Tierowy"))
+
+
+# ----------------------------------------------- komentarze wokol podmienianych pol i podpowiedzi
+
+def _zasiej_implementuj(kokpit, wiersze: str, nazwa: str) -> tuple[Path, bytes]:
+    plik = _pisz(kokpit.repo, "implementuj",
+                 "---\nid: implementuj\n" + wiersze + "---\nBrief.\n")
+    _odswiez_katalog(kokpit)
+    wpis = _lista_api(kokpit)["implementuj"]
+    assert (wpis["problem"], wpis["name"]) == (None, nazwa), wpis
+    return plik, plik.read_bytes()
+
+
+@pytest.mark.parametrize(("nazwa_yaml", "w_katalogu", "w_polu"), [
+    (">-\n    Długa\n    nazwa\n", "Długa nazwa", "Długa nazwa"),
+    # pusta linia na poczatku nalezy do nazwy; jednoliniowe pole przegladarki jej nie pokazuje
+    (">-\n\n    Długa\n", "\nDługa", "Długa"),
+], ids=["dwie_linie", "pusta_linia_na_poczatku"])
+def test_komentarz_pod_nazwa_w_kilku_liniach_plytszy_niz_jej_tresc_nie_ginie_po_cichu(
+    kokpit, nazwa_yaml, w_katalogu, w_polu,
+):
+    plik, przed = _zasiej_implementuj(
+        kokpit,
+        f"name: {nazwa_yaml}  # uwaga\nrole: author\nproduces: [zmiana.md]\n",
+        w_katalogu)
+    _wejdz(kokpit)
+    dialog = _edytor(kokpit, "implementuj", w_polu)
+    zapisy = _zapisy(kokpit.page)
+
+    _pole(dialog, "Nazwa").fill("Krótka")
+    _przycisk(dialog, "Zapisz").click()
+
+    expect(dialog).to_contain_text(
+        "Nie potrafię bezpiecznie zmienić pola „name”", timeout=LIMIT_MS)
+    kokpit.page.wait_for_timeout(500)    # czas na ewentualny, bledny zapis
+    assert zapisy == []
+    assert plik.read_bytes() == przed
+
+
+def test_krzyzyk_bedacy_trescia_nazwy_w_kilku_liniach_nie_blokuje_zapisu(kokpit):
+    plik, przed = _zasiej_implementuj(
+        kokpit, "name: >-\n  Plan\n  # 2\nrole: author\nproduces: [zmiana.md]\n", "Plan # 2")
+    _wejdz(kokpit)
+    dialog = _edytor(kokpit, "implementuj", "Plan # 2")
+
+    _pole(dialog, "Nazwa").fill("Krótka")
+    _zapisz(kokpit.page, dialog, "PUT")
+
+    assert plik.read_bytes() == przed.replace(
+        "name: >-\n  Plan\n  # 2\n".encode(), "name: Krótka\n".encode())
+
+
+def test_komentarz_w_linii_klucza_nad_lista_w_bloku_zostaje_po_zmianie_listy(kokpit):
+    plik, przed = _zasiej_implementuj(
+        kokpit, "name: Implementuj\nrole: author\nproduces:   # opis\n  - zmiana.md\n",
+        "Implementuj")
+    _wejdz(kokpit)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+
+    _pole(dialog, "Produkuje").fill("inna.md")
+    _zapisz(kokpit.page, dialog, "PUT")
+
+    assert plik.read_bytes() == przed.replace(
+        b"produces:   # opis\n  - zmiana.md\n", b"produces: [inna.md]   # opis\n")
+
+
+def test_pole_wymaga_podpowiada_capabilities_zdefiniowane_w_projekcie(kokpit):
+    _wejdz(kokpit)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+
+    expect(_pole(dialog, "Wymaga")).to_have_accessible_description(
+        re.compile(r"\bsmoke\b"), timeout=LIMIT_MS)
+
+
 # ------------------------------------------------------------------------------------ usun
 
 @pytest.mark.parametrize(("skill_id", "nazwa", "w_domu"), [
@@ -794,6 +1056,36 @@ def test_usuniecie_skilla_nastepuje_dopiero_po_potwierdzeniu(kokpit, skill_id, n
 
     expect(_kafelek(kokpit.page, skill_id)).to_have_count(0, timeout=LIMIT_MS)
     assert not plik.exists()
+
+
+@pytest.mark.parametrize(("skill_id", "nazwa", "otworz", "tytul", "potwierdz"), [
+    ("implementuj", "Implementuj", "Usuń", "Usunąć skill implementuj?", "Usuń skill"),
+    ("ocen-plan", "Oceń plan repozytorium", "Przywróć globalny",
+     "Przywrócić globalny skill ocen-plan?", PRZYWROC),
+], ids=["usun", "przywroc_globalny"])
+def test_w_trakcie_wyslanego_usuwania_nie_da_sie_kliknac_anuluj(
+    kokpit, skill_id, nazwa, otworz, tytul, potwierdz,
+):
+    _wejdz(kokpit)
+    page = kokpit.page
+    dialog = _edytor(kokpit, skill_id, nazwa)
+    _przycisk(dialog, otworz).click()
+    potwierdzenie = dialog.get_by_role("alertdialog", name=tytul, exact=True)
+    expect(_przycisk(potwierdzenie, potwierdz)).to_be_enabled(timeout=LIMIT_MS)
+    anuluj = _przycisk(potwierdzenie, "Anuluj")
+    expect(anuluj).to_be_enabled()
+    # tylko DELETE: odczyty maja `scope=global` albo sa bez `scope`
+    wstrzymane, pusc = _wstrzymaj(
+        page, re.compile(rf"/api/skills/{skill_id}\?[^#]*scope=project"))
+
+    _przycisk(potwierdzenie, potwierdz).click()
+    _poczekaj_na_zadanie(page, wstrzymane)
+
+    expect(anuluj).to_be_disabled(timeout=LIMIT_MS)
+    assert _plik(kokpit.repo, skill_id).is_file()
+    pusc()
+    expect(page.get_by_role("dialog")).to_have_count(0, timeout=LIMIT_MS)
+    assert not _plik(kokpit.repo, skill_id).exists()
 
 
 # ------------------------------------------------------------------------ przywroc globalny

@@ -70,7 +70,7 @@ async def _obsluz_blad_dziedziny(_: Request, exc: BladDziedziny) -> JSONResponse
     kod = next((KODY_BLEDOW[k] for k in type(exc).__mro__ if k in KODY_BLEDOW), None)
     if kod is None:
         return _blad_wewnetrzny(exc)  # blad bez wpisu: nigdy str(exc), nigdy 400
-    tresc: dict[str, object] = {"detail": str(exc)}
+    tresc: dict[str, object] = {"detail": _bezpieczne_dla_json(str(exc))}
     aktywny_run_id = getattr(exc, "aktywny_run_id", None)
     if aktywny_run_id is not None:
         tresc["aktywny_run_id"] = aktywny_run_id  # HAR-58: front pokazuje, ktory run trwa

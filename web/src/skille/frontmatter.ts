@@ -39,7 +39,11 @@ export function zmienFrontmatter(fm: string, zmiany: Zmiany): { tekst: string } 
     // Komentarz w bloku albo domkniecie poza nim: podmiana by je zgubila lub osierocila.
     const zKomentarzem = (l: string) => /(^|\s)#/.test(l);
     const skalarBlokowy = /^\s*[|>]/.test(reszta); // tam `#` w bloku to tresc
-    const zgubiKomentarz = blok.length > 0 && ((!kolekcja && zKomentarzem(reszta)) || (!skalarBlokowy && blok.some(zKomentarzem)));
+    // W skalarze blokowym komentarzem jest linia z `#` plytsza niz pierwsza niepusta linia bloku.
+    const wciecie = (l: string) => l.length - l.trimStart().length;
+    const tresc = wciecie(blok.find((l) => l.trim() !== "") ?? "");
+    const komentarzWBloku = blok.some(skalarBlokowy ? (l) => /^\s*#/.test(l) && wciecie(l) < tresc : zKomentarzem);
+    const zgubiKomentarz = blok.length > 0 && ((!kolekcja && zKomentarzem(reszta)) || komentarzWBloku);
     if (zgubiKomentarz || (nastepna !== undefined && (dalszy(nastepna) || /^[\]}]/.test(nastepna)))) {
       return { klucz };
     }

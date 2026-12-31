@@ -158,9 +158,13 @@ function Formularz({
   const lokalny = skill?.sciezka.startsWith(".cockpit/skills/") ?? false;
   const nadpisany = skill?.zakres === "nadpisany";
 
-  const zmienioneArtefakty = skill !== undefined && (pola.consumes !== wzor.baza.consumes || pola.produces !== wzor.baza.produces);
-  const workflowy = useWorkflowy(projektId, skill !== undefined);
-  const sprawdzam = zmienioneArtefakty && workflowy === "ladowanie";
+  // Nowy skill i duplikat przeslaniaja wpis o tym samym id; bez listy nie wiadomo, czy taki jest.
+  const idCelu = skill ? skill.id : id.trim();
+  const ostrzegac = skill
+    ? pola.rola !== wzor.baza.rola || (["consumes", "produces", "needs"] as const).some((k) => pola[k] !== wzor.baza[k])
+    : idCelu !== "" && (skille === null || skille.some((s) => s.id === idCelu));
+  const workflowy = useWorkflowy(projektId);
+  const sprawdzam = ostrzegac && workflowy === "ladowanie";
 
   const brakujace = capabilities === null ? [] : lista(pola.needs).filter((n) => !Object.hasOwn(capabilities, n));
 
@@ -236,7 +240,7 @@ function Formularz({
       <PoleRoli role={role} rola={rola} profil={profil} onZmiana={ustaw("rola")} />
       <Pole nazwa="Konsumuje" wartosc={pola.consumes} onZmiana={ustaw("consumes")} podpowiedz="Artefakty po przecinku." />
       <Pole nazwa="Produkuje" wartosc={pola.produces} onZmiana={ustaw("produces")} podpowiedz="Artefakty po przecinku." blad={brakProduces ? BRAK_PRODUCES : null} />
-      <Pole nazwa="Wymaga" wartosc={pola.needs} onZmiana={ustaw("needs")} podpowiedz="Capabilities projektu po przecinku." />
+      <Pole nazwa="Wymaga" wartosc={pola.needs} onZmiana={ustaw("needs")} podpowiedz={podpowiedzWymaga(capabilities)} />
       {brakujace.length > 0 && (
         <RamkaOstrzezenia>
           W projekcie {brakujace.map((n) => `brak ${n}`).join(", ")}. Uzupełnij capabilities w .cockpit/project.yaml.
@@ -247,9 +251,7 @@ function Formularz({
         <div className="mb-1">Brief</div>
         <Brief poczatek={wzor.brief} onZmiana={setBrief} />
       </div>
-      {zmienioneArtefakty && (
-        <OstrzezenieWorkflow workflowy={workflowy} skille={skille} skillId={skill.id} przed={wzor.baza} po={pola} />
-      )}
+      {ostrzegac && <OstrzezenieWorkflow workflowy={workflowy} skille={skille} role={role} skillId={idCelu} baza={skill && wzor.baza} po={{ ...pola, rola }} />}
       {blad !== null && <StanBledu>{blad}</StanBledu>}
       {powod !== null && (
         <p id={idPowodu} className="m-0 text-muted">
@@ -301,7 +303,7 @@ function Formularz({
             Plik {skill.sciezka} zostanie usunięty{skill.zakres === "globalny" && " i zniknie ze wszystkich projektów tego runnera"}. Nie da się tego cofnąć z kokpitu.
           </p>
           <div className="flex gap-2">
-            <Przycisk wariant="drugorzedny" onClick={() => setPotwierdzenie(null)}>
+            <Przycisk wariant="drugorzedny" disabled={zajete} onClick={() => setPotwierdzenie(null)}>
               Anuluj
             </Przycisk>
             <Przycisk disabled={zajete} onClick={() => usun(skill.zakres === "globalny" ? "global" : "project")}>
@@ -321,6 +323,12 @@ function Formularz({
       )}
     </div>
   );
+}
+
+function podpowiedzWymaga(capabilities: Record<string, string> | null) {
+  if (capabilities === null) return "Capabilities po przecinku. Nie odczytano capabilities projektu.";
+  const nazwy = Object.keys(capabilities);
+  return nazwy.length > 0 ? `Capabilities projektu po przecinku: ${nazwy.join(", ")}.` : "Projekt nie ma zdefiniowanych capabilities.";
 }
 
 // Opis i blad poza <label>: nazwa dostepna pola to sama etykieta.
@@ -407,10 +415,9 @@ type Workflow = { nazwa: string; struktura: StrukturaWorkflowu | null };
 type Workflowy = Workflow[] | "ladowanie" | "blad";
 
 // Pobierane przy otwarciu edytora, zeby wynik byl gotowy przed zapisem.
-function useWorkflowy(projektId: string, potrzebne: boolean): Workflowy {
+function useWorkflowy(projektId: string): Workflowy {
   const [wynik, setWynik] = useState<Workflowy>("ladowanie");
   useEffect(() => {
-    if (!potrzebne) return;
     let anulowano = false;
     const projekt = `?project=${encodeURIComponent(projektId)}`;
     (async () => {
@@ -428,7 +435,7 @@ function useWorkflowy(projektId: string, potrzebne: boolean): Workflowy {
     return () => {
       anulowano = true;
     };
-  }, [projektId, potrzebne]);
+  }, [projektId]);
   return wynik;
 }
 
@@ -462,28 +469,44 @@ function braki(kroki: KrokStruktury[], artefakty: (k: KrokStruktury) => Artefakt
   });
 }
 
-function OstrzezenieWorkflow({ workflowy, skille, skillId, przed, po }: { workflowy: Workflowy; skille: SkillNaLiscie[] | null; skillId: string; przed: Pola; po: Pola }) {
+function OstrzezenieWorkflow({ workflowy, skille, role, skillId, baza, po }: { workflowy: Workflowy; skille: SkillNaLiscie[] | null; role: Role; skillId: string; baza?: Pola; po: Pola }) {
+  const profil = (rola: string | null | undefined) => (Array.isArray(role) ? role.find((r) => r.rola === rola) : undefined);
   function tresc() {
     if (workflowy === "ladowanie") return <p className="m-0 text-muted">Sprawdzam wpływ na workflow…</p>;
     if (workflowy === "blad") return <RamkaOstrzezenia>{NIE_SPRAWDZONO}: nie udało się pobrać listy workflow.</RamkaOstrzezenia>;
     const rejestr = new Map(skille?.map((s) => [s.id, s]));
+    // "Przed" istniejacego skilla to plik z formularza (`baza`), bo lista bywa nieswieza;
+    // nowego i duplikatu to wpis listy o docelowym id: to jego przesloni zapis.
+    const przed = baza
+      ? { role: baza.rola, consumes: lista(baza.consumes), produces: lista(baza.produces), needs: lista(baza.needs) }
+      : rejestr.get(skillId);
+    const profilPrzed = profil(przed?.role);
+    const profilPo = profil(po.rola);
+    // Rola bez prawa zapisu nie ma Basha, wiec skill z `needs` psuje krok (workflow_walidacja.py).
+    const bezBasha = (needs: string[], p: RolaZProfilem | undefined) => needs.length > 0 && p !== undefined && !p.zapis;
     const zepsute: string[] = [];
     const niesprawdzone: string[] = [];
     for (const { nazwa, struktura } of workflowy) {
       // Skill spoza rejestru albo z problemem: jego artefaktow nie znamy.
-      const nieznany = (k: KrokStruktury) => !!k.skill && k.skill !== skillId && (!rejestr.has(k.skill) || rejestr.get(k.skill)!.problem != null);
+      const nieznany = (k: KrokStruktury) => !!k.skill && (!rejestr.has(k.skill) || rejestr.get(k.skill)!.problem != null);
       if (skille === null || !struktura || struktura.niepoprawne.length > 0 || struktura.kroki.length === 0 || struktura.kroki.some(nieznany)) {
         niesprawdzone.push(nazwa);
         continue;
       }
-      const z = (edytowany: Pola) => (k: KrokStruktury): Artefakty => {
+      // Workflow bez tego skilla nie zmienia sie od zapisu.
+      if (!struktura.kroki.some((k) => k.skill === skillId)) continue;
+      const z = (edytowany: Artefakty) => (k: KrokStruktury): Artefakty => {
         if (!k.skill) return systemowy(k);
-        if (k.skill === skillId) return { consumes: lista(edytowany.consumes), produces: lista(edytowany.produces) };
+        if (k.skill === skillId) return edytowany;
         const s = rejestr.get(k.skill);
         return { consumes: s?.consumes ?? [], produces: s?.produces ?? [] };
       };
-      const byly = new Set(braki(struktura.kroki, z(przed)));
-      if (braki(struktura.kroki, z(po)).some((b) => !byly.has(b))) zepsute.push(nazwa);
+      const byly = new Set(braki(struktura.kroki, z({ consumes: przed?.consumes ?? [], produces: przed?.produces ?? [] })));
+      const nowe = braki(struktura.kroki, z({ consumes: lista(po.consumes), produces: lista(po.produces) }));
+      const stracilBasha = bezBasha(lista(po.needs), profilPo) && !bezBasha(przed?.needs ?? [], profilPrzed);
+      if (nowe.some((b) => !byly.has(b)) || (przed?.needs != null && stracilBasha)) zepsute.push(nazwa);
+      // Struktura kroku nie niesie `tier`, wiec zmiany tieru nie ma z czym porownac.
+      if (przed?.needs == null || !profilPrzed || !profilPo || profilPrzed.tier !== profilPo.tier) niesprawdzone.push(nazwa);
     }
     return (
       <>
@@ -493,7 +516,7 @@ function OstrzezenieWorkflow({ workflowy, skille, skillId, przed, po }: { workfl
             {NIE_SPRAWDZONO}: {niesprawdzone.join(", ")}.
           </RamkaOstrzezenia>
         )}
-        {zepsute.length === 0 && niesprawdzone.length === 0 && <p className="m-0 text-muted">Żaden workflow tego projektu nie straci artefaktu.</p>}
+        {zepsute.length === 0 && niesprawdzone.length === 0 && <p className="m-0 text-muted">Żaden workflow tego projektu nie straci artefaktu ani nie zyska capability w roli bez prawa zapisu.</p>}
       </>
     );
   }

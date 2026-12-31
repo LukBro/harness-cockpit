@@ -163,6 +163,17 @@ ZLE_PLIKI_GLOBALNE = {
     # parser przyjmuje samotny surogat, ale odpowiedzi JSON nie da sie z nim zapisac
     "samotny_surogat_w_produces": (
         '---\nid: x\nname: X\nrole: author\nproduces: ["\\ud800"]\n---\nB\n'),
+    # surogat trafia do tekstu bledu parsera, a nie do pol skilla
+    "samotny_surogat_w_nazwie_roli": '---\nid: x\nname: X\nrole: "\\ud800"\n---\nB\n',
+    "samotny_surogat_w_id": '---\nid: "\\ud800"\nname: X\nrole: author\n---\nB\n',
+    "samotny_surogat_w_kluczu_werdyktu": (
+        '---\nid: x\nname: X\nrole: reviewer\nproduces: [a.md]\n'
+        'verdict: {pass: [OK], "\\ud800": 1}\n---\nB\n'),
+    "samotny_surogat_we_wspolnej_wartosci_pass_i_fail": (
+        '---\nid: x\nname: X\nrole: reviewer\nproduces: [a.md]\n'
+        'verdict: {pass: ["\\ud800"], fail: ["\\ud800"]}\n---\nB\n'),
+    "samotny_surogat_w_jednym_z_dwoch_artefaktow_recenzenta": (
+        '---\nid: x\nname: X\nrole: reviewer\nproduces: ["\\ud800", b.md]\n---\nB\n'),
 }
 
 
