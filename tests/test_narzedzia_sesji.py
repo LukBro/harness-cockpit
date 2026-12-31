@@ -154,6 +154,27 @@ def test_drugi_przechodzi():
     pass
 """
 LIMIT_BEZ_POSTEPU = 10.0
+PLIK_DWA_WOLNE = """
+import time
+
+
+def test_pierwszy_wolny():
+    time.sleep(6)
+
+
+def test_drugi_wolny():
+    time.sleep(6)
+"""
+PLIK_WIELE_KROTKICH = """
+import time
+
+import pytest
+
+
+@pytest.mark.parametrize("numer", range(14))
+def test_krotki(numer):
+    time.sleep(1)
+"""
 
 
 def _testy(
@@ -178,6 +199,67 @@ def test_wiszacy_test_konczy_przebieg_kodem_2_w_limicie_i_podaje_swoj_node_id(tm
     assert any(w.endswith("testy.py: brak postepu przez 10 s - przerywam przebieg") for w in linie)
     assert any(wiersz.startswith("zawieszenie: ") and wiersz.endswith("test_przyklad.py::test_wisi") for wiersz in linie)
     assert [wiersz for wiersz in linie if wiersz.startswith("zawieszenie:")] == [wiersz for wiersz in linie if wiersz.endswith("::test_wisi")]
+
+
+def test_zawieszony_test_jest_nazwany_w_logu_zanim_przebieg_zostanie_przerwany(tmp_path):
+    kod, wyjscie, _ = _testy(
+        tmp_path, PLIK_WISI, "--wypis-po", "3", "--bez-postepu", str(LIMIT_BEZ_POSTEPU), "-q"
+    )
+    assert kod == 2
+    linie = wyjscie.splitlines()
+    nazwany = [i for i, w in enumerate(linie) if w.startswith("w toku: ") and w.endswith("::test_wisi")]
+    przerwanie = next(i for i, w in enumerate(linie) if w.endswith("przerywam przebieg"))
+    assert len(nazwany) == 1
+    assert nazwany[0] < przerwanie
+
+
+def test_dluga_cisza_nazywa_test_w_toku_raz_na_kazda_cisze_i_nie_przerywa_przebiegu(tmp_path):
+    kod, wyjscie, _ = _testy(tmp_path, PLIK_DWA_WOLNE, "--wypis-po", "3", "-q")
+    assert kod == 0
+    assert "2 passed" in wyjscie
+    nazwane = [w.rsplit("::", 1)[1] for w in wyjscie.splitlines() if w.startswith("w toku: ") and "::" in w]
+    assert nazwane == ["test_pierwszy_wolny", "test_drugi_wolny"]
+
+
+def test_przebieg_z_regularnym_postepem_dluzszy_niz_prog_nie_wypisuje_testow_w_toku(tmp_path):
+    kod, wyjscie, _ = _testy(tmp_path, PLIK_WIELE_KROTKICH, "--wypis-po", "10", "-q")
+    assert kod == 0
+    assert "14 passed" in wyjscie
+    # linia "brak testu" przy wolnym starcie pytesta jest poprawna, wiec liczymy tylko node id
+    assert not [w for w in wyjscie.splitlines() if w.startswith("w toku: ") and "::" in w]
+
+
+def test_zawieszenie_przy_zbieraniu_testow_wypisuje_ze_zaden_test_nie_jest_w_toku(tmp_path):
+    kod, wyjscie, _ = _testy(
+        tmp_path, "import threading\n\nthreading.Event().wait()\n",
+        "--wypis-po", "3", "--bez-postepu", str(LIMIT_BEZ_POSTEPU), "-q",
+    )
+    assert kod == 2
+    assert "w toku: brak testu (zbieranie testow albo fixture poza testem)" in wyjscie.splitlines()
+
+
+def test_bez_podanego_progu_przebieg_jak_w_ci_wypisuje_testy_w_toku_po_120_sekundach(monkeypatch):
+    progi = []
+
+    def atrapa(*_argumenty, **_nazwane):
+        progi.append(testy_py._WYPIS_PO)
+        return 0
+
+    monkeypatch.setattr(testy_py, "uruchom", atrapa)
+    monkeypatch.setattr(testy_py, "_WYPIS_PO", None)
+    stary = signal.getsignal(signal.SIGTERM)
+    try:
+        kod = testy_py.main(["--bez-postepu", "600", "-q", "-n", "4"])
+    finally:
+        signal.signal(signal.SIGTERM, stary)
+    assert kod == 0
+    assert progi == [120.0]
+
+
+def test_zerowy_prog_wypisu_testow_w_toku_jest_odrzucany_z_nazwa_opcji(capsys):
+    with pytest.raises(SystemExit):
+        testy_py.main(["--wypis-po", "0", "-q"])
+    assert "--wypis-po musi byc" in capsys.readouterr().err
 
 
 def test_wiszacy_test_ignorujacy_sigterm_jest_dobijany_sigkillem_a_przebieg_konczy_sie_kodem_2(tmp_path):
@@ -217,8 +299,11 @@ def test_zostawia_potomka():
 
 
 def test_wiszacy_test_pod_xdist_tez_konczy_przebieg_kodem_2_z_node_id(tmp_path):
-    kod, wyjscie, _ = _testy(tmp_path, PLIK_WISI, "--bez-postepu", "75", "-q", "-n", "2", limit_testu=200.0)
+    kod, wyjscie, _ = _testy(
+        tmp_path, PLIK_WISI, "--bez-postepu", "75", "--wypis-po", "30", "-q", "-n", "2", limit_testu=200.0
+    )
     assert kod == 2
+    assert any(w.startswith("w toku: ") and w.endswith("::test_wisi") for w in wyjscie.splitlines())
     zawieszenia = [w for w in wyjscie.splitlines() if w.startswith("zawieszenie:")]
     # node id jest wzgledem wspolnego przodka rootdir i tmp_path: pod /private/tmp (worktree sesji,
     # mutmut) dostaje prefiks katalogu, wiec sprawdzamy jedna linie z nazwa pliku i testu na koncu
