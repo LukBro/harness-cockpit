@@ -39,6 +39,9 @@ ZDROWY = {
     "runner_online": "tak", "claude": "tak", "capability:test": "tak",
     "integracja_ticketowa": "tak", "skille": "tak", "hooki": "tak",
 }
+# tagi, na ktorych parser rzuca KeyError, AttributeError i IndexError
+ZLE_TAGI = ("!!bool x", "!!set x", "!!int 0b")
+ZLE_TAGI_IDS = ("tag_bool_z_napisem", "tag_zbioru_z_napisem", "liczba_bez_cyfr")
 EMAIL = "ktos@example.com"
 ORGANIZACJA = "Tajna Organizacja"
 SCIEZKA_W_WYJSCIU = "/home/ktos/.claude/credentials"
@@ -340,7 +343,16 @@ async def test_projekt_bez_komend_ma_jeden_niesprawdzony_warunek_o_komendach(zdr
     lambda plik: plik.write_text("capabilities: [\n", encoding="utf-8"),
     lambda plik: plik.write_text(
         "&r {capabilities: {test: ls}, tickets: {x: *r}}\n", encoding="utf-8"),
-], ids=["brak_pliku", "zly_yaml", "yaml_odwolujacy_sie_do_siebie"])
+    *[lambda plik, tag=tag: plik.write_text(
+        f"stack: {tag}\ncapabilities:\n  test: 'true'\n", encoding="utf-8") for tag in ZLE_TAGI],
+    # sekwencja ucieczki YAML dajaca samotny surogat - w pliku sam ASCII
+    *[lambda plik, tresc=tresc: plik.write_text(tresc, encoding="utf-8") for tresc in (
+        r'capabilities: {test: "\ud800"}',
+        r'capabilities: {"\ud800": ls}',
+        r'stack: ["\ud800"]',
+    )],
+], ids=["brak_pliku", "zly_yaml", "yaml_odwolujacy_sie_do_siebie", *ZLE_TAGI_IDS,
+        "surogat_w_komendzie", "surogat_w_nazwie", "surogat_w_stosie"])
 async def test_brak_albo_zepsuty_project_yaml_to_niesprawdzone_komendy_a_nie_blad_listy(
     zdrowy, zepsuj,
 ):
@@ -421,6 +433,33 @@ async def test_zepsuty_skill_to_warunek_niesprawdzony(zdrowy):
     katalog = zdrowy.korzen / ".cockpit" / "skills" / "zepsuty"
     katalog.mkdir(parents=True)
     (katalog / "SKILL.md").write_text("---\nid: zepsuty\nname: [\n---\n", encoding="utf-8")
+
+    assert await _stany(zdrowy) == {**ZDROWY, "skille": "nie_sprawdzono"}
+
+
+@pytest.mark.parametrize("zrodlo", [".cockpit/skills", ".claude/skills"])
+@pytest.mark.parametrize("tag", ZLE_TAGI, ids=ZLE_TAGI_IDS)
+async def test_skill_ze_zlym_tagiem_yaml_w_naglowku_to_skille_niesprawdzone_a_nie_blad_listy(
+    zdrowy, zrodlo, tag,
+):
+    plik = zdrowy.korzen / zrodlo / "zly" / "SKILL.md"
+    plik.parent.mkdir(parents=True)
+    plik.write_text(
+        f"---\nid: zly\nname: zly\nrole: author\nopis: {tag}\n---\nBrief.\n", encoding="utf-8")
+
+    assert await _stany(zdrowy) == {**ZDROWY, "skille": "nie_sprawdzono"}
+
+
+@pytest.mark.parametrize("naglowek", [
+    r'id: "\ud800"' + "\nrole: author",
+    "id: zly\n" + r'role: "\ud800"',
+], ids=["id", "rola"])
+async def test_skill_z_naglowkiem_nie_do_zapisania_to_skille_niesprawdzone_a_nie_blad_listy(
+    zdrowy, naglowek,
+):
+    plik = zdrowy.korzen / ".cockpit" / "skills" / "zly" / "SKILL.md"
+    plik.parent.mkdir(parents=True)
+    plik.write_text(f"---\n{naglowek}\nname: zly\n---\nBrief.\n", encoding="utf-8")
 
     assert await _stany(zdrowy) == {**ZDROWY, "skille": "nie_sprawdzono"}
 
@@ -516,6 +555,29 @@ async def test_projekt_z_samymi_blednymi_komendami_nie_udaje_ze_nie_ma_zadnych(z
 
     assert stany["capability:zepsuta"] == "nie_sprawdzono"
     assert "capabilities" not in stany
+
+
+async def test_bledna_komenda_o_nazwie_nie_do_zapisania_jest_na_liscie_z_nazwa_zapisana_zastepczo(
+    zdrowy,
+):
+    zdrowy.plik.write_text(r'capabilities: {"\ud800": ""}', encoding="utf-8")
+
+    stany = await _stany(zdrowy)
+
+    assert stany[r"capability:\ud800"] == "nie_sprawdzono"
+    assert "capabilities" not in stany
+
+
+@pytest.mark.parametrize("tresc", [
+    r'capabilities: {!!str "\ud800": ""}',
+    r'capabilities: {!x "\ud800": ls}',
+], ids=["tag_napisu", "tag_wlasny"])
+async def test_komenda_o_otagowanej_nazwie_nie_do_zapisania_nie_przewraca_listy(zdrowy, tresc):
+    zdrowy.plik.write_text(tresc, encoding="utf-8")
+
+    stany = await _stany(zdrowy)
+
+    assert stany[r"capability:\ud800"] == "nie_sprawdzono"
 
 
 # --- odpornosc: blad jednego zapytania nie przewraca listy ------------------------------------------
@@ -644,6 +706,22 @@ async def test_bez_czytelnej_listy_pominietych_skilli_warunek_o_skillach_jest_ni
             "frontmatter": 'id: testuje\nname: testuje\nrole: author\nneeds: ["test"]'}]}]}}
 
     assert await _stany(zdrowy) == {**ZDROWY, "skille": stan}
+
+
+async def test_wiszace_dowiazanie_poza_zakres_nie_jest_liczone_jako_pominiety_skill(zdrowy):
+    katalog = zdrowy.korzen / ".cockpit" / "skills" / "wiszacy"
+    katalog.mkdir()
+    (katalog / "SKILL.md").symlink_to(zdrowy.korzen.parent / "nie-ma" / "SKILL.md")
+
+    assert await _stany(zdrowy) == ZDROWY
+    assert _pominiete_od_runnera(zdrowy) == []
+
+
+async def test_katalog_o_nazwie_pliku_skilla_nie_jest_liczony_jako_pominiety_skill(zdrowy):
+    (zdrowy.korzen / ".cockpit" / "skills" / "notatki" / "SKILL.md").mkdir(parents=True)
+
+    assert await _stany(zdrowy) == ZDROWY
+    assert _pominiete_od_runnera(zdrowy) == []
 
 
 # --- rework: data dowodu dzialania hookow ----------------------------------------------------------

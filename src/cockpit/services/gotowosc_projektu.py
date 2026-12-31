@@ -79,7 +79,12 @@ async def sprawdz_komende(
 # --- warunki gotowosci ---------------------------------------------------------------------------
 
 def _warunek(warunek: str, stan: str, powod: str | None = None) -> dict:
-    return {"warunek": warunek, "stan": stan, "powod": powod}
+    # nazwy i powody pochodza z plikow uzytkownika; samotny surogat wywrocilby kodowanie JSON
+    def bezpieczny(t: str) -> str:
+        return t.encode("utf-8", "backslashreplace").decode("utf-8")
+
+    return {"warunek": bezpieczny(warunek), "stan": stan,
+            "powod": None if powod is None else bezpieczny(powod)}
 
 
 async def _claude(runner_id: str, wyslij: Wyslij) -> dict:

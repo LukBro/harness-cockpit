@@ -1106,6 +1106,24 @@ async def test_nieczytelny_plik_konfiguracji_zglasza_zla_konfiguracje_z_prefikse
     assert odp["blad"].startswith(".cockpit/project.yaml: niepoprawny YAML")
 
 
+@pytest.mark.parametrize(
+    "tag", ["!!bool x", "!!set x", "!!int 0b", "!!int x"],
+    ids=["tag_bool_z_napisem", "tag_zbioru_z_napisem", "liczba_bez_cyfr", "liczba_z_liter"],
+)
+async def test_zly_tag_w_pliku_konfiguracji_to_zla_konfiguracja_przy_liscie_ticketow(
+    projekt, monkeypatch, tag,
+):
+    _pisz_tekst(projekt, f"stack: {tag}\ntickets:\n  source: linear\n")
+    dostawca = _podlacz(monkeypatch, _linear)
+
+    odp = await _op("ticket_lista", projekt)
+
+    assert odp["ok"] is False
+    assert odp["kod"] == "zla_konfiguracja"
+    assert odp["blad"].startswith(".cockpit/project.yaml: niepoprawny YAML")
+    assert dostawca.zadania == []
+
+
 async def test_konfiguracja_bedaca_lista_zamiast_mapy_to_zla_konfiguracja_z_komunikatem_walidatora(
     projekt, monkeypatch,
 ):

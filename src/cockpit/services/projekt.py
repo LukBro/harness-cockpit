@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.constructor import DuplicateKeyError
@@ -87,6 +87,8 @@ def _zbuduj(mapa: CommentedMap) -> tuple[Projekt, list[Problem]]:
                 problemy.append(Problem(str(nazwa), BLEDNA_CAPABILITY, "nazwa capability musi byc napisem"))
             elif not isinstance(komenda, str) or not komenda.strip():
                 opis = "pusta" if isinstance(komenda, str) else f"typu {type(komenda).__name__}"
+                # samotny surogat w nazwie wywrocilby kodowanie odpowiedzi JSON
+                nazwa = nazwa.encode("utf-8", "backslashreplace").decode("utf-8")
                 problemy.append(
                     Problem(nazwa, BLEDNA_CAPABILITY, f"komenda capability {nazwa} musi byc niepustym napisem ({opis})")
                 )
@@ -120,6 +122,9 @@ def wczytaj_projekt(repo: Path) -> tuple[Projekt | None, list[Problem]]:
         return None, [Problem(None, ZDUPLIKOWANY_KLUCZ, f"zduplikowany klucz{_lokalizacja(exc)}")]
     except YAMLError as exc:
         return None, [Problem(None, NIEPOPRAWNY_YAML, f"niepoprawny YAML{_lokalizacja(exc)}")]
+    except (ValueError, TypeError, OverflowError, KeyError, IndexError, AttributeError):
+        # konstrukcja wartosci (data 2024-02-30, `!!bool x`, `!!set x`, `!!int 0b`), nie skladnia
+        return None, [Problem(None, NIEPOPRAWNY_YAML, "niepoprawny YAML: niepoprawna wartosc")]
 
 
 def _yaml_zapisu() -> YAML:
@@ -147,8 +152,8 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
         raise BlednyProjekt(f"zduplikowany klucz{_lokalizacja(exc)}") from None
     except YAMLError as exc:
         raise BlednyProjekt(f"niepoprawny YAML{_lokalizacja(exc)}") from None
-    except (ValueError, TypeError, OverflowError):
-        # konstrukcja wartosci (np. data 2024-02-30), nie skladnia
+    except (ValueError, TypeError, OverflowError, KeyError, IndexError, AttributeError):
+        # konstrukcja wartosci (data 2024-02-30, `!!bool x`, `!!set x`, `!!int 0b`), nie skladnia
         raise BlednyProjekt("niepoprawny YAML: niepoprawna wartosc") from None
     if not isinstance(mapa, CommentedMap):
         raise BlednyProjekt("project.yaml musi byc mapa")
@@ -168,6 +173,8 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
         po_zmianie = _zbuduj(mapa)[0].capabilities
     except RecursionError:   # alias do samego siebie parsuje sie, pada dopiero przy przejsciu
         raise BlednyProjekt(_ZA_GLEBOKO) from None
+    except ValidationError:  # samotny surogat; `from None`, bo blad pydantic niesie tresc komendy
+        raise BlednyProjekt("niepoprawny YAML: niepoprawna wartosc") from None
     return wyjscie.getvalue(), po_zmianie
 
 

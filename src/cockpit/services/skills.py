@@ -146,6 +146,9 @@ def _mapa_frontmattera(fm: str, opis: object) -> CommentedMap:
     except (YAMLError, RecursionError, ValueError, TypeError, OverflowError) as e:
         # ValueError/OverflowError: konstrukcja wartosci (np. data 2024-02-30), nie skladnia
         raise BlednySkill(f"niepoprawny frontmatter w {opis}: {e}") from e
+    except (KeyError, IndexError, AttributeError) as e:
+        # zly tag (`!!bool x`, `!!int 0b`, `!!set x`); `str(e)` nic nie mowi, tekst idzie do 422
+        raise BlednySkill("niepoprawny frontmatter: nieprawidlowa wartosc") from e
     if mapa is None:
         mapa = CommentedMap()
     if not isinstance(mapa, CommentedMap):

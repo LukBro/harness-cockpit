@@ -125,6 +125,19 @@ def test_brak_pliku_projektu_to_ostrzezenie_a_nie_blad(tmp_path: Path):
     assert not ma_bledy(problemy)
 
 
+@pytest.mark.parametrize(
+    "tag", ["!!bool x", "!!set x", "!!int 0b", "!!int x"],
+    ids=["tag_bool_z_napisem", "tag_zbioru_z_napisem", "liczba_bez_cyfr", "liczba_z_liter"],
+)
+def test_zly_tag_w_pliku_projektu_to_problem_o_niepoprawnym_yaml_a_nie_wyjatek(tmp_path: Path, tag):
+    _zapisz(tmp_path, f"stack: {tag}\n")
+
+    projekt, problemy = wczytaj_projekt(tmp_path)
+
+    assert projekt is None
+    assert _kody(problemy) == [(None, NIEPOPRAWNY_YAML)]
+
+
 def test_brak_katalogu_cockpit_to_tez_brak_projektu(tmp_path: Path):
     assert not (tmp_path / ".cockpit").exists()
 

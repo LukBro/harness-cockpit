@@ -230,8 +230,15 @@ def _yaml_jako_katalog(plik):
         encoding="utf-8"),
     lambda plik: plik.write_text(
         "? [a, {b: c}]\n: 1\ncapabilities:\n  test: 'true'\n", encoding="utf-8"),
+    lambda plik: plik.write_text(
+        "stack: !!bool tresc-z-pliku\ncapabilities:\n  test: 'true'\n", encoding="utf-8"),
+    lambda plik: plik.write_text(
+        "stack: !!set tresc-z-pliku\ncapabilities:\n  test: 'true'\n", encoding="utf-8"),
+    lambda plik: plik.write_text(
+        "stack: !!int 0b\ncapabilities:\n  test: 'true'\n", encoding="utf-8"),
 ], ids=["brak_pliku", "nie_utf8", "zly_yaml", "nie_mapa", "katalog", "niepoprawna_data",
-        "data_poza_zakresem", "klucz_zlozony"])
+        "data_poza_zakresem", "klucz_zlozony", "tag_bool_z_napisem", "tag_zbioru_z_napisem",
+        "liczba_bez_cyfr"])
 async def test_brak_albo_zepsuty_project_yaml_to_blad_bez_sciezki_i_tresci_pliku(
     repo, uruchomione, zepsuj,
 ):

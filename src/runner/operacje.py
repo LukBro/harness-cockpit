@@ -592,10 +592,7 @@ def _komenda_projektu(sciezka: str, capability: str) -> tuple[Path, str]:
     korzen = _rozwiaz(Zakres.z_konfiguracji(), sciezka)
     zly_plik = BladOperacji(
         "zla_konfiguracja", ".cockpit/project.yaml nie istnieje albo nie daje sie odczytac")
-    try:
-        projekt, problemy = wczytaj_projekt(korzen)
-    except (ValueError, TypeError, OverflowError):   # konstrukcja wartosci YAML, np. 2024-02-30
-        raise zly_plik from None
+    projekt, problemy = wczytaj_projekt(korzen)
     if projekt is None or any(p.kod == BRAK_PROJEKTU for p in problemy):
         raise zly_plik
     komenda = projekt.capabilities.get(capability)

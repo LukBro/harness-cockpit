@@ -796,7 +796,16 @@ KOMUNIKAT_ZLY_KSZTALT_TRESCI = "odpowiedz runnera ma zly ksztalt (pole tresc nie
     "utworzono: 2024-02-30\n",                              # parser rzuca ValueError
     "utworzono: 9999-12-31T23:59:59.999999999-23:59\n",     # parser rzuca OverflowError
     "? [a, {b: c}]\n: 1\n",                                 # parser rzuca TypeError (klucz zlozony)
-], ids=["niepoprawna_data", "data_poza_zakresem", "klucz_zlozony"])
+    "stack: !!bool x\n",                                    # parser rzuca KeyError
+    "stack: !!set x\n",                                     # parser rzuca AttributeError
+    "stack: !!int 0b\n",                                    # parser rzuca IndexError
+    # samotny surogat; `lint`, bo zmieniana komende `test` PATCH by nadpisal
+    r'capabilities: {lint: "\ud800"}' + "\n",
+    r'capabilities: {"\ud800": ls}' + "\n",
+    r'stack: ["\ud800"]' + "\n",
+], ids=["niepoprawna_data", "data_poza_zakresem", "klucz_zlozony", "tag_bool_z_napisem",
+        "tag_zbioru_z_napisem", "liczba_bez_cyfr", "surogat_w_komendzie", "surogat_w_nazwie",
+        "surogat_w_stosie"])
 async def test_plik_z_wartoscia_ktorej_parser_nie_zbuduje_to_422_z_pelnym_komunikatem_i_bez_zapisu(
     swiat, tresc,
 ):
