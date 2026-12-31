@@ -1201,6 +1201,8 @@
           "consensus": {
             "anyOf": [
               {
+                "maximum": 9.223372036854776e+18,
+                "minimum": -9.223372036854776e+18,
                 "type": "integer"
               },
               {
@@ -1216,6 +1218,8 @@
           },
           "fanout": {
             "default": 1,
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
             "title": "Fanout",
             "type": "integer"
           },
@@ -1239,6 +1243,8 @@
           "max_turns": {
             "anyOf": [
               {
+                "maximum": 9.223372036854776e+18,
+                "minimum": -9.223372036854776e+18,
                 "type": "integer"
               },
               {
@@ -1553,6 +1559,8 @@
         "additionalProperties": false,
         "properties": {
           "max": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": -9.223372036854776e+18,
             "title": "Max",
             "type": "integer"
           },

@@ -17,7 +17,11 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from cockpit.db.models import RunnerKind, RunStatus
-from cockpit.services.workflow import LIMIT_LISTY_STRUKTURY
+from cockpit.services.workflow import (
+    LIMIT_LISTY_STRUKTURY,
+    KrokStruktury,
+    NapisStruktury,
+)
 
 
 _ListaKotwic = Annotated[
@@ -349,38 +353,6 @@ class OdpowiedzWalidacji(BaseModel):
     stan: Literal["kopia robocza"]        # ...a walidowany jest plik z kopii roboczej
 
 
-# napis z pliku workflow nie przekroczy limitu odczytu runnera, wiec odczyt nie odbije sie od modelu
-_NapisStruktury = Annotated[str, Field(max_length=512 * 1024)]
-
-
-class OnFailStruktury(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    retry: _NapisStruktury
-    max: int
-
-
-class KrokStruktury(BaseModel):
-    """Krok z kanwy (HAR-279): pola i domyslne jak w `Krok`, scisle typy, BEZ ograniczen
-    dziedzinowych - te zglasza walidator jako problemy przy kroku."""
-
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-    id: _NapisStruktury
-    skill: _NapisStruktury | None = None
-    system: _NapisStruktury | None = None
-    capability: _NapisStruktury | None = None
-    needs: list[_NapisStruktury] = Field(default=[], max_length=LIMIT_LISTY_STRUKTURY)
-    fanout: int = 1
-    consensus: int | None = None
-    foreach: _NapisStruktury | None = None
-    approval: bool = False
-    optional: bool = False
-    require_distinct_vendors: bool = False
-    on_fail: OnFailStruktury | None = None
-    budget_usd: float | None = None
-    max_turns: int | None = None
-    fail_on_survivors: bool = False
 
 
 class Pozycja(BaseModel):
@@ -394,7 +366,7 @@ class WalidacjaStruktury(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kroki: list[KrokStruktury] = Field(max_length=LIMIT_LISTY_STRUKTURY)
-    pozycje: dict[_NapisStruktury, Pozycja] = Field(default={}, max_length=LIMIT_LISTY_STRUKTURY)
+    pozycje: dict[NapisStruktury, Pozycja] = Field(default={}, max_length=LIMIT_LISTY_STRUKTURY)
 
 
 class ZapisStruktury(WalidacjaStruktury):

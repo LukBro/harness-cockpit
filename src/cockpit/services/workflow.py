@@ -18,13 +18,19 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, PrivateAttr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq, TaggedScalar
 from ruamel.yaml.constructor import DuplicateKeyError
 from ruamel.yaml.error import YAMLError
+from ruamel.yaml.events import (
+    AliasEvent,
+    CollectionEndEvent,
+    CollectionStartEvent,
+    ScalarEvent,
+)
 from ruamel.yaml.tokens import ScalarToken
 
 from .errors import NiespojneDane
@@ -123,6 +129,80 @@ class Workflow(BaseModel):
 
     def _zmieniony(self) -> bool:
         return self.model_dump() != self._migawka
+
+
+# napis z pliku workflow nie przekroczy limitu odczytu runnera, wiec odczyt nie odbije sie od modelu
+NapisStruktury = Annotated[str, Field(max_length=512 * 1024)]
+# wieksza liczba calkowita nie przejdzie przez JSON ani do kanwy
+_Int64 = Annotated[int, Field(ge=-2**63, le=2**63 - 1)]
+
+
+class OnFailStruktury(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    retry: NapisStruktury
+    max: _Int64
+
+
+class KrokStruktury(BaseModel):
+    """Krok z kanwy (HAR-279): pola i domyslne jak w `Krok`, scisle typy, BEZ ograniczen
+    dziedzinowych - te zglasza walidator jako problemy przy kroku."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: NapisStruktury
+    skill: NapisStruktury | None = None
+    system: NapisStruktury | None = None
+    capability: NapisStruktury | None = None
+    needs: list[NapisStruktury] = Field(default=[], max_length=LIMIT_LISTY_STRUKTURY)
+    fanout: _Int64 = 1
+    consensus: _Int64 | None = None
+    foreach: NapisStruktury | None = None
+    approval: bool = False
+    optional: bool = False
+    require_distinct_vendors: bool = False
+    on_fail: OnFailStruktury | None = None
+    budget_usd: float | None = Field(default=None, allow_inf_nan=False)
+    max_turns: _Int64 | None = None
+    fail_on_survivors: bool = False
+
+
+def _krok_struktury(id_kroku: str, surowy: Any) -> dict | None:
+    """Krok z pliku jako `KrokStruktury`; None, gdy nie da sie go tak przedstawic. Nieznane klucze
+    pomijamy. To jedyna granica miedzy `kroki` a `niepoprawne` w odczycie i zapisie struktury:
+    krok, ktorego odczyt nie pokazal, zapis musi zostawic."""
+    if not isinstance(surowy, CommentedMap):
+        return None
+    pola = {k: v for k, v in surowy.items() if k in _POLA_KROKU}
+    if isinstance(pola.get("on_fail"), dict):
+        pola["on_fail"] = {
+            k: v for k, v in pola["on_fail"].items() if k in OnFailStruktury.model_fields}
+    try:
+        return KrokStruktury.model_validate({**pola, "id": id_kroku}).model_dump()
+    except ValidationError:
+        return None
+
+
+def kroki_struktury(workflow: Workflow) -> tuple[list[dict], list[str]]:
+    """(kroki dajace sie przedstawic, id pozostalych), w kolejnosci z pliku."""
+    kroki: list[dict] = []
+    niepoprawne: list[str] = []
+    for klucz, surowy in workflow._mapa["steps"].items():
+        id_kroku = _nazwa_klucza(klucz)
+        krok = _krok_struktury(id_kroku, surowy)
+        if krok is None:
+            niepoprawne.append(id_kroku)
+        else:
+            kroki.append(krok)
+    return kroki, niepoprawne
+
+
+def _nazwa_klucza(klucz: Any) -> str:
+    """Klucz YAML jako napis; liczba dluzsza niz limit konwersji to NiespojneDane."""
+    try:
+        return str(klucz)
+    except ValueError:
+        raise NiespojneDane("plik ma klucz zbyt dlugi: popraw plik recznie") from None
 
 
 def _nowy_yaml() -> YAML:
@@ -329,7 +409,7 @@ def _przestaw_kroki(kroki_mapa: CommentedMap, kolejnosc: list[str]) -> None:
     `workflow.kroki`; kroki niepoprawne (poza `kroki`) zostaja na swoich pozycjach.
     Komentarze doczepione do kluczy (`ca.items`) przenosza sie razem z kluczem.
     """
-    klucze = {str(k): k for k in kroki_mapa}
+    klucze = {_nazwa_klucza(k): k for k in kroki_mapa}
     poprzednia = list(klucze)
     docelowa = list(poprzednia)
     pozycje = [i for i, id_kroku in enumerate(poprzednia) if id_kroku in kolejnosc]
@@ -360,7 +440,7 @@ def _nanies_zmiany(workflow: Workflow) -> None:
         else:
             mapa.insert(0, "name", workflow.nazwa)
 
-    istniejace = {str(k): k for k in kroki_mapa}
+    istniejace = {_nazwa_klucza(k): k for k in kroki_mapa}
     aktualne = {k.id for k in workflow.kroki}
     # kroki niepoprawne zostaja w surowej mapie nietkniete
     for id_kroku, klucz in istniejace.items():
@@ -432,7 +512,7 @@ def _nanies_pozycje(mapa: CommentedMap, pozycje: dict[str, dict], zbedne: set[st
         if pozycje:   # nie nadpisujemy po cichu czegos, czego nie rozumiemy
             raise NiespojneDane("sekcja positions w pliku nie jest mapa: popraw plik recznie")
         return
-    klucze = {str(k): k for k in sekcja}
+    klucze = {_nazwa_klucza(k): k for k in sekcja}
     usuniete = [k for i, k in klucze.items() if i in zbedne and i not in pozycje]
     for klucz in usuniete:
         del sekcja[klucz]
@@ -454,7 +534,7 @@ def _nanies_strukture(
     mapa: CommentedMap, kroki: dict[str, dict], pozycje: dict[str, dict], niepoprawne: set[str],
 ) -> None:
     kroki_mapa: CommentedMap = mapa["steps"]
-    istniejace = {str(k): k for k in kroki_mapa}
+    istniejace = {_nazwa_klucza(k): k for k in kroki_mapa}
     zachowane = niepoprawne - set(kroki)
     for id_kroku, klucz in istniejace.items():
         if id_kroku not in kroki and id_kroku not in zachowane:
@@ -485,7 +565,7 @@ def _linie_kluczy(
         pozycja = (wezel.lc.data or {}).get(klucz)
         if pozycja is None:
             continue
-        pod = (*sciezka, str(klucz) if mapa else ("element", _odcisk(wartosc, pamiec)))
+        pod = (*sciezka, _nazwa_klucza(klucz) if mapa else ("element", _odcisk(wartosc, pamiec)))
         yield pod, pozycja[0]
         if isinstance(wartosc, (CommentedMap, CommentedSeq)) and id(wartosc) not in widziane:
             yield from _linie_kluczy(wartosc, pod, widziane, pamiec)
@@ -544,7 +624,7 @@ def _reszta_bez_zmian(
         return _odcisk(wpis, pamiec)
 
     def po_id(mapa: Any) -> dict:
-        return {str(k): v for k, v in mapa.items()}
+        return {_nazwa_klucza(k): v for k, v in mapa.items()}
 
     inne = ("steps", "positions")
     if bez(przed, inne) != bez(po, inne):
@@ -565,6 +645,27 @@ def _reszta_bez_zmian(
         bez(uklad[i], ("x", "y") if i in pozycje else ())
         == bez(nowy_uklad[i], ("x", "y") if i in pozycje else ())
         for i in uklad.keys() & nowy_uklad.keys())
+
+
+def _alias_na_otwarta_kotwice(tekst: str) -> bool:
+    """Czy alias wskazuje wezel, ktory jeszcze sie nie skonczyl: ruamel wczytuje go jako null,
+    wiec zrzut po cichu zamienilby `*a` na `null`."""
+    stos: list[str | None] = []
+    otwarte: dict[str, int] = {}   # kotwica -> glebokosc, gdy jej ostatnia definicja nadal trwa
+    for zdarzenie in _nowy_yaml().parse(tekst):
+        if isinstance(zdarzenie, CollectionStartEvent):
+            if zdarzenie.anchor is not None:
+                otwarte[zdarzenie.anchor] = len(stos)
+            stos.append(zdarzenie.anchor)
+        elif isinstance(zdarzenie, CollectionEndEvent):
+            kotwica = stos.pop()
+            if otwarte.get(kotwica) == len(stos):
+                del otwarte[kotwica]
+        elif isinstance(zdarzenie, ScalarEvent):
+            otwarte.pop(zdarzenie.anchor, None)
+        elif isinstance(zdarzenie, AliasEvent) and zdarzenie.anchor in otwarte:
+            return True
+    return False
 
 
 def _odetnij_naglowek(tekst: str) -> tuple[str, str]:
@@ -671,10 +772,11 @@ def _sprawdz_wynik(
     workflow, problemy = wczytaj_workflow_z_tekstu(tekst)
     if workflow is None:
         raise NiespojneDane(problemy[0].komunikat)
-    wezly = {str(k): v for k, v in workflow._mapa["steps"].items()}
+    wezly = {_nazwa_klucza(k): v for k, v in workflow._mapa["steps"].items()}
     odczytane, _ = _pozycje_z_mapy(workflow._mapa, set(pozycje))
     if (
         set(wezly) != set(kroki) | zachowane
+        or not zachowane <= set(kroki_struktury(workflow)[1])
         or odczytane != pozycje
         or not all(
             _zgodne(wezly[i].get(pole, _domyslna(pole)), pola[pole])
@@ -688,8 +790,8 @@ def _sprawdz_wynik(
 def tekst_ze_struktury(tekst: str | None, kroki: list[dict], pozycje: dict[str, dict]) -> str:
     """Tekst workflow po naniesieniu struktury z kanwy (HAR-279); `tekst=None` to nowy plik.
 
-    Bez walidacji dziedzinowej: robi ja walidator na wyniku. Kroki, ktorych nie da sie odczytac
-    (`niepoprawne`), zostaja w pliku, jesli ich nie przyslano. Struktura bez zmian zwraca
+    Bez walidacji dziedzinowej: robi ja walidator na wyniku. Kroki, ktorych nie da sie przedstawic
+    (`kroki_struktury`), zostaja w pliku, jesli ich nie przyslano. Struktura bez zmian zwraca
     tekst bajt w bajt. Zmiana, ktora zgubilaby komentarz albo konce linii, to NiespojneDane."""
     nowe = {
         k["id"]: {pole: k.get(pole, _domyslna(pole)) for pole in _POLA_KROKU} for k in kroki}
@@ -701,7 +803,7 @@ def tekst_ze_struktury(tekst: str | None, kroki: list[dict], pozycje: dict[str, 
         workflow, problemy = wczytaj_workflow_z_tekstu(tekst)
         if workflow is None:
             raise NiespojneDane(problemy[0].komunikat)
-        mapa, niepoprawne = workflow._mapa, set(workflow.niepoprawne)
+        mapa, niepoprawne = workflow._mapa, set(kroki_struktury(workflow)[1])
     nieznane = set(pozycje) - set(nowe) - niepoprawne
     if nieznane:
         raise NiespojneDane(f"pozycja dla nieznanego kroku: {sorted(nieznane)[0]}")
@@ -713,19 +815,30 @@ def tekst_ze_struktury(tekst: str | None, kroki: list[dict], pozycje: dict[str, 
             # ruamel lamie linie takze na tych znakach, a mieszanych koncow nie da sie odtworzyc
             obce = bool(set("\r\x85\u2028\u2029") & set(lf)) or (
                 crlf and tekst.count("\r\n") != tekst.count("\n"))
-            bez = tekst
-            if not obce:
-                glowa, cialo = _odetnij_naglowek(lf)
-                bez, bloki = _wytnij_komentarze(cialo)
-            # osobne wczytanie: zrzut `mapa` przed zmiana nie moze wplynac na drugi zrzut
-            przed = _zrzut(_nowy_yaml().load(bez))
-            mapa = _nowy_yaml().load(bez)
+            try:   # ValueError: liczba dluzsza niz limit konwersji (`%YAML 1.1`)
+                bez, odmowa = tekst, None
+                if not obce:
+                    glowa, bez = _odetnij_naglowek(lf)
+                    try:
+                        bez, bloki = _wytnij_komentarze(bez)
+                    except NiespojneDane as exc:   # wazne tylko, gdy tekst ma sie zmienic
+                        odmowa = exc
+                # osobne wczytanie: zrzut `mapa` przed zmiana nie moze wplynac na drugi zrzut
+                przed = _zrzut(_nowy_yaml().load(bez))
+                mapa = _nowy_yaml().load(bez)
+            except ValueError:
+                raise NiespojneDane("struktury nie da sie zapisac w tym pliku") from None
         _nanies_strukture(mapa, nowe, pozycje, niepoprawne)
         po = _zrzut(mapa)
         if tekst is not None:
             if po == przed:
                 po = tekst
             else:
+                if odmowa is not None:
+                    raise odmowa
+                if _alias_na_otwarta_kotwice(lf):
+                    raise NiespojneDane(
+                        "alias w pliku wskazuje na samego siebie: popraw plik recznie")
                 if obce:
                     raise NiespojneDane("konce linii w pliku sa niejednolite: popraw plik recznie")
                 po = glowa + _wklej_komentarze(po, bloki)
@@ -737,7 +850,8 @@ def tekst_ze_struktury(tekst: str | None, kroki: list[dict], pozycje: dict[str, 
         raise NiespojneDane("struktury nie da sie zapisac w tym pliku") from None
     # takze bez zmiany tekstu: `del` klucza ze scalenia `<<` nic nie robi i nie zglasza bledu
     try:
-        _sprawdz_wynik(po, nowe, pozycje, niepoprawne - set(nowe), tekst)
+        # ten sam tekst: reszta dokumentu nie mogla sie zmienic
+        _sprawdz_wynik(po, nowe, pozycje, niepoprawne - set(nowe), None if po == tekst else tekst)
     except RecursionError:
         raise NiespojneDane("struktury nie da sie zapisac w tym pliku") from None
     return po

@@ -34,6 +34,7 @@ from .workflow import (
     Poziom,
     Problem,
     Workflow,
+    kroki_struktury,
     pozycje_workflow,
     tekst_ze_struktury,
     wczytaj_workflow_z_tekstu,
@@ -308,17 +309,22 @@ async def struktura(
     projekt = await projekty.projekt_zespolu(s, tenant_id, project_id)
     tekst = await projekty.czytaj_plik_projektu(
         s, tenant_id, projekt, _sciezka_workflow(nazwa), polaczone, wyslij)
+    if len(tekst.encode("utf-8", "surrogatepass")) > LIMIT_PLIKU_WORKFLOW_B:
+        raise StanNiemozliwy(
+            f"plik workflow jest wiekszy niz {LIMIT_PLIKU_WORKFLOW_B // 1024} KB")
     dom, _ = await _katalog_runnera(s, tenant_id, projekt, polaczone, wyslij)
     rejestr = _rejestr(await skille_api.wiersze_skilli(s, projekt), projekt, dom)
     workflow, problemy = _problemy_pliku(tekst, rejestr, dom)
     kroki, pozycje, niepoprawne = [], {}, []
     if workflow is not None:
-        kroki = [k.model_dump() for k in workflow.kroki]
-        niepoprawne = workflow.niepoprawne
-        if len(kroki) + len(niepoprawne) > LIMIT_LISTY_STRUKTURY or any(
-                len(k["needs"]) > LIMIT_LISTY_STRUKTURY for k in kroki):
+        # limity na surowej mapie: `KrokStruktury` uznalby zbyt dlugie `needs` za niepoprawne
+        surowe = workflow._mapa["steps"].values()
+        zaleznosci = [k.get("needs") for k in surowe if isinstance(k, dict)]
+        if len(surowe) > LIMIT_LISTY_STRUKTURY or any(
+                isinstance(n, list) and len(n) > LIMIT_LISTY_STRUKTURY for n in zaleznosci):
             raise StanNiemozliwy(
                 f"workflow ma za duzo krokow albo zaleznosci (limit {LIMIT_LISTY_STRUKTURY})")
+        kroki, niepoprawne = kroki_struktury(workflow)
         pozycje, problemy_pozycji = pozycje_workflow(workflow)
         problemy = problemy + problemy_pozycji
     odpowiedz = {

@@ -1466,7 +1466,7 @@ steps:
     skill: planner
   zly:   # do poprawienia recznie
     skill: planner
-    fanout: 0
+    fanout: trzy
   luzny: tylko napis
 positions:
   plan: {x: 1, y: 2}
@@ -2357,13 +2357,20 @@ async def test_zmiana_kroku_nie_usuwa_z_pliku_pustego_ukladu(swiat):
 
 # --- wartosci, ktorych rozwiniecie konczy sie awaria albo nie konczy sie wcale ------------------
 
-async def test_odczyt_workflow_z_liczba_nie_do_odeslania_w_kroku_to_409_a_nie_awaria(swiat):
+async def test_krok_z_liczba_nie_do_odeslania_jest_niepoprawny_w_odczycie_a_zapis_bez_niego_go_zostawia(
+    swiat,
+):
     tresc = WF_JEDEN_KROK + "    fanout: 0x" + "f" * 5000 + "\n"
     klient, plik = await _swiat_z_plikiem(swiat, tresc)
 
     odp = await _czytaj(klient, "x", swiat.projekt_a)
 
-    assert odp.status_code == 409, odp.text[:300]
+    assert odp.status_code == 200, odp.text[:300]
+    assert (odp.json()["kroki"], odp.json()["niepoprawne"]) == ([], ["a"])
+
+    zapis = await _zapisz_strukture(klient, "x", swiat.projekt_a, [], wersja=_sha(tresc))
+
+    assert zapis.status_code == 200, zapis.text[:300]
     _nietkniety(swiat, plik, tresc)
 
 
@@ -2457,6 +2464,223 @@ async def test_plik_z_wartoscia_nie_do_wczytania_to_problem_w_odczycie_i_odmowa_
     _nietkniety(swiat, plik, tresc)
 
 
+# --- strażnik decyzji: dlugi klucz YAML (liczba nie do zamiany na napis) w roznych miejscach -------
+
+DLUGI_KLUCZ = "0x" + "f" * 5000
+UKLAD_Z_DLUGIM_KLUCZEM = (
+    f"positions:\n  a: {{x: 1, y: 2}}\n  ? {DLUGI_KLUCZ}\n  : {{x: 3, y: 4}}\n")
+PLIKI_Z_DLUGIM_KLUCZEM = {
+    "najwyzszy_poziom": WF_JEDEN_KROK + f"? {DLUGI_KLUCZ}\n: 1\n",
+    "pole_kroku": WF_JEDEN_KROK + f"    ? {DLUGI_KLUCZ}\n    : 1\n",
+    "uklad": WF_JEDEN_KROK + UKLAD_Z_DLUGIM_KLUCZEM,
+    "uklad_przy_niejednolitych_koncach_linii": WF_MIESZANE_KONCE_LINII + UKLAD_Z_DLUGIM_KLUCZEM,
+}
+
+
+@pytest.mark.parametrize("trasa", ["walidacja", "zapis"])
+@pytest.mark.parametrize("tresc", PLIKI_Z_DLUGIM_KLUCZEM.values(), ids=PLIKI_Z_DLUGIM_KLUCZEM.keys())
+async def test_zmiana_pliku_z_kluczem_nie_do_zapisania_jest_odrzucona_a_plik_zostaje(
+    swiat, tresc, trasa,
+):
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    kroki = [_k("a", skill="planner", fanout=2)]
+    pozycje = {"a": {"x": 1, "y": 2}}
+
+    if trasa == "walidacja":
+        odp = await _waliduj_strukture(klient, "x", swiat.projekt_a, kroki, pozycje)
+    else:
+        odp = await _zapisz_strukture(
+            klient, "x", swiat.projekt_a, kroki, pozycje, wersja=_sha(tresc))
+
+    assert odp.status_code == 422, odp.text[:300]
+    _nietkniety(swiat, plik, tresc)
+
+
+@pytest.mark.parametrize("tresc", PLIKI_Z_DLUGIM_KLUCZEM.values(), ids=PLIKI_Z_DLUGIM_KLUCZEM.keys())
+async def test_odczyt_pliku_z_kluczem_nie_do_zapisania_nie_konczy_sie_awaria(swiat, tresc):
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code in (200, 409), odp.text[:300]
+    _nietkniety(swiat, plik, tresc)
+
+
+async def test_odczyt_pliku_z_napisem_dluzszym_niz_512_kb_to_409_a_nie_awaria(swiat, monkeypatch):
+    # runner z podniesionym limitem odczytu oddaje plik, ktorego odpowiedz HTTP nie pomiesci
+    monkeypatch.setenv("COCKPIT_MAX_READ_KB", "2048")
+    tresc = WF_JEDEN_KROK + "    foreach: " + "z" * (512 * 1024 + 1) + "\n"
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    # kontrola: runner czyta ten plik, wiec 409 ponizej nie pochodzi z jego limitu
+    assert (await _waliduj(klient, "x", swiat.projekt_a)).status_code == 200
+
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 409, odp.text[:300]
+    _nietkniety(swiat, plik, tresc)
+
+
+# --- strażnik decyzji: krok z bledem tylko dziedzinowym to nadal krok na kanwie --------------------
+
+POZYCJE_DWOCH = {"plan": {"x": 1.0, "y": 2.0}, "zly": {"x": 3.0, "y": 4.0}}
+UKLAD_DWOCH = "positions:\n  plan: {x: 1, y: 2}\n  zly: {x: 3, y: 4}\n"
+WF_PLAN = "name: x\nsteps:\n  plan:\n    skill: planner\n"
+# (pola kroku `zly` poza `needs`, fragment komunikatu jego bledu)
+BLEDY_DZIEDZINOWE = {
+    "bez_skilla": ({}, "krok nie ma pola skill ani system"),
+    "zerowy_fanout": ({"skill": "planner", "fanout": 0}, "fanout"),
+}
+
+
+def _plik_z_krokiem_dziedzinowo_blednym(pola: dict) -> str:
+    wiersze = "".join(f"    {pole}: {wartosc}\n" for pole, wartosc in pola.items())
+    return WF_PLAN + "  zly:   # do poprawienia na kanwie\n    needs: [plan]\n" + wiersze + UKLAD_DWOCH
+
+
+def _sprawdz_krok_dziedzinowo_bledny(odp, pola: dict, fragment: str) -> None:
+    assert odp.status_code == 200, odp.text
+    dane = odp.json()
+    assert dane["niepoprawne"] == []
+    assert [k["id"] for k in dane["kroki"]] == ["plan", "zly"]
+    zly = dane["kroki"][1]
+    oczekiwane = {"skill": None, "fanout": 1, "needs": ["plan"], **pola}
+    assert {pole: zly[pole] for pole in oczekiwane} == oczekiwane
+    assert dane["pozycje"] == POZYCJE_DWOCH
+    assert any(
+        (p["poziom"], p["krok"]) == (BLAD, "zly") and fragment in p["komunikat"]
+        for p in dane["problemy"]), dane["problemy"]
+
+
+@pytest.mark.parametrize(("pola", "fragment"), BLEDY_DZIEDZINOWE.values(), ids=BLEDY_DZIEDZINOWE.keys())
+async def test_zapisany_krok_z_bledem_dziedzinowym_wraca_w_odczycie_jako_krok_z_tymi_samymi_polami(
+    swiat, pola, fragment,
+):
+    _skille_testowe(swiat)
+    klient = await _klient_z_katalogiem(swiat)
+    kroki = [_k("plan", skill="planner"), _k("zly", needs=["plan"], **pola)]
+
+    zapis = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, kroki, POZYCJE_DWOCH, wersja=None)
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert zapis.status_code == 200, zapis.text
+    _sprawdz_krok_dziedzinowo_bledny(odczyt, pola, fragment)
+    assert _dane_pliku(_plik_wf(swiat, "x"))["steps"]["zly"] == {"needs": ["plan"], **pola}
+
+
+@pytest.mark.parametrize(("pola", "fragment"), BLEDY_DZIEDZINOWE.values(), ids=BLEDY_DZIEDZINOWE.keys())
+async def test_krok_z_bledem_dziedzinowym_odeslany_bez_zmian_nie_zmienia_ani_bajtu_pliku(
+    swiat, pola, fragment,
+):
+    tresc = _plik_z_krokiem_dziedzinowo_blednym(pola)
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+    _sprawdz_krok_dziedzinowo_bledny(odczyt, pola, fragment)
+    dane = odczyt.json()
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, dane["kroki"], dane["pozycje"], wersja=dane["wersja"])
+
+    assert odp.status_code == 200, odp.text
+    assert plik.read_bytes() == tresc.encode()
+
+
+@pytest.mark.parametrize(("pola", "_fragment"), BLEDY_DZIEDZINOWE.values(), ids=BLEDY_DZIEDZINOWE.keys())
+async def test_usuniety_z_kanwy_krok_z_bledem_dziedzinowym_znika_z_pliku_razem_z_pozycja(
+    swiat, pola, _fragment,
+):
+    tresc = _plik_z_krokiem_dziedzinowo_blednym(pola)
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, [_k("plan", skill="planner")],
+        {"plan": POZYCJE_DWOCH["plan"]}, wersja=_sha(tresc))
+
+    assert odp.status_code == 200, odp.text
+    dane = _dane_pliku(plik)
+    assert list(dane["steps"]) == ["plan"]
+    assert dane["positions"] == {"plan": POZYCJE_DWOCH["plan"]}
+
+
+# `zly` z liczba na 5000 cyfr ma osobny test wyzej
+KROKI_NIEPRZEDSTAWIALNE = {
+    "nie_mapa": "  zly: tylko napis\n",
+    "zly_typ_pola": "  zly:\n    skill: planner\n    fanout: trzy\n",
+    "nieskonczony_budzet": "  zly:\n    skill: planner\n    budget_usd: .inf\n",
+    "liczba_spoza_64_bitow": "  zly:\n    skill: planner\n    fanout: 18446744073709551616\n",
+}
+
+
+@pytest.mark.parametrize("krok", KROKI_NIEPRZEDSTAWIALNE.values(), ids=KROKI_NIEPRZEDSTAWIALNE.keys())
+async def test_krok_nie_do_przedstawienia_na_kanwie_jest_niepoprawny_a_zapis_innego_go_zostawia(
+    swiat, krok,
+):
+    tresc = WF_PLAN + krok + UKLAD_DWOCH
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+    assert odczyt.status_code == 200, odczyt.text
+    dane = odczyt.json()
+    assert dane["niepoprawne"] == ["zly"]
+    assert [k["id"] for k in dane["kroki"]] == ["plan"]
+    dane["kroki"][0]["skill"] = "ghost"
+
+    odp = await _zapisz_strukture(
+        klient, "x", swiat.projekt_a, dane["kroki"], dane["pozycje"], wersja=dane["wersja"])
+
+    assert odp.status_code == 200, odp.text
+    assert plik.read_text("utf-8") == tresc.replace("skill: planner", "skill: ghost", 1)
+
+
+# --- strażnik decyzji: nieskonczony budzet w surowym ciele zadania ---------------------------------
+
+@pytest.mark.parametrize(("budzet", "status"), [("Infinity", 422), ("5", 200)],
+                         ids=["nieskonczony", "kontrolny_skonczony"])
+@pytest.mark.parametrize("trasa", ["walidacja", "zapis"])
+async def test_nieskonczony_budzet_kroku_jest_odrzucony_a_plik_zostaje(swiat, trasa, budzet, status):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    kroki = f'"kroki": [{{"id": "plan", "skill": "planner", "budget_usd": {budzet}}}]'
+    params = {"project": swiat.projekt_a}
+    naglowki = {"Content-Type": "application/json"}
+
+    if trasa == "walidacja":
+        odp = await klient.post(
+            "/api/workflows/x/validate", params=params, content=f"{{{kroki}}}", headers=naglowki)
+    else:
+        odp = await klient.put(
+            "/api/workflows/x/structure", params=params,
+            content=f'{{{kroki}, "wersja": "{_sha(WF_POPRAWNY)}"}}', headers=naglowki)
+
+    assert odp.status_code == status, odp.text[:300]
+    if status == 422:
+        _nietkniety(swiat, plik, WF_POPRAWNY)
+
+
+# --- strażnik decyzji: alias wskazujacy na samego siebie -------------------------------------------
+# ruamel wczytuje go jako null, wiec zapis po cichu zamienilby `*l` na `null`
+
+ALIASY_NA_SIEBIE = {"lista": "l: &l [*l]\n", "mapa": "m: &m {a: *m}\n"}
+
+
+@pytest.mark.parametrize("alias", ALIASY_NA_SIEBIE.values(), ids=ALIASY_NA_SIEBIE.keys())
+async def test_zmiana_pliku_z_aliasem_na_samego_siebie_jest_odrzucona_a_plik_zostaje(swiat, alias):
+    await _odrzucony_zapis(swiat, alias + WF_JEDEN_KROK, [_k("a", skill="planner", fanout=2)])
+
+
+@pytest.mark.parametrize("alias", ALIASY_NA_SIEBIE.values(), ids=ALIASY_NA_SIEBIE.keys())
+async def test_zapis_bez_zmian_pliku_z_aliasem_na_samego_siebie_przechodzi(swiat, alias):
+    tresc = alias + WF_JEDEN_KROK
+
+    assert await _zapisz_i_przeczytaj(swiat, tresc, [_k("a", skill="planner")]) == tresc
+
+
+async def test_zmiana_pliku_ze_zwyklym_aliasem_w_nieznanym_kluczu_jest_zapisywana(swiat):
+    tresc = "w: &w [x]\nkopia: *w\n" + WF_JEDEN_KROK
+
+    tekst = await _zapisz_i_przeczytaj(swiat, tresc, [_k("a", skill="planner", fanout=2)])
+
+    assert tekst == tresc + "    fanout: 2\n"
+
+
 # --- rownolegle zapisy tego samego pliku (PostgreSQL) ---------------------------------------
 
 FIXTURY_Z_TEST_DOSTEP = (maker_pg,)
@@ -2537,7 +2761,7 @@ async def test_dwa_rownolegle_zapisy_tego_samego_workflow_nie_gubia_sie_nawzajem
         runner_atrapa.zwolnij.set()
         for zadanie in zadania:
             zadanie.cancel()
-        await asyncio.gather(*zadania, return_exceptions=True)
+        await asyncio.wait_for(asyncio.gather(*zadania, return_exceptions=True), LIMIT_S)
         for klient in klienci:
             await klient.aclose()
         while runner in bus.connected_runner_ids():
