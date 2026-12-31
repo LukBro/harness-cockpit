@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.constructor import DuplicateKeyError
@@ -60,6 +60,13 @@ def _zwykle(wartosc: Any) -> Any:
     if isinstance(wartosc, list):
         return [_zwykle(v) for v in wartosc]
     return wartosc
+
+
+def _wczytaj_yaml(y: YAML, tekst: str) -> Any:
+    try:
+        return y.load(tekst)
+    except AssertionError as exc:  # ruamel: `!!omap` z powtorzonym kluczem
+        raise ValueError from exc
 
 
 def _zbuduj(mapa: CommentedMap) -> tuple[Projekt, list[Problem]]:
@@ -112,7 +119,7 @@ def wczytaj_projekt(repo: Path) -> tuple[Projekt | None, list[Problem]]:
         return None, [Problem(None, BLAD_ODCZYTU, f"nie mozna odczytac pliku projektu: {exc}")]
 
     try:
-        mapa = YAML().load(tekst)
+        mapa = _wczytaj_yaml(YAML(), tekst)
         if not isinstance(mapa, CommentedMap):
             return None, [Problem(None, NIE_MAPA, "project.yaml musi byc mapa")]
         return _zbuduj(mapa)
@@ -145,7 +152,7 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
     co do dlugosci - to wejscie API."""
     y = _yaml_zapisu()
     try:
-        mapa = y.load(tekst)
+        mapa = _wczytaj_yaml(y, tekst)
     except RecursionError:
         raise BlednyProjekt(_ZA_GLEBOKO) from None
     except DuplicateKeyError as exc:
@@ -173,7 +180,8 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
         po_zmianie = _zbuduj(mapa)[0].capabilities
     except RecursionError:   # alias do samego siebie parsuje sie, pada dopiero przy przejsciu
         raise BlednyProjekt(_ZA_GLEBOKO) from None
-    except ValidationError:  # samotny surogat; `from None`, bo blad pydantic niesie tresc komendy
+    # samotny surogat (pydantic) albo klucz 0x... nie do zapisania; `from None`, bo blad niesie tresc
+    except ValueError:
         raise BlednyProjekt("niepoprawny YAML: niepoprawna wartosc") from None
     return wyjscie.getvalue(), po_zmianie
 

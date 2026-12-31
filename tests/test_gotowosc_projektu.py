@@ -24,7 +24,7 @@ from cockpit.services import gotowosc_projektu
 from procesy import czekaj, zapamietaj_proces
 from runner import operacje
 from runner.tickety import operacje as tickety
-from test_projekty_zmiana import swiat
+from test_projekty_zmiana import LICZBA_NIE_DO_ZAPISANIA, swiat
 from test_run_check import komenda, polaczenia_z_baza, swiat_z_komendami, zapisz_projekt
 
 # fixture pytest zaimportowane z innych plikow testow
@@ -39,9 +39,10 @@ ZDROWY = {
     "runner_online": "tak", "claude": "tak", "capability:test": "tak",
     "integracja_ticketowa": "tak", "skille": "tak", "hooki": "tak",
 }
-# tagi, na ktorych parser rzuca KeyError, AttributeError i IndexError
-ZLE_TAGI = ("!!bool x", "!!set x", "!!int 0b")
-ZLE_TAGI_IDS = ("tag_bool_z_napisem", "tag_zbioru_z_napisem", "liczba_bez_cyfr")
+# tagi, na ktorych parser rzuca KeyError, AttributeError, IndexError i AssertionError
+ZLE_TAGI = ("!!bool x", "!!set x", "!!int 0b", "!!omap [{a: 1}, {a: 2}]")
+ZLE_TAGI_IDS = ("tag_bool_z_napisem", "tag_zbioru_z_napisem", "liczba_bez_cyfr",
+                "lista_uporzadkowana_z_powtorzonym_kluczem")
 EMAIL = "ktos@example.com"
 ORGANIZACJA = "Tajna Organizacja"
 SCIEZKA_W_WYJSCIU = "/home/ktos/.claude/credentials"
@@ -447,7 +448,47 @@ async def test_skill_ze_zlym_tagiem_yaml_w_naglowku_to_skille_niesprawdzone_a_ni
     plik.write_text(
         f"---\nid: zly\nname: zly\nrole: author\nopis: {tag}\n---\nBrief.\n", encoding="utf-8")
 
+    warunki = await _warunki(zdrowy)
+
+    assert {n: w["stan"] for n, w in warunki.items()} == {**ZDROWY, "skille": "nie_sprawdzono"}
+    assert "'zly'" in warunki["skille"]["powod"]
+
+
+@pytest.mark.parametrize("naglowek", [
+    "&r {id: zly, name: zly, role: *r}",
+    "&r {id: *r, name: zly, role: author}",
+    "&r {id: zly, name: zly, role: author, needs: [*r]}",
+    "&r {id: zly, name: zly, role: author, tier: *r}",
+    f"id: zly\nname: zly\nrole: {LICZBA_NIE_DO_ZAPISANIA}",
+    f"id: {LICZBA_NIE_DO_ZAPISANIA}\nname: zly\nrole: author",
+    f"id: zly\nname: zly\nrole: author\nneeds: [{LICZBA_NIE_DO_ZAPISANIA}]",
+], ids=["rola_wskazuje_na_naglowek", "id_wskazuje_na_naglowek", "wymagania_wskazuja_na_naglowek",
+        "tier_wskazuje_na_naglowek", "rola_to_liczba_nie_do_zapisania",
+        "id_to_liczba_nie_do_zapisania", "wymaganie_to_liczba_nie_do_zapisania"])
+async def test_naglowek_skilla_ktorego_nie_da_sie_odczytac_to_skille_niesprawdzone_a_nie_blad_listy(
+    zdrowy, naglowek,
+):
+    plik = zdrowy.korzen / ".cockpit" / "skills" / "zly" / "SKILL.md"
+    plik.parent.mkdir(parents=True)
+    plik.write_text(f"---\n{naglowek}\n---\nBrief.\n", encoding="utf-8")
+
     assert await _stany(zdrowy) == {**ZDROWY, "skille": "nie_sprawdzono"}
+
+
+@pytest.mark.parametrize(("tresc", "warunek"), [
+    (f"capabilities:\n  ? {LICZBA_NIE_DO_ZAPISANIA}\n  : ls\n", "capabilities"),
+    (f"tickets:\n  source: linear\n  ? {LICZBA_NIE_DO_ZAPISANIA}\n  : x\n",
+     "integracja_ticketowa"),
+], ids=["nazwa_komendy", "klucz_tickets"])
+async def test_klucz_w_project_yaml_nie_do_zapisania_to_warunek_niesprawdzony_a_nie_blad_listy(
+    zdrowy, tresc, warunek,
+):
+    zdrowy.plik.write_text(tresc, encoding="utf-8")
+
+    stany = await _stany(zdrowy)
+
+    assert stany[warunek] == "nie_sprawdzono"
+    assert (stany["runner_online"], stany["claude"], stany["hooki"]) == ("tak", "tak", "tak")
 
 
 @pytest.mark.parametrize("naglowek", [

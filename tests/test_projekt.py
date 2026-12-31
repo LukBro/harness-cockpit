@@ -126,8 +126,9 @@ def test_brak_pliku_projektu_to_ostrzezenie_a_nie_blad(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "tag", ["!!bool x", "!!set x", "!!int 0b", "!!int x"],
-    ids=["tag_bool_z_napisem", "tag_zbioru_z_napisem", "liczba_bez_cyfr", "liczba_z_liter"],
+    "tag", ["!!bool x", "!!set x", "!!int 0b", "!!int x", "!!omap [{a: 1}, {a: 2}]"],
+    ids=["tag_bool_z_napisem", "tag_zbioru_z_napisem", "liczba_bez_cyfr", "liczba_z_liter",
+         "lista_uporzadkowana_z_powtorzonym_kluczem"],
 )
 def test_zly_tag_w_pliku_projektu_to_problem_o_niepoprawnym_yaml_a_nie_wyjatek(tmp_path: Path, tag):
     _zapisz(tmp_path, f"stack: {tag}\n")

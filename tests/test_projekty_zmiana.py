@@ -790,6 +790,8 @@ async def test_bez_sesji_zmiana_capabilities_daje_401_a_runner_nie_jest_pytany(
 KOMUNIKAT_NIEPOPRAWNA_WARTOSC = "niepoprawny YAML: niepoprawna wartosc"
 KOMUNIKAT_ZA_GLEBOKO = "niepoprawny YAML: zbyt gleboko zagniezdzona struktura"
 KOMUNIKAT_ZLY_KSZTALT_TRESCI = "odpowiedz runnera ma zly ksztalt (pole tresc nie jest napisem)"
+# parser czyta te liczbe, ale Python nie zamieni jej na napis (ponad 4300 cyfr dziesietnych)
+LICZBA_NIE_DO_ZAPISANIA = "0x" + "f" * 4000
 
 
 @pytest.mark.parametrize("tresc", [
@@ -803,9 +805,14 @@ KOMUNIKAT_ZLY_KSZTALT_TRESCI = "odpowiedz runnera ma zly ksztalt (pole tresc nie
     r'capabilities: {lint: "\ud800"}' + "\n",
     r'capabilities: {"\ud800": ls}' + "\n",
     r'stack: ["\ud800"]' + "\n",
+    "stack: !!omap [{a: 1}, {a: 2}]\n",                     # parser rzuca AssertionError
+    # jawny klucz `?`, bo niejawny tej dlugosci odrzuca juz sama skladnia
+    f"capabilities:\n  ? {LICZBA_NIE_DO_ZAPISANIA}\n  : ls\n",
+    f"tickets:\n  source: linear\n  ? {LICZBA_NIE_DO_ZAPISANIA}\n  : x\n",
 ], ids=["niepoprawna_data", "data_poza_zakresem", "klucz_zlozony", "tag_bool_z_napisem",
         "tag_zbioru_z_napisem", "liczba_bez_cyfr", "surogat_w_komendzie", "surogat_w_nazwie",
-        "surogat_w_stosie"])
+        "surogat_w_stosie", "lista_uporzadkowana_z_powtorzonym_kluczem",
+        "nazwa_komendy_nie_do_zapisania", "klucz_tickets_nie_do_zapisania"])
 async def test_plik_z_wartoscia_ktorej_parser_nie_zbuduje_to_422_z_pelnym_komunikatem_i_bez_zapisu(
     swiat, tresc,
 ):

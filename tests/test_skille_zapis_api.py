@@ -1473,11 +1473,13 @@ async def test_skill_z_samotnym_surogatem_to_blad_skilla_zanim_serwis_dotknie_ba
 # 9. Runda 4: zle tagi YAML, blokada runnera przy zapisie globalnym, pelne komunikaty
 # =================================================================================
 
-KOMUNIKAT_NIEPOPRAWNY_FRONTMATTER = "niepoprawny frontmatter: nieprawidlowa wartosc"
+KOMUNIKAT_NIEPOPRAWNY_FRONTMATTER = "niepoprawny frontmatter w 'x': nieprawidlowa wartosc"
 FRONTMATTERY_ZE_ZLYM_TAGIEM = {
     "tag_bool_z_napisem": "id: x\nname: !!bool x\nrole: author\n",        # KeyError
     "tag_zbioru_z_napisem": "id: x\nname: !!set x\nrole: author\n",       # AttributeError
     "liczba_bez_cyfr": "id: x\nname: !!int 0b\nrole: author\n",           # IndexError
+    "lista_uporzadkowana_z_powtorzonym_kluczem":                           # AssertionError
+        "id: x\nname: x\nrole: author\nopis: !!omap [{a: 1}, {a: 2}]\n",
 }
 
 
