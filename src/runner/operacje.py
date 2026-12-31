@@ -546,6 +546,12 @@ async def probe(dane: dict) -> dict:
     return await sonda.zaproponuj(Path(wykryty["sciezka"]), limit, wykryty["stack"])
 
 
+async def wybierz_katalog(dane: dict) -> dict:
+    """Natywne okno wyboru katalogu na maszynie uzytkownika (HAR-281)."""
+    from runner import wybor_katalogu   # import w funkcji: ten modul importuje `operacje`
+    return await wybor_katalogu.wybierz_katalog(dane)
+
+
 def _worktree_runu(run_id: str, base_commit: str) -> Path:
     """Worktree runu policzony przez runnera z `run_id`; sciezek od kokpitu runner nie bierze."""
     try:
@@ -642,6 +648,7 @@ OPERACJE: dict[str, Callable[[dict], Awaitable[Any]]] = {
     "katalog_definicji": katalog_definicji,
     "detect_stack": detect_stack,
     "probe": probe,
+    "wybierz_katalog": wybierz_katalog,
     "collect": collect,
     "integrate": integrate,
     "commit": commit,
