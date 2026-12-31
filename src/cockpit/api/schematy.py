@@ -17,6 +17,11 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from cockpit.db.models import RunnerKind, RunStatus
+from cockpit.services.workflow import (
+    LIMIT_LISTY_STRUKTURY,
+    KrokStruktury,
+    NapisStruktury,
+)
 
 
 _ListaKotwic = Annotated[
@@ -352,6 +357,37 @@ class OdpowiedzWalidacji(BaseModel):
     problemy: list[ProblemKroku]
     run_startuje_ze: Literal["HEAD"]      # run startuje z HEAD...
     stan: Literal["kopia robocza"]        # ...a walidowany jest plik z kopii roboczej
+
+
+
+
+class Pozycja(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    x: float = Field(allow_inf_nan=False)
+    y: float = Field(allow_inf_nan=False)
+
+
+class WalidacjaStruktury(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kroki: list[KrokStruktury] = Field(max_length=LIMIT_LISTY_STRUKTURY)
+    pozycje: dict[NapisStruktury, Pozycja] = Field(default={}, max_length=LIMIT_LISTY_STRUKTURY)
+
+
+class ZapisStruktury(WalidacjaStruktury):
+    wersja: str | None = Field(max_length=64)   # wymagane; null = nowy plik
+
+
+class StrukturaWorkflowu(OdpowiedzWalidacji):
+    kroki: list[KrokStruktury]
+    pozycje: dict[str, Pozycja]
+    niepoprawne: list[str]
+    wersja: str
+
+
+class OdpowiedzZapisuStruktury(OdpowiedzWalidacji):
+    wersja: str
 
 
 class Artefakt(BaseModel):
