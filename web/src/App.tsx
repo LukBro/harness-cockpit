@@ -4,6 +4,7 @@ import { fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, ustawPo
 import { Ustawienia } from "./Ustawienia";
 import { PrzyjecieZaproszenia, zaproszenieZAdresu } from "./Zespol";
 import { PrzelacznikZespolu, przejdzNaPierwszyZespol } from "./powloka/PrzelacznikZespolu";
+import { Projekty } from "./Projekty";
 import { ListaRunow } from "./runy/ListaRunow";
 import { Powloka, useTrasa } from "./powloka/Powloka";
 import { useProjekt, WyborProjektu } from "./powloka/Projekt";
@@ -251,7 +252,12 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
         <Definicje stanRunnera={stanRunnera} naOdswiezenie={() => setKatalog((n) => n + 1)} />
         <PanelRunnerow />
       </div>
-      {adres === "/projekty" && <NaglowekSekcji tytul="Projekty" />}
+      {adres === "/projekty" && (
+        <>
+          <NaglowekSekcji tytul="Projekty" />
+          <Projekty projektId={projekt.projektId} />
+        </>
+      )}
       {adres === "/skille" && <NaglowekSekcji tytul="Skille" />}
       {adres === "/statystyki" && <NaglowekSekcji tytul="Statystyki" />}
       {adres === "/builder" && (

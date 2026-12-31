@@ -1,5 +1,7 @@
 // Jedyne miejsce importu z wygenerowanego api-types.ts (HAR-84): rozjazd kontraktu = blad tsc.
 import type { components } from "./api-types";
+import { fetchZSesja } from "./Konto";
+import { KOMUNIKAT_SIEC } from "./WidokRunu";
 
 type Schemat = components["schemas"];
 
@@ -59,3 +61,27 @@ export type DuplikatIn = Schemat["DuplikatIn"];
 export type ImportWorkflowuIn = Schemat["ImportWorkflowuIn"];
 export type EksportWorkflowu = Schemat["EksportWorkflowu"];
 export type BrakiImportu = Schemat["BrakiImportu"];
+export type ZmianaProjektu = Schemat["ZmianaProjektu"];
+export type WynikSprawdzenia = Schemat["WynikSprawdzenia"];
+export type Gotowosc = Schemat["Gotowosc"];
+export type WarunekGotowosci = Schemat["WarunekGotowosci"];
+export type WyborKatalogu = Schemat["WyborKatalogu"];
+export type ProsbaOWyborKatalogu = Schemat["ProsbaOWyborKatalogu"];
+export type NowyProjekt = Schemat["NowyProjekt"];
+
+// JSON z kokpitu. Kazda porazka to Error z komunikatem do pokazania (`detail` doslownie).
+export async function pobierzJson<T>(url: string, metoda = "GET", cialo?: object): Promise<T> {
+  let r: Response;
+  try {
+    r = await fetchZSesja(url, {
+      method: metoda,
+      ...(cialo && { headers: { "Content-Type": "application/json" }, body: JSON.stringify(cialo) }),
+    });
+  } catch {
+    throw new Error(KOMUNIKAT_SIEC);
+  }
+  const dane = await r.json().catch(() => null);
+  if (!r.ok) throw new Error(typeof dane?.detail === "string" ? dane.detail : `błąd ${r.status}`);
+  if (dane === null || typeof dane !== "object") throw new Error("Nieczytelna odpowiedź kokpitu.");
+  return dane as T;
+}
