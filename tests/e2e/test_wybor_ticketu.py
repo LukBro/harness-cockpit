@@ -811,20 +811,22 @@ def test_po_ponowieniu_udanego_pobrania_listy_wybor_ticketu_znow_dziala(
     polecenia_runnera, zalogowana_strona
 ):
     page = zalogowana_strona
-    odmowy = []
+    odmawiaj = [True]
 
-    def odmow_raz(route):
-        if odmowy:
-            route.continue_()
-        else:
-            odmowy.append(True)
+    # nie "raz": strona sprzed przeladowania tez pobiera liste i zuzylaby jedyna odmowe (HAR-273)
+    def odmow_do_ponowienia(route):
+        if odmawiaj:
             route.fulfill(status=409, json={"detail": KOMUNIKAT_BRAKU_TOKENU})
+        else:
+            route.continue_()
 
-    page.route(LISTA_TICKETOW, odmow_raz)
+    page.route(LISTA_TICKETOW, odmow_do_ponowienia)
     page.reload()
     _zakladka(page, "Wybierz z listy").click()
     expect(_pole_identyfikatora(page)).to_be_disabled(timeout=LIMIT_UI_MS)
+    expect(_ponow(page)).to_be_visible(timeout=LIMIT_UI_MS)
 
+    odmawiaj.clear()
     _ponow(page).click()
 
     expect(_pole_identyfikatora(page)).to_be_enabled(timeout=LIMIT_UI_MS)

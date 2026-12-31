@@ -1,6 +1,6 @@
 """pytest z limitem czasu bez postepu (HAR-240).
 
-    python tools/testy.py [--bez-postepu SEKUNDY] [--dotkniete] [argumenty pytesta ...]
+    python tools/testy.py [--bez-postepu SEKUNDY] [--wypis-po SEKUNDY] [--dotkniete] [argumenty pytesta ...]
 
 Uruchamia `python -m pytest <argumenty>` w NOWEJ grupie procesow (regula `testy-podprocesow`),
 przekazuje jego wyjscie na zywo i przerywa caly przebieg, gdy przez `--bez-postepu` sekund
@@ -8,6 +8,10 @@ przekazuje jego wyjscie na zywo i przerywa caly przebieg, gdy przez `--bez-poste
 Limit liczy sie od ostatniego postepu, nie od startu calosci: dlugi, ale idacy przebieg nie jest
 przerywany. Start i koniec testow raportuje wtyczka `_testy_zdarzenia` (takze pod xdist),
 dzieki czemu po przerwaniu wiadomo, ktore testy byly w toku.
+
+Wczesniej, po `--wypis-po` sekundach bez postepu (domyslnie 120), skrypt wypisuje testy w toku
+(`w toku: <node id>`) i NIE przerywa przebiegu (HAR-273): job CI anulowany przed limitem
+`--bez-postepu` tez zostawia w logu nazwe. Kazda nowa cisza po postepie wypisuje je ponownie.
 
 `--dotkniete` (HAR-256) dodaje `--testmon`: po zmianie kodu leca tylko testy, ktore go dotykaja.
 Wypisuje `wybrane: N` i `pominiete: M`. Baza testmona lezy POZA repo (TESTMON_DATAFILE, domyslnie
@@ -33,6 +37,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import functools
 import hashlib
 import importlib.metadata
 import json
@@ -50,6 +55,7 @@ from pathlib import Path
 
 KORZEN = Path(__file__).resolve().parents[1]
 LIMIT_DOMYSLNY = 1200.0
+WYPIS_DOMYSLNY = 120.0
 KROK_SPRAWDZANIA = 0.1
 CZEKANIE_PO_TERM = 5.0
 KOD_ZAWIESZENIA = 2
@@ -60,6 +66,8 @@ PR_SET_CHILD_SUBREAPER = 36  # <linux/prctl.h>
 
 # ustawia tylko uruchomienie jako program: proces, ktory importuje te funkcje, nie moze tracic swoich dzieci
 _ODBIERANIE_SIEROT = False
+# prog wczesnego wypisu testow w toku; `main` ustawia go z `--wypis-po`
+_WYPIS_PO = WYPIS_DOMYSLNY
 
 
 class BladNarzedzia(Exception):
@@ -104,13 +112,13 @@ def odbierz_sieroty(wlasne: Collection[int]) -> None:
         raise BladNarzedzia(f"nie mozna odebrac osieroconych procesow: {blad}") from blad
 
 
-def _limit(tekst: str) -> float:
+def _limit(tekst: str, opcja: str = "--bez-postepu") -> float:
     try:
         wartosc = float(tekst)
     except ValueError:
-        raise argparse.ArgumentTypeError(f"--bez-postepu musi byc liczba sekund (jest: {tekst!r})") from None
+        raise argparse.ArgumentTypeError(f"{opcja} musi byc liczba sekund (jest: {tekst!r})") from None
     if not wartosc > 0 or wartosc == float("inf"):
-        raise argparse.ArgumentTypeError(f"--bez-postepu musi byc skonczona liczba > 0 (jest: {tekst!r})")
+        raise argparse.ArgumentTypeError(f"{opcja} musi byc skonczona liczba > 0 (jest: {tekst!r})")
     return wartosc
 
 
@@ -228,6 +236,7 @@ def uruchom(
         stan = _Stan()
         czytnik = threading.Thread(target=_czytaj_wyjscie, args=(proc.stdout, stan, ogon, dezaktywacje), daemon=True)
         przesuniecie = 0
+        wypisany_postep = None  # postep, po ktorym cisza zostala juz wypisana
         try:
             czytnik.start()
             while proc.poll() is None:
@@ -238,6 +247,10 @@ def uruchom(
                     czytnik.join(CZEKANIE_PO_TERM)
                     _wypisz_zawieszenie(w_toku, limit)
                     return KOD_ZAWIESZENIA
+                postep = stan.ostatni_postep
+                if postep != wypisany_postep and time.monotonic() - postep >= _WYPIS_PO:
+                    wypisany_postep = postep
+                    _wypisz_w_toku(stan.testy_w_toku(), _WYPIS_PO)
                 if _ODBIERANIE_SIEROT:
                     odbierz_sieroty({proc.pid})
                 time.sleep(KROK_SPRAWDZANIA)
@@ -251,6 +264,12 @@ def uruchom(
         if proc.returncode < 0:
             raise BladNarzedzia(f"pytest zabity sygnalem {-proc.returncode} - brak wyniku testow")
         return proc.returncode
+
+
+def _wypisz_w_toku(w_toku: list[str], prog: float) -> None:
+    print(f"testy.py: brak postepu przez {prog:g} s - testy w toku:", flush=True)
+    for nodeid in w_toku or ["brak testu (zbieranie testow albo fixture poza testem)"]:
+        print(f"w toku: {nodeid}", flush=True)
 
 
 def _wypisz_zawieszenie(w_toku: list[str], limit: float) -> None:
@@ -605,6 +624,13 @@ def main(argv: list[str] | None = None) -> int:
         help=f"limit czasu bez nowej linii wyniku ani startu testu (domyslnie {LIMIT_DOMYSLNY:g})",
     )
     parser.add_argument(
+        "--wypis-po",
+        type=functools.partial(_limit, opcja="--wypis-po"),
+        default=WYPIS_DOMYSLNY,
+        metavar="SEKUNDY",
+        help=f"po tylu sekundach bez postepu wypisz testy w toku, bez przerywania (domyslnie {WYPIS_DOMYSLNY:g})",
+    )
+    parser.add_argument(
         "--dotkniete",
         action="store_true",
         help="tylko testy dotkniete zmiana (pytest-testmon); testy tools/*.py wywolywane podprocesem sa "
@@ -616,6 +642,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(143)
 
     signal.signal(signal.SIGTERM, _na_term)
+    global _WYPIS_PO
+    _WYPIS_PO = argumenty.wypis_po
     try:
         wykonaj = uruchom_dotkniete if argumenty.dotkniete else uruchom
         return wykonaj(pytest_argumenty, argumenty.bez_postepu, KORZEN)

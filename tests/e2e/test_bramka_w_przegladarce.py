@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
+from playwright.sync_api import Error as BladPlaywrighta
 from playwright.sync_api import expect
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -27,6 +28,23 @@ KROK_BRAMKI = "wdrozenie"
 # baner bramki od poczatku napisu: tekst zdarzenia step_waiting w dzienniku i powod kroku
 # w tabeli ("czeka na decyzję człowieka (approval)") zawieraja tylko podnapis "czeka na decyzję"
 BANER_BRAMKI = re.compile(r"^czeka na decyzję: krok ")
+
+_WSTRZYMANE_TRASY: list = []
+
+
+@pytest.fixture(autouse=True)
+def _zwolnij_wstrzymane_trasy(page):
+    """Po tescie, przy zywej stronie, przerywa trasy wstrzymane i nigdy nie obsluzone.
+
+    Trasa bez odpowiedzi zakleszczala nastepny test w CI (HAR-121). Trasa juz obsluzona
+    rzuca przy `abort` blad Playwrighta - to oczekiwane i pomijane."""
+    yield
+    while _WSTRZYMANE_TRASY:
+        trasa = _WSTRZYMANE_TRASY.pop()
+        try:
+            trasa.abort()
+        except BladPlaywrighta:
+            pass
 
 
 def _w_bazie(zapytanie: str, parametry: dict | None = None, *, zapis: bool = False):
@@ -95,47 +113,20 @@ def _otworz_run(page, adres, run_id):
     expect(page.get_by_text(re.compile(r"status: \w+"))).to_be_visible(timeout=LIMIT_WYNIKU_MS)
 
 
-class _OpoznioneOtwarcie:
-    """Strumien runu wstrzymany w przegladarce i licznik odpowiedzi na GET szczegolow runu."""
+def _wstrzymaj_strumien(page) -> None:
+    """Strumien SSE runu zostaje bez odpowiedzi do konca testu (wolac przed wejsciem na run).
 
-    def __init__(self, run_id: str) -> None:
-        self.run_id = run_id
-        self.strumien: list = []
-        self.odpowiedzi_get = 0
-
-    def licz(self, odpowiedz) -> None:
-        sciezka = odpowiedz.url.split("?")[0]
-        if odpowiedz.request.method == "GET" and sciezka.endswith(f"/api/runs/{self.run_id}"):
-            self.odpowiedzi_get += 1
+    Front pobiera run przy wejsciu, po otwarciu strumienia (`onopen`), po zdarzeniach krokow ze
+    strumienia i po decyzji. Bez strumienia zostaja tylko wejscie i decyzja, wiec zaden spozniony
+    GET nie pokaze bocznej zmiany stanu przed kliknieciem (HAR-273). Nie `abort()` w trakcie
+    testu: ten wola `onerror`, a przegladarka laczy sie ponownie; przerywa dopiero fixture."""
+    page.route("**/api/runs/*/events", lambda r: _WSTRZYMANE_TRASY.append(r))
 
 
-def _opoznij_otwarcie_strumienia(page, run_id) -> _OpoznioneOtwarcie:
-    """Przed wejsciem na strone: strumien SSE runu czeka na test, GET-y szczegolow sa liczone.
-
-    Front pobiera run dwa razy: od razu przy wejsciu i drugi raz po otwarciu strumienia
-    (`onopen`). Wstrzymany strumien nie otwiera sie sam, wiec drugi GET wychodzi dopiero
-    po zwolnieniu strumienia przez test (HAR-232)."""
-    stan = _OpoznioneOtwarcie(run_id)
-    page.route("**/api/runs/*/events", lambda r: stan.strumien.append(r))
-    page.on("response", stan.licz)
-    return stan
-
-
-def _poczekaj_na_otwarcie_strumienia(page, stan: _OpoznioneOtwarcie) -> None:
-    """Zwalnia strumien i czeka, az serwer odpowie na oba GET-y szczegolow (wejscie i `onopen`).
-
-    Po tym kroku zadne zapytanie o run nie jest w drodze, wiec boczna zmiana stanu w bazie
-    nie wyprzedzi odczytu, ktory front wyslal w reakcji na wejscie."""
-    while stan.strumien:
-        stan.strumien.pop().continue_()
-    _czekaj_na(page, lambda: stan.odpowiedzi_get >= 2, "odpowiedz serwera na GET po otwarciu strumienia")
-
-
-def _zmien_stan_runu_bocznie(page, stan: _OpoznioneOtwarcie, run_id: str, status: str) -> None:
-    """Zmiana statusu w bazie bez zdarzenia; zaleglosci sieci (wstrzymany strumien) dochodza po niej."""
+def _zmien_stan_runu_bocznie(run_id: str, status: str) -> None:
+    """Zmiana statusu w bazie bez zdarzenia."""
     _w_bazie("UPDATE run SET status = :status WHERE id = :id",
              {"id": run_id, "status": status}, zapis=True)
-    _poczekaj_na_otwarcie_strumienia(page, stan)
 
 
 def _zatwierdz(page):
@@ -307,12 +298,11 @@ def test_decyzja_na_run_ktory_juz_nie_czeka_pokazuje_komunikat_decyzja_nieprzyje
 ):
     page = zalogowana_strona
     run_id = _run_czekajacy_na_bramce(adres_kokpitu, token_runnera)
-    stan = _opoznij_otwarcie_strumienia(page, run_id)
+    _wstrzymaj_strumien(page)
     _otworz_run(page, adres_kokpitu, run_id)
     expect(_zatwierdz(page)).to_be_visible(timeout=LIMIT_WYNIKU_MS)
-    _poczekaj_na_otwarcie_strumienia(page, stan)
     # stan zmieniony bocznie, bez zdarzenia: strona nadal pokazuje bramke, kokpit juz nie
-    _zmien_stan_runu_bocznie(page, stan, run_id, "running")
+    _zmien_stan_runu_bocznie(run_id, "running")
 
     _zatwierdz(page).click()
 
@@ -331,11 +321,10 @@ def test_odrzucenie_runu_ktory_juz_nie_czeka_pokazuje_komunikat_i_nie_zmienia_st
 ):
     page = zalogowana_strona
     run_id = _run_czekajacy_na_bramce(adres_kokpitu, token_runnera)
-    stan = _opoznij_otwarcie_strumienia(page, run_id)
+    _wstrzymaj_strumien(page)
     _otworz_run(page, adres_kokpitu, run_id)
     expect(_odrzuc(page)).to_be_visible(timeout=LIMIT_WYNIKU_MS)
-    _poczekaj_na_otwarcie_strumienia(page, stan)
-    _zmien_stan_runu_bocznie(page, stan, run_id, "running")
+    _zmien_stan_runu_bocznie(run_id, "running")
     _pole_powodu(page).fill("za pozno")
 
     _odrzuc(page).click()
@@ -345,6 +334,7 @@ def test_odrzucenie_runu_ktory_juz_nie_czeka_pokazuje_komunikat_i_nie_zmienia_st
         "Decyzja nieprzyjęta: run nie czeka na decyzje czlowieka", timeout=LIMIT_WYNIKU_MS)
     assert _status(run_id) == "running"
     assert _powod(run_id) is None
+    assert _liczba_decyzji(run_id) == 0
 
 
 # =====================================================================================
@@ -597,6 +587,8 @@ def _przejdz_na_run_b(page, run_b: str) -> None:
         pobrania.append(r)
         if len(pobrania) == 1:
             r.fulfill(json=_szczegoly_waiting(run_b))
+        else:
+            _WSTRZYMANE_TRASY.append(r)
 
     page.route(f"**/api/runs/{run_b}", szczegoly_b)
     przycisk = page.get_by_role("button", name="Uruchom", exact=True)
