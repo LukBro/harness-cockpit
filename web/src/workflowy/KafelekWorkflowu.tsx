@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
-import type { OdpowiedzWalidacji, RunNaLiscie, WorkflowNaLiscie } from "../api";
+import type { DuplikatIn, OdpowiedzWalidacji, RunNaLiscie, WorkflowNaLiscie } from "../api";
 import { fetchZSesja } from "../Konto";
 import { Kafelek } from "../ui/Kafelek";
+import { PanelBoczny } from "../ui/PanelBoczny";
 import { Przycisk } from "../ui/Przycisk";
 import { RamkaOstrzezenia } from "../ui/RamkaOstrzezenia";
 import { napisStatusuRunu } from "../WidokRunu";
+import { Blad, POLE, post, zadanie } from "./ImportWorkflowu";
 
 // "nieznany" to nie "nigdy": blad pobrania albo pelna lista nie dowodza braku runu.
 export type OstatniRun = RunNaLiscie | "ladowanie" | "nieznany" | "nigdy";
@@ -25,6 +27,9 @@ function PowodBlokady({ nazwa, projektId }: { nazwa: string; projektId: string }
           const odp: OdpowiedzWalidacji = await r.json();
           const bledy = odp.problemy.filter((p) => p.poziom === "blad").map((p) => `${p.krok === null ? "cały plik" : `krok ${p.krok}`}: ${p.komunikat}`);
           wynik = bledy.length > 0 ? bledy : ["Walidacja nie zwraca już błędów. Odśwież listę."];
+        } else {
+          const detail = (await r.json())?.detail;
+          if (typeof detail === "string") wynik = [detail];
         }
       } catch {
         // zostaje BEZ_POWODU
@@ -61,19 +66,120 @@ function StanRunu({ run }: { run: OstatniRun }) {
   );
 }
 
+// Eksport, duplikat i usuniecie (HAR-282).
+function AkcjePliku({ name, projektId, odswiez }: { name: string; projektId: string; odswiez: () => void }) {
+  const [panel, setPanel] = useState<"duplikuj" | "usun" | null>(null);
+  const [kopia, setKopia] = useState("");
+  const [blad, setBlad] = useState<string | null>(null);
+  const [zajety, setZajety] = useState(false);
+  const adres = (akcja = "") => `/api/workflows/${encodeURIComponent(name)}${akcja}?project=${encodeURIComponent(projektId)}`;
+
+  async function wykonaj(akcja: () => Promise<void>) {
+    setZajety(true);
+    setBlad(null);
+    try {
+      await akcja();
+    } catch (e) {
+      setBlad((e as Error).message);
+    } finally {
+      setZajety(false);
+    }
+  }
+
+  const eksportuj = () =>
+    wykonaj(async () => {
+      const url = URL.createObjectURL(await (await zadanie(adres("/export"))).blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${name}.workflow.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+  const usun = () =>
+    wykonaj(async () => {
+      await zadanie(adres(), { method: "DELETE" });
+      odswiez();
+    });
+
+  const duplikuj = () =>
+    wykonaj(async () => {
+      const cialo: DuplikatIn = { new_name: kopia };
+      await zadanie(adres("/duplicate"), post(cialo));
+      odswiez();
+    });
+
+  function otworz(nowy: "duplikuj" | "usun") {
+    setKopia("");
+    setBlad(null);
+    setPanel(nowy);
+  }
+  const zamknij = () => setPanel(null);
+
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        <Przycisk wariant="drugorzedny" disabled={zajety} aria-label={`Eksportuj workflow ${name}`} onClick={() => void eksportuj()}>
+          Eksportuj
+        </Przycisk>
+        <Przycisk wariant="drugorzedny" aria-label={`Duplikuj workflow ${name}`} onClick={() => otworz("duplikuj")}>
+          Duplikuj
+        </Przycisk>
+        <Przycisk wariant="drugorzedny" aria-label={`Usuń workflow ${name}`} onClick={() => otworz("usun")}>
+          Usuń
+        </Przycisk>
+      </div>
+      {panel === null && <Blad tresc={blad} />}
+      <PanelBoczny otwarty={panel === "duplikuj"} tytul={`Duplikuj workflow ${name}`} onZamknij={zamknij}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void duplikuj();
+          }}
+        >
+          <label className="block">
+            Nazwa kopii
+            <input className={POLE} value={kopia} onChange={(e) => setKopia(e.target.value)} />
+          </label>
+          {panel === "duplikuj" && <Blad tresc={blad} />}
+          <div className="flex flex-wrap gap-2">
+            <Przycisk type="submit" disabled={zajety || kopia === ""}>
+              Utwórz kopię
+            </Przycisk>
+            <Przycisk wariant="tekstowy" onClick={zamknij}>
+              Anuluj
+            </Przycisk>
+          </div>
+        </form>
+      </PanelBoczny>
+      <PanelBoczny otwarty={panel === "usun"} tytul={`Usunąć workflow ${name}?`} onZamknij={zamknij}>
+        <p>Plik .cockpit/workflows/{name}.yaml zostanie skasowany z repozytorium. Niezacommitowanych zmian nie da się odzyskać.</p>
+        {panel === "usun" && <Blad tresc={blad} />}
+        <div className="flex flex-wrap gap-2">
+          <Przycisk disabled={zajety} onClick={() => void usun()}>
+            Usuń plik
+          </Przycisk>
+          <Przycisk wariant="tekstowy" onClick={zamknij}>
+            Anuluj
+          </Przycisk>
+        </div>
+      </PanelBoczny>
+    </>
+  );
+}
+
 export function KafelekWorkflowu({
   workflow: { name, liczba_krokow, liczba_bledow },
   projektId,
   ostatniRun,
-  opisBrakuApi,
+  odswiez,
   uruchom,
   otworzBuilder,
 }: {
   workflow: WorkflowNaLiscie;
   projektId: string;
   ostatniRun: OstatniRun;
-  // id elementu z wyjasnieniem, czemu akcje sa wylaczone.
-  opisBrakuApi: string;
+  odswiez: () => void;
   uruchom: (nazwa: string) => void;
   otworzBuilder: (nazwa: string) => void;
 }) {
@@ -102,13 +208,7 @@ export function KafelekWorkflowu({
               {liczba_bledow > 0 ? "Napraw w Builderze" : "Otwórz w Builderze"}
             </a>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {["Eksportuj", "Duplikuj", "Usuń"].map((akcja) => (
-              <Przycisk key={akcja} wariant="drugorzedny" disabled aria-label={`${akcja} workflow ${name}`} aria-describedby={opisBrakuApi}>
-                {akcja}
-              </Przycisk>
-            ))}
-          </div>
+          <AkcjePliku name={name} projektId={projektId} odswiez={odswiez} />
         </div>
       </Kafelek>
     </article>

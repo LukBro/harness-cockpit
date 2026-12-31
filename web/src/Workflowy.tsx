@@ -4,6 +4,7 @@ import type { RunNaLiscie, RunStatus, WorkflowNaLiscie } from "./api";
 import { fetchZSesja } from "./Konto";
 import { Przycisk } from "./ui/Przycisk";
 import { Siatka } from "./ui/Siatka";
+import { ImportWorkflowu } from "./workflowy/ImportWorkflowu";
 import { KafelekWorkflowu, type OstatniRun } from "./workflowy/KafelekWorkflowu";
 
 const ODSWIEZANIE_RUNOW_MS = 5000;
@@ -11,7 +12,6 @@ const ODSWIEZANIE_RUNOW_MS = 5000;
 const LIMIT_LISTY = 100;
 // STATUSY_AKTYWNE w services/runs.py.
 const AKTYWNE: ReadonlySet<RunStatus> = new Set<RunStatus>(["pending", "running", "waiting"]);
-const ID_BRAKU_API = "workflowy-brak-api";
 
 // Runy projektu; null = przed odpowiedzia. Odpytujemy, bo run startuje z okna obok.
 function useRunyProjektu(projektId: string) {
@@ -69,6 +69,7 @@ export function Workflowy({
   const [proba, setProba] = useState(0);
   const [wynik, setWynik] = useState<{ projekt: string; lista: WorkflowNaLiscie[]; blad: string | null } | null>(null);
   const ostatniRun = useRunyProjektu(projektId);
+  const odswiez = () => setProba((p) => p + 1);
 
   useEffect(() => {
     setWynik(null);
@@ -100,7 +101,7 @@ export function Workflowy({
       return (
         <>
           <p className="text-fail">Nie udało się pobrać listy workflow: {wynik.blad}</p>
-          <Przycisk wariant="drugorzedny" onClick={() => setProba((p) => p + 1)}>
+          <Przycisk wariant="drugorzedny" onClick={odswiez}>
             Spróbuj ponownie pobrać kafelki
           </Przycisk>
         </>
@@ -115,7 +116,7 @@ export function Workflowy({
             workflow={w}
             projektId={projektId}
             ostatniRun={ostatniRun(w.name)}
-            opisBrakuApi={ID_BRAKU_API}
+            odswiez={odswiez}
             uruchom={uruchom}
             otworzBuilder={otworzBuilder}
           />
@@ -126,12 +127,7 @@ export function Workflowy({
 
   return (
     <section aria-label="Lista workflow" className="mb-6 max-w-[720px]">
-      <Przycisk wariant="drugorzedny" disabled aria-label="Importuj workflow" aria-describedby={ID_BRAKU_API}>
-        Importuj workflow
-      </Przycisk>
-      <p id={ID_BRAKU_API} className="text-muted">
-        Eksport, import, duplikowanie i usuwanie są niedostępne: brakuje API.
-      </p>
+      <ImportWorkflowu key={projektId} projektId={projektId} wylaczony={offline || projektId === ""} odswiez={odswiez} />
       {tresc()}
     </section>
   );

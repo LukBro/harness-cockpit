@@ -586,12 +586,20 @@ TRASY_ZMIENIAJACE_DEFINICJE = {
     "zapis_workflow": ("PUT", "/api/workflows/x", {}, {"tresc": _TRESC_WORKFLOW}),
     "zapis_struktury": ("PUT", "/api/workflows/x/structure", {},   # HAR-279
                         {**_STRUKTURA, "wersja": None}),
+    # HAR-282; obie fazy importu wymagaja `edycja_definicji`, takze ta bez zapisu
+    "usuniecie_workflow": ("DELETE", "/api/workflows/x", {}, None),
+    "duplikat_workflow": ("POST", "/api/workflows/x/duplicate", {}, {"new_name": "y"}),
+    "sprawdzenie_importu": ("POST", "/api/workflow-import/check", {},
+                            {"name": "y", "tresc": _TRESC_WORKFLOW, "skille": []}),
+    "import_workflow": ("POST", "/api/workflow-import", {},
+                        {"name": "y", "tresc": _TRESC_WORKFLOW, "skille": []}),
 }
 TRASY_ODCZYTU_WORKFLOW = {
     "lista_workflow": ("GET", "/api/workflows", {}, None),
     "walidacja_workflow": ("GET", "/api/workflows/x/validate", {}, None),
     "odczyt_struktury": ("GET", "/api/workflows/x", {}, None),   # HAR-279
     "walidacja_struktury": ("POST", "/api/workflows/x/validate", {}, _STRUKTURA),
+    "eksport_workflow": ("GET", "/api/workflows/x/export", {}, None),   # HAR-282
 }
 NOWE_TRASY_DEFINICJI = {**TRASY_ZMIENIAJACE_DEFINICJE, **TRASY_ODCZYTU_WORKFLOW}
 # walidacja struktury nic nie zmienia, ale to POST: token CSRF jest wymagany
@@ -812,6 +820,77 @@ async def test_czlonek_zespolu_nie_czyta_artefaktow_runu_cudzego_zespolu(swiat, 
     assert runner_nie_jest_pytany == []
 
 
+# --- HAR-280: sprawdzenie komendy projektu i lista gotowosci (`uruchamianie`) -------------------
+
+TRASY_GOTOWOSCI = {
+    "sprawdzenie_komendy": "/api/projects/{projekt}/capabilities/test/sprawdzenie",
+    "lista_gotowosci": "/api/projects/{projekt}/gotowosc",
+}
+
+
+@pytest.mark.parametrize("wzor", TRASY_GOTOWOSCI.values(), ids=TRASY_GOTOWOSCI.keys())
+async def test_obserwator_nie_uruchamia_komend_projektu_a_runner_nie_jest_pytany(
+    swiat, runner_nie_jest_pytany, wzor,
+):
+    projekt = await _projekt_zespolu(swiat, swiat.tenant_a, swiat.runner_a)
+    klient = await _zalogowany(swiat, swiat.obserwator_a)
+
+    odp = await klient.post(wzor.format(projekt=projekt))
+
+    assert odp.status_code == 403
+    assert odp.json() == {"detail": "rola viewer nie może uruchamiać runów"}
+    assert runner_nie_jest_pytany == []
+
+
+@pytest.mark.parametrize("wzor", TRASY_GOTOWOSCI.values(), ids=TRASY_GOTOWOSCI.keys())
+async def test_czlonek_zespolu_nie_uruchamia_komend_projektu_cudzego_zespolu(
+    swiat, runner_nie_jest_pytany, wzor,
+):
+    cudzy = await _projekt_zespolu(swiat, swiat.tenant_b, swiat.runner_b, "/repo/cudzy")
+    klient = await _zalogowany(swiat, swiat.wlasciciel_a)
+
+    odp = await klient.post(wzor.format(projekt=cudzy))
+
+    assert odp.status_code == 404
+    assert odp.json() == {"detail": "projekt nieznany"}   # odmowa trasy, nie brak trasy
+    assert runner_nie_jest_pytany == []
+
+
+@pytest.mark.parametrize("wzor", TRASY_GOTOWOSCI.values(), ids=TRASY_GOTOWOSCI.keys())
+async def test_bez_sesji_komendy_projektu_daja_401_takze_na_localhoscie(
+    swiat, runner_nie_jest_pytany, wzor,
+):
+    projekt = await _projekt_zespolu(swiat, swiat.tenant_a, swiat.runner_a)
+    klient = swiat.nowy_klient()
+    assert klient.base_url.host == "127.0.0.1"
+
+    odp = await klient.post(wzor.format(projekt=projekt))
+
+    assert odp.status_code == 401
+    assert runner_nie_jest_pytany == []
+
+
+@pytest.mark.parametrize(("naglowek", "komunikat"), [
+    (None, "brak tokenu CSRF"), ("zly-token", "nieprawidłowy token CSRF")],
+    ids=["brak_tokenu", "zly_token"])
+@pytest.mark.parametrize("wzor", TRASY_GOTOWOSCI.values(), ids=TRASY_GOTOWOSCI.keys())
+async def test_komendy_projektu_bez_poprawnego_tokenu_csrf_dostaja_403_a_runner_nie_jest_pytany(
+    swiat, runner_nie_jest_pytany, wzor, naglowek, komunikat,
+):
+    projekt = await _projekt_zespolu(swiat, swiat.tenant_a, swiat.runner_a)
+    klient = await _zalogowany(swiat, swiat.wlasciciel_a)
+    if naglowek is None:
+        del klient.headers[NAGLOWEK_CSRF]
+    else:
+        klient.headers[NAGLOWEK_CSRF] = naglowek
+
+    odp = await klient.post(wzor.format(projekt=projekt))
+
+    assert odp.status_code == 403
+    assert odp.json() == {"detail": komunikat}
+    assert runner_nie_jest_pytany == []
+
+
 # --- HAR-281: okno wyboru katalogu na maszynie runnera ----------------------------------------
 
 
@@ -1022,6 +1101,11 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("GET", "/api/workflows/{name}"): {"kontekst_sesji"},   # HAR-279
         ("POST", "/api/workflows/{name}/validate"): {"kontekst_sesji"},
         ("PUT", "/api/workflows/{name}/structure"): {"kontekst_sesji"},
+        ("DELETE", "/api/workflows/{name}"): {"kontekst_sesji"},            # HAR-282
+        ("POST", "/api/workflows/{name}/duplicate"): {"kontekst_sesji"},
+        ("GET", "/api/workflows/{name}/export"): {"kontekst_sesji"},
+        ("POST", "/api/workflow-import/check"): {"kontekst_sesji"},
+        ("POST", "/api/workflow-import"): {"kontekst_sesji"},
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"): {"kontekst_sesji"},   # HAR-182
         ("GET", "/api/runs/{run_id}/graf"): {"kontekst_sesji"},                  # HAR-213
         ("POST", "/api/konto/wyloguj"): {"kontekst_sesji"},
@@ -1032,6 +1116,9 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("POST", "/api/runnery"): {"kontekst_sesji"},                  # HAR-119
         ("GET", "/api/runnery"): {"kontekst_sesji"},                   # HAR-119
         ("DELETE", "/api/runnery/{runner_id}"): {"kontekst_sesji"},    # HAR-119
+        ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"):
+            {"kontekst_sesji"},                                        # HAR-280
+        ("POST", "/api/projects/{project_id}/gotowosc"): {"kontekst_sesji"},   # HAR-280
     }
     assert {k: trasy.get(k) for k in oczekiwane} == oczekiwane
 
@@ -1079,6 +1166,11 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("GET", "/api/workflows/{name}"),   # HAR-279
         ("POST", "/api/workflows/{name}/validate"),
         ("PUT", "/api/workflows/{name}/structure"),
+        ("DELETE", "/api/workflows/{name}"),            # HAR-282
+        ("POST", "/api/workflows/{name}/duplicate"),
+        ("GET", "/api/workflows/{name}/export"),
+        ("POST", "/api/workflow-import/check"),
+        ("POST", "/api/workflow-import"),
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"),
         ("GET", "/api/runs/{run_id}/graf"),       # HAR-213
         ("GET", "/api/tickety"),
@@ -1097,6 +1189,8 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("POST", "/api/runnery"),                 # HAR-119
         ("GET", "/api/runnery"),                  # HAR-119
         ("DELETE", "/api/runnery/{runner_id}"),   # HAR-119
+        ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),   # HAR-280
+        ("POST", "/api/projects/{project_id}/gotowosc"),                           # HAR-280
     }
 
 

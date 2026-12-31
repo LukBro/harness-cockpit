@@ -14,11 +14,20 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from ruamel.yaml import YAML
+from ruamel.yaml.events import (
+    AliasEvent,
+    CollectionEndEvent,
+    CollectionStartEvent,
+    Event,
+    NodeEvent,
+    ScalarEvent,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cockpit.db.models import Definicja, Project
 
-from . import projekty, runs, skille_api, zapytania_runnera
+from . import katalog, projekty, runs, skille_api, zapytania_runnera
 from .errors import (
     BledyWalidacjiWorkflow,
     NiespojneDane,
@@ -366,3 +375,171 @@ async def zapisz_strukture(
         await projekty.zapisz_plik_projektu(
             s, tenant_id, projekt, _sciezka_workflow(nazwa), nowy, polaczone, wyslij)
     return {**_odpowiedz(problemy), "wersja": _wersja(nowy)}
+
+
+# ---- usuniecie, duplikat, eksport i import (HAR-282) -----------------------------------------
+
+def _wczytany(tekst: str) -> Workflow:
+    workflow, problemy = wczytaj_workflow_z_tekstu(tekst)
+    if workflow is None:
+        raise NiespojneDane(problemy[0].komunikat)
+    return workflow
+
+
+def _name(tekst: str) -> tuple[Event, Event] | None:
+    """Zdarzenia parsera (klucz, wartosc) dla `name` najwyzszego poziomu; None, gdy go nie ma."""
+    glebokosc, dzieci, klucz = 0, 0, None
+    for z in YAML(typ="rt", pure=True).parse(tekst):
+        if isinstance(z, CollectionEndEvent):
+            glebokosc -= 1
+            continue
+        if glebokosc == 1 and isinstance(z, NodeEvent):
+            if klucz is not None:
+                return klucz, z
+            if dzieci % 2 == 0 and isinstance(z, ScalarEvent) and z.value == "name":
+                klucz = z
+            dzieci += 1
+        if isinstance(z, CollectionStartEvent):
+            glebokosc += 1
+    return None
+
+
+def _z_nazwa(tekst: str, nazwa: str) -> str:
+    """Tekst z podmienionym wylacznie skalarem `name` (nie zrzut ruamel): reszta bajt w bajt.
+    `nazwa` przeszla `_sprawdz_nazwe`, wiec w cudzyslowie nie wymaga ucieczek."""
+    obecna = _wczytany(tekst)._mapa.get("name")
+    para = _name(tekst)
+    # wartosc wczytana, nie tekst skalara: `name: true` to nie napis "true"
+    if para is None or obecna == nazwa:
+        return tekst
+    klucz, wartosc = para
+    zla = NiespojneDane("nazwy w pliku nie da sie podmienic: popraw pole name recznie")
+    if not isinstance(wartosc, (ScalarEvent, AliasEvent)):
+        raise zla
+    start = wartosc.start_mark.index
+    koniec = start + len(tekst[start:wartosc.end_mark.index].rstrip())   # skalar blokowy
+    cytat = f'"{nazwa}"'
+    # pusty skalar: parser stawia go przy nastepnym tokenie, wiec wstawiamy za dwukropkiem klucza
+    if wartosc.start_mark.index == wartosc.end_mark.index:
+        dwukropek = tekst.find(":", klucz.end_mark.index)
+        if dwukropek < 0:   # `? name` bez wartosci
+            raise zla
+        start = koniec = dwukropek + 1
+        cytat = f" {cytat}"
+    wynik = f"{tekst[:start]}{cytat}{tekst[koniec:]}"
+    po, _ = wczytaj_workflow_z_tekstu(wynik)   # np. zgubiona kotwica, do ktorej jest alias
+    if po is None or po._mapa.get("name") != nazwa:
+        raise zla
+    return wynik
+
+
+def _odwolania_do_skilli(workflow: Workflow) -> list[str]:
+    """Id skilli z surowej mapy `steps` (takze z krokow niepoprawnych), bez powtorzen.
+
+    `skill` inny niz napis to NiespojneDane: pominiety dalby niepelna liste udajaca komplet."""
+    odwolania: dict[str, None] = {}
+    for id_kroku, krok in workflow._mapa["steps"].items():
+        if not isinstance(krok, dict) or krok.get("skill") is None:
+            continue
+        if not isinstance(krok["skill"], str):
+            # repr: samotny surogat w nazwie kroku nie zakodowalby sie w odpowiedzi
+            raise NiespojneDane(f"krok {str(id_kroku)!r}: pole skill musi byc napisem")
+        odwolania[str(krok["skill"])] = None
+    return list(odwolania)
+
+
+async def _skille_na_zywo(
+    s: AsyncSession, tenant_id: str, projekt: Project, polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict[str, dict]:
+    """Skille projektu (id -> pola) z zywej odpowiedzi runnera, nie z cache."""
+    _, wpis = await _katalog_runnera(s, tenant_id, projekt, polaczone, wyslij)
+    if wpis is None:   # brak dowodu, nie "brakuje wszystkiego"
+        raise PlikPozaZakresem("sciezka poza zakresem runnera")
+    katalog._sprawdz_ksztalt({"projekty": [wpis]})
+    wiersze, _ = katalog._skille_projektu(wpis["skille"])
+    return {w["klucz"]: w for w in wiersze}
+
+
+async def usun(
+    s: AsyncSession, tenant_id: str, project_id: str, nazwa: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> None:
+    """Usuwa plik workflow; dozwolone w trakcie runu (run ma kopie w katalogu runu)."""
+    _sprawdz_nazwe(nazwa)
+    # blokada: rownolegly zapis (odczyt, potem zapis) nie odtworzy usunietego pliku
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id, blokuj=True)
+    await projekty.usun_plik_projektu(
+        s, tenant_id, projekt, _sciezka_workflow(nazwa), polaczone, wyslij)
+
+
+async def duplikuj(
+    s: AsyncSession, tenant_id: str, project_id: str, nazwa: str, nowa: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> str:
+    _sprawdz_nazwe(nazwa)
+    _sprawdz_nazwe(nowa)
+    # blokada: zapis struktury nowego pliku (odczyt, potem zapis) nie nadpisze kopii
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id, blokuj=True)
+    tekst = await projekty.czytaj_plik_projektu(
+        s, tenant_id, projekt, _sciezka_workflow(nazwa), polaczone, wyslij)
+    await projekty.utworz_plik_projektu(
+        s, tenant_id, projekt, _sciezka_workflow(nowa), _z_nazwa(tekst, nowa),
+        polaczone, wyslij)
+    return nowa
+
+
+async def eksportuj(
+    s: AsyncSession, tenant_id: str, project_id: str, nazwa: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Tresc pliku i nazwy skilli, do ktorych sie odwoluje; nigdy tresc skilli ani sciezki."""
+    _sprawdz_nazwe(nazwa)
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id)
+    tekst = await projekty.czytaj_plik_projektu(
+        s, tenant_id, projekt, _sciezka_workflow(nazwa), polaczone, wyslij)
+    odwolania = _odwolania_do_skilli(_wczytany(tekst))
+    znane = await _skille_na_zywo(s, tenant_id, projekt, polaczone, wyslij)
+    odpowiedz = {
+        "name": nazwa, "tresc": tekst,
+        "skille": [{"id": i, "nazwa": znane[i]["nazwa"] if i in znane else i}
+                   for i in odwolania]}
+    _sprawdz_odsylalnosc(odpowiedz)
+    return odpowiedz
+
+
+async def braki_importu(
+    s: AsyncSession, tenant_id: str, project_id: str, nazwa: str, tresc: str,
+    skille: list[dict], polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Skille z `tresc`, ktorych nie ma w repo projektu docelowego; liczone z zywej odpowiedzi
+    runnera, nie z cache. Nic nie zapisuje."""
+    _sprawdz_nazwe(nazwa)
+    odwolania = _odwolania_do_skilli(_wczytany(tresc))
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id)
+    znane = await _skille_na_zywo(s, tenant_id, projekt, polaczone, wyslij)
+    nazwy = {x["id"]: x["nazwa"] for x in skille}
+    braki = []
+    for i in odwolania:
+        w = znane.get(i)
+        if w is not None and w["zakres"] != "globalny":
+            continue
+        globalny = w is not None and w["problem"] is None
+        braki.append({"id": i, "nazwa": w["nazwa"] if globalny else nazwy.get(i, i),
+                      "globalny": globalny})
+    odpowiedz = {"braki": braki}
+    _sprawdz_odsylalnosc(odpowiedz)
+    return odpowiedz
+
+
+async def importuj(
+    s: AsyncSession, tenant_id: str, project_id: str, nazwa: str, tresc: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> str:
+    """Tworzy plik workflow z importu; braki skilli nie blokuja (pokaze je walidacja)."""
+    _sprawdz_nazwe(nazwa)
+    tekst = _z_nazwa(tresc, nazwa)
+    # blokada: zapis struktury nowego pliku (odczyt, potem zapis) nie nadpisze importu
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id, blokuj=True)
+    await projekty.utworz_plik_projektu(
+        s, tenant_id, projekt, _sciezka_workflow(nazwa), tekst, polaczone, wyslij)
+    return nazwa

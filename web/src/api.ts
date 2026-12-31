@@ -47,3 +47,7 @@ export type OdpowiedzZapisuStruktury = Schemat["OdpowiedzZapisuStruktury"];
 export type ListaSkilli = Schemat["ListaSkilli"];
 export type SkillNaLiscie = Schemat["SkillNaLiscie"];
 export type CapabilitiesProjektu = Schemat["CapabilitiesProjektu"];
+export type DuplikatIn = Schemat["DuplikatIn"];
+export type ImportWorkflowuIn = Schemat["ImportWorkflowuIn"];
+export type EksportWorkflowu = Schemat["EksportWorkflowu"];
+export type BrakiImportu = Schemat["BrakiImportu"];

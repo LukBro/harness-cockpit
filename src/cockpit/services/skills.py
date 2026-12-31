@@ -9,7 +9,9 @@ from __future__ import annotations
 import io
 import re
 import shutil
+import sys
 from collections.abc import Iterable
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -146,6 +148,10 @@ def _mapa_frontmattera(fm: str, opis: object) -> CommentedMap:
     except (YAMLError, RecursionError, ValueError, TypeError, OverflowError) as e:
         # ValueError/OverflowError: konstrukcja wartosci (np. data 2024-02-30), nie skladnia
         raise BlednySkill(f"niepoprawny frontmatter w {opis}: {e}") from e
+    except (KeyError, IndexError, AttributeError, AssertionError) as e:
+        # zly tag (`!!bool x`, `!!int 0b`, `!!set x`, `!!omap` z powtorzonym kluczem);
+        # `str(e)` nic nie mowi, tekst idzie do 422
+        raise BlednySkill(f"niepoprawny frontmatter w {opis}: nieprawidlowa wartosc") from e
     if mapa is None:
         mapa = CommentedMap()
     if not isinstance(mapa, CommentedMap):
@@ -166,9 +172,13 @@ def _pola_skilla(mapa: CommentedMap, katalog: str, *, scisle: bool, opis: object
         if pole not in dane:
             raise BlednySkill(f"brak pola '{pole}' w {opis}")
     dozwolone = ", ".join(r.value for r in Rola)
-    if str(dane["role"]) not in {r.value for r in Rola}:
-        raise BlednySkill(f"nieznana rola '{dane['role']}' w {opis} (dozwolone: {dozwolone})")
-    if str(dane["id"]) != katalog:
+    rola = dane["role"]
+    if not isinstance(rola, str) or rola not in {r.value for r in Rola}:
+        opis_roli = f"'{rola}'" if isinstance(rola, str) else f"typu {type(rola).__name__}"
+        raise BlednySkill(f"nieznana rola {opis_roli} w {opis} (dozwolone: {dozwolone})")
+    if not isinstance(dane["id"], str) or not isinstance(dane["name"], str):
+        raise BlednySkill(f"id i name skilla {opis} musza byc napisami")
+    if dane["id"] != katalog:
         raise BlednySkill(f"id '{dane['id']}' rozni sie od nazwy katalogu '{katalog}' w {opis}")
     return dane
 
@@ -181,10 +191,18 @@ def metadane_skilla(frontmatter: str, katalog: str, *, scisle: bool) -> tuple[st
     dane = _pola_skilla(_mapa_frontmattera(frontmatter, opis), katalog, scisle=scisle, opis=opis)
     if dane is None:
         return None
-    id_skilla, nazwa, rola = dane["id"], dane["name"], dane["role"]
-    if not isinstance(id_skilla, str) or not isinstance(nazwa, str):
-        raise BlednySkill(f"id i name skilla {opis} musza byc napisami")
-    return id_skilla, nazwa, str(rola)
+    return dane["id"], dane["name"], str(dane["role"])
+
+
+def _element_listy(wartosc: Any, pole: str, opis: object) -> str:
+    """Skalar z listy YAML jako napis; BlednySkill bez tresci wartosci."""
+    if isinstance(wartosc, (str, int, float, date, type(None))):
+        try:
+            return str(wartosc)
+        except ValueError:  # liczba 0x... ponad limit cyfr
+            pass
+    raise BlednySkill(
+        f"pole '{pole}' w {opis}: niedozwolony element typu {type(wartosc).__name__}")
 
 
 def _lista_napisow(wartosc: Any) -> tuple[str, ...] | None:
@@ -202,7 +220,8 @@ def _kontrakt_werdyktu(surowy: Any) -> KontraktWerdyktu | str:
         return "verdict musi być mapą"
     for klucz in surowy:
         if klucz not in _KLUCZE_WERDYKTU:
-            return f"nieznany klucz {klucz}"
+            nazwa = klucz if isinstance(klucz, str) else f"typu {type(klucz).__name__}"
+            return f"nieznany klucz {nazwa}"
     przechodzi = _lista_napisow(surowy.get("pass"))
     if not przechodzi:
         return "pass musi być niepustą listą napisów"
@@ -210,7 +229,7 @@ def _kontrakt_werdyktu(surowy: Any) -> KontraktWerdyktu | str:
     if oblewa is None:
         return "fail musi być listą napisów"
     linia = surowy.get("line", 1)
-    if not isinstance(linia, int) or isinstance(linia, bool) or linia < 1:
+    if not isinstance(linia, int) or isinstance(linia, bool) or not 1 <= linia <= sys.maxsize:
         return "line musi być liczbą całkowitą >= 1"
     prefiks = surowy.get("prefix", PREFIKS_WERDYKTU)
     if not isinstance(prefiks, str) or not prefiks:
@@ -244,15 +263,18 @@ def _zbuduj_skill(
     try:
         skill = Skill(
             **{
-                k: ([str(x) for x in v] if k in _POLA_LISTOWE and isinstance(v, list) else v)
+                k: ([_element_listy(x, k, opis) for x in v]
+                    if k in _POLA_LISTOWE and isinstance(v, list) else v)
                 for k, v in dane.items()
             },
             verdict=verdict,
             brief=brief,
             katalog=katalog,
         )
-    except (ValidationError, TypeError) as e:
-        raise BlednySkill(f"niepoprawny skill w {opis}: {e}") from e
+    except ValidationError as e:
+        # same nazwy pol: tekst bledu pydantic niesie tresc wartosci
+        pola = ", ".join(sorted({str(b["loc"][0]) for b in e.errors()}))
+        raise BlednySkill(f"niepoprawny skill w {opis}: bledne pola: {pola}") from None
     # rola bez zapisu oddaje artefakt jako wynik agenta (HAR-160): wynik jest jeden
     if not profil_roli(skill.role).zapis and len(skill.produces) > 1:
         raise BlednySkill(

@@ -268,6 +268,8 @@ def domyslne_wyjatki() -> dict[type, str]:
         schematy.ZapisWorkflowu: "plik workflow u runnera",
         schematy.ZapisStruktury: "plik workflow u runnera",
         schematy.WalidacjaStruktury: "sama walidacja, nic nie jest zapisywane",
+        schematy.DuplikatIn: "nazwa pliku workflow u runnera, sprawdzana wzorcem w serwisie",
+        schematy.ImportWorkflowuIn: "plik workflow u runnera",
         konta.DaneLogowania: "dane służą do sprawdzenia konta, nie są zapisywane wprost",
         konta.ProsbaOReset: "email służy tylko do wyszukania konta",
         konta.PotwierdzenieResetu: "token i hasło nie są zapisywane jawnie",

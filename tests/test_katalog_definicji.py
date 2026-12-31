@@ -112,7 +112,7 @@ def test_limit_pozycji_katalogu_to_dwa_tysiace():
 
 async def test_projekt_bez_skilli_i_workflow_jest_na_liscie_z_pustymi_zbiorami(projekt):
     assert await _projekty() == [
-        {"projekt": str(projekt.korzen), "skille": [], "workflow": []}]
+        {"projekt": str(projekt.korzen), "skille": [], "workflow": [], "pominiete_skille": []}]
 
 
 async def test_skille_ze_wszystkich_czterech_zrodel_sa_w_kolejnosci_priorytetu(projekt):
@@ -295,7 +295,8 @@ async def test_skill_przez_dowiazanie_poza_zakres_runnera_jest_pominiety_bez_ble
     assert odp["ok"] is True
     [wpis] = odp["wynik"]["projekty"]
     assert _kat_skilli(wpis) == [("repo", ".cockpit/skills", "swoj")]
-    assert "wyciek" not in json.dumps(odp)
+    assert wpis["pominiete_skille"] == ["wyciek"]   # sama nazwa katalogu, bez sciezki celu
+    assert str(cudzy) not in json.dumps(odp)
     assert ZNACZNIK not in json.dumps(odp)
 
 
