@@ -642,7 +642,8 @@ async def _przelacz_zespol(swiat, klient) -> None:
 
 
 async def test_przelaczenie_zespolu_zamyka_strumien_runu_poprzedniego_zespolu(swiat, monkeypatch):
-    monkeypatch.setattr(settings, "sesja_kontrola_s", KROTKI_LIMIT_KONTROLI_S)
+    # długie okno na czas zmiany: kontrola w locie zapisałaby `ostatnia` po zmianie (HAR-199)
+    monkeypatch.setattr(settings, "sesja_kontrola_s", 3600)
     klient = await _zalogowany(swiat, swiat.wlasciciel)
     druga_karta = swiat.nowy_klient()   # ta sama sesja: to samo ciasteczko i token CSRF
     druga_karta.cookies.update(klient.cookies)
@@ -653,6 +654,7 @@ async def test_przelaczenie_zespolu_zamyka_strumien_runu_poprzedniego_zespolu(sw
         async with aclosing(_zdarzenia_sse(odp)) as strumien:
             await _poczekaj_na_subskrypcje(swiat.run)
             await _przelacz_zespol(swiat, druga_karta)
+            monkeypatch.setattr(settings, "sesja_kontrola_s", KROTKI_LIMIT_KONTROLI_S)
             time.sleep(3 * KROTKI_LIMIT_KONTROLI_S)   # okno kontroli mija przed publikacją
             await bus.publish_event(swiat.run, {"seq": 1, "kind": "log", "text": "po-przelaczeniu"})
             zdarzenia = await _do_konca(strumien)
@@ -662,7 +664,8 @@ async def test_przelaczenie_zespolu_zamyka_strumien_runu_poprzedniego_zespolu(sw
 
 
 async def test_usuniecie_czlonka_zamyka_jego_otwarty_strumien_runu(swiat, monkeypatch):
-    monkeypatch.setattr(settings, "sesja_kontrola_s", KROTKI_LIMIT_KONTROLI_S)
+    # długie okno na czas zmiany: kontrola w locie zapisałaby `ostatnia` po zmianie (HAR-199)
+    monkeypatch.setattr(settings, "sesja_kontrola_s", 3600)
     klient = await _zalogowany(swiat, swiat.czlonek)
     wlasciciel = await _zalogowany(swiat, swiat.wlasciciel)
 
@@ -674,6 +677,7 @@ async def test_usuniecie_czlonka_zamyka_jego_otwarty_strumien_runu(swiat, monkey
                 f"/api/zespol/czlonkowie/{swiat.czlonek.id}",
                 headers={NAGLOWEK_ZESPOLU: swiat.tenant})
             assert usuniecie.status_code == 204
+            monkeypatch.setattr(settings, "sesja_kontrola_s", KROTKI_LIMIT_KONTROLI_S)
             time.sleep(3 * KROTKI_LIMIT_KONTROLI_S)   # okno kontroli mija przed publikacją
             await bus.publish_event(swiat.run, {"seq": 1, "kind": "log", "text": "po-usunieciu"})
             zdarzenia = await _do_konca(strumien)

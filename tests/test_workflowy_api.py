@@ -3263,19 +3263,27 @@ async def test_braki_dla_projektu_poza_zakresem_runnera_to_403_a_nie_brak_wszyst
     f"id: {LICZBA_NIE_DO_ZAPISANIA}\nname: zly\nrole: author\n",
 ], ids=["zly_znacznik", "liczba_nie_do_zapisania"])
 @pytest.mark.parametrize("rodzaj", ["eksport", "sprawdzenie_importu"])
-async def test_skill_z_niepoprawna_wartoscia_yaml_to_409_z_opisem_a_nie_awaria(
+async def test_zepsuty_skill_nie_blokuje_eksportu_ani_sprawdzenia_importu_workflow(
         swiat, rodzaj, frontmatter):
-    _zapisz_wf_na_dysku(swiat, "x", WF_POPRAWNY)
+    tresc = _wf_ze_skillami("zdrowy", "nigdzie")
+    _zapisz_wf_na_dysku(swiat, "x", tresc)
+    _skill(swiat.korzen, PODKATALOG, "zdrowy")
     klient = await _klient_z_katalogiem(swiat)
-    # po odswiezeniu katalogu: samo odswiezenie nie tlumaczy tego bledu
+    # po odswiezeniu katalogu: zepsuty skill przychodzi dopiero z zywej odpowiedzi runnera
     plik = swiat.korzen / PODKATALOG / "zly" / "SKILL.md"
     plik.parent.mkdir(parents=True)
     plik.write_text(f"---\n{frontmatter}---\nBrief.\n")
 
-    odp = await _wywolaj_akcje(klient, rodzaj, swiat.projekt_a)
+    odp = await (_eksportuj(klient, "x", swiat.projekt_a) if rodzaj == "eksport"
+                 else _sprawdz_import(klient, swiat.projekt_a, "w", tresc))
 
-    assert (odp.status_code, odp.json()) == (
-        409, {"detail": "katalog runnera zawiera plik z niepoprawnym YAML"})
+    assert odp.status_code == 200, odp.text
+    if rodzaj == "eksport":
+        assert sorted(odp.json()["skille"], key=lambda s: s["id"]) == [
+            {"id": "nigdzie", "nazwa": "nigdzie"},
+            {"id": "zdrowy", "nazwa": "Skill zdrowy"}]
+    else:
+        assert odp.json() == {"braki": [{"id": "nigdzie", "nazwa": "nigdzie", "globalny": False}]}
     assert not _plik_wf(swiat, "kopia").exists()
     assert not ZAPISY_U_RUNNERA & set(_typy_wywolan(swiat))
 

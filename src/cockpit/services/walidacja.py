@@ -113,6 +113,11 @@ def _zapis_do_gita(komenda: str) -> bool:
     return False
 
 
+def _opis_wartosci(wartosc: Any) -> str:
+    # nie-napis tylko z typu: `repr` rekurencji albo liczby 0x... potrafi rzucic
+    return repr(wartosc) if isinstance(wartosc, str) else f"typu {type(wartosc).__name__}"
+
+
 def waliduj_definicje(definicja: Mapping[str, Any]) -> list[Naruszenie]:
     """Sprawdza definicje kroku: role_binding, reviewer_readonly, no_git_write. Nie rzuca."""
     wynik: list[Naruszenie] = []
@@ -127,7 +132,7 @@ def waliduj_definicje(definicja: Mapping[str, Any]) -> list[Naruszenie]:
         except ValueError:
             wynik.append(Naruszenie(
                 Niezmiennik.role_binding,
-                f"nieznana rola {surowa!r} - dozwolone: {', '.join(r.value for r in Rola)}",
+                f"nieznana rola {_opis_wartosci(surowa)} - dozwolone: {', '.join(r.value for r in Rola)}",
             ))
 
     obecne = [k for k in KLUCZE_ZAPISU if k in definicja]
@@ -161,7 +166,7 @@ def waliduj_definicje(definicja: Mapping[str, Any]) -> list[Naruszenie]:
         except ValueError:
             wynik.append(Naruszenie(
                 Niezmiennik.role_binding,
-                f"tier {surowy!r} nie jest tierem ({', '.join(t.value for t in Tier)}) - {wskazowka}",
+                f"tier {_opis_wartosci(surowy)} nie jest tierem ({', '.join(t.value for t in Tier)}) - {wskazowka}",
             ))
         else:
             if rola is not None and tier != profil_roli(rola).tier:

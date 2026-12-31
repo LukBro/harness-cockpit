@@ -66,6 +66,7 @@ class _Wyjscie:
 
     skrot: Any = field(default_factory=hashlib.sha256)
     ogon: bytes = b""
+    limit_ogona: int = LIMIT_OGONA
     ma_tresc: bool = False
     dekoder: Any = field(
         default_factory=lambda: codecs.getincrementaldecoder("utf-8")(errors="replace"))
@@ -78,7 +79,7 @@ class _Wyjscie:
 async def _czytaj(strumien: asyncio.StreamReader, wyjscie: _Wyjscie) -> None:
     while kawalek := await strumien.read(ROZMIAR_KAWALKA):
         wyjscie.skrot.update(kawalek)
-        wyjscie.ogon = (wyjscie.ogon + kawalek)[-LIMIT_OGONA:]
+        wyjscie.ogon = (wyjscie.ogon + kawalek)[-wyjscie.limit_ogona:]
         if wyjscie.pelne is not None and not wyjscie.przepelnione:
             wyjscie.pelne += kawalek
             if len(wyjscie.pelne) > LIMIT_RAPORTU:
@@ -125,6 +126,21 @@ async def _uruchom(
     return przekroczony
 
 
+def rozbij_komende(komenda: str) -> list[str]:
+    """argv komendy capability bez powloki; `[]`, gdy komenda pusta albo nieczytelna."""
+    try:
+        return shlex.split(komenda)
+    except ValueError:
+        return []
+
+
+def opcje_komendy(worktree: Path) -> dict[str, Any]:
+    """Opcje startu komendy capability: wlasna grupa procesow, stdin z /dev/null, stderr razem
+    ze stdout. Blad startu (`OSError`, `ValueError`) mapuje wolajacy."""
+    return {"cwd": worktree, "start_new_session": True, "stdin": asyncio.subprocess.DEVNULL,
+            "stdout": asyncio.subprocess.PIPE, "stderr": asyncio.subprocess.STDOUT}
+
+
 def _porazka(capability: str, powod: str, kod: int | None) -> WynikKroku:
     return WynikKroku(status="nieudany", powod=f"check {capability}: {powod}", kod_wyjscia=kod)
 
@@ -153,11 +169,7 @@ async def _wykonaj_komende(
     """Wspolny rdzen checku: wynik kroku i wyjscie komendy (`None`, gdy komenda nie ruszyla).
 
     Z `pelne` czytnik zachowuje cale wyjscie (do limitu `LIMIT_RAPORTU`), nie tylko ogon."""
-    try:
-        argv = shlex.split(komenda)
-    except ValueError:
-        # mutant None jest rownowazny (nastepna linia `if not argv:` traktuje None i [] tak samo)
-        argv = []  # pragma: no mutate
+    argv = rozbij_komende(komenda)
     if not argv:
         return _porazka(capability, "komenda nieczytelna", None), None
     naruszenie = sprawdz_katalog_runu(katalog_kroku, worktree)
@@ -166,10 +178,8 @@ async def _wykonaj_komende(
 
     start = datetime.now(timezone.utc).isoformat()
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *argv, cwd=worktree, start_new_session=True, stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-    except OSError as blad:
+        proc = await asyncio.create_subprocess_exec(*argv, **opcje_komendy(worktree))
+    except (OSError, ValueError) as blad:   # ValueError: NUL w argumencie
         return _porazka(
             capability, f"nie uruchomiono komendy ({type(blad).__name__})", None), None
     wyjscie = _Wyjscie(pelne=bytearray() if pelne else None)

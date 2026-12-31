@@ -456,11 +456,7 @@ async def _skille_na_zywo(
     if wpis is None:   # brak dowodu, nie "brakuje wszystkiego"
         raise PlikPozaZakresem("sciezka poza zakresem runnera")
     katalog._sprawdz_ksztalt({"projekty": [wpis]})
-    try:
-        wiersze, _ = katalog._skille_projektu(wpis["skille"])
-    # ValueError: liczba dluzsza niz limit konwersji na napis (np. `id: 0xfff...`)
-    except (ValueError, *skille_api._BLEDY_KONSTRUKCJI_YAML):
-        raise StanNiemozliwy("katalog runnera zawiera plik z niepoprawnym YAML") from None
+    wiersze, _ = katalog._skille_projektu(wpis["skille"])
     return {w["klucz"]: w for w in wiersze}
 
 

@@ -41,10 +41,6 @@ _PREFIKS_ODMOWY_ZA_DUZY = "plik jest wiekszy niz limit "   # dalej "<N> KB" z ko
 # zakres zapisu -> podkatalog skilli; `~/` to katalog domowy runnera (rozwija go runner)
 _PODKATALOG_ZAPISU = {"project": ".cockpit/skills", "global": "~/.cockpit/skills"}
 _ZAKRES_BEZ_KATALOGU = {"project": "lokalny", "global": "globalny"}
-# Wyjatki, ktore ruamel naprawde rzuca przy konstrukcji wartosci z zlym tagiem i ktorych parser
-# skilli (`skills._mapa_frontmattera`) nie tlumaczy: `!!bool x` (KeyError), `!!set x`
-# (AttributeError), `!!int 0b` (IndexError); ValueError tlumaczy sam parser.
-_BLEDY_KONSTRUKCJI_YAML = (KeyError, AttributeError, IndexError)
 
 
 def _zapytanie_skilli(projekt: Project) -> Select:
@@ -140,11 +136,8 @@ def _plik_skilla(skill_id: str, frontmatter: str, brief: str) -> tuple[str, Skil
             f"{LIMIT_PLIKU_SKILLA_B // 1024} KB")
     if "\0" in tekst:   # runner odrzuca taki plik przy odczycie (`binarny`, operacje.py)
         raise NiespojneDane("plik skilla zawiera bajt NUL; runner nie odczyta takiego pliku")
-    try:
-        # zrodlo scisle zawsze oddaje skill albo rzuca BlednySkill
-        return tekst, skill_z_tekstu(tekst, skill_id, scisle=True)
-    except _BLEDY_KONSTRUKCJI_YAML:
-        raise BlednySkill("niepoprawny frontmatter: nieprawidlowa wartosc") from None
+    # zrodlo scisle zawsze oddaje skill albo rzuca BlednySkill
+    return tekst, skill_z_tekstu(tekst, skill_id, scisle=True)
 
 
 def _sciezka_skilla(zakres: str, skill_id: str) -> str:
@@ -202,12 +195,7 @@ async def _odswiez_katalog_projektu(
     _, wynik = await zapytania_runnera.zapytaj_runnera_online(
         s, tenant_id, "katalog_definicji", {}, polaczone, wyslij, runner_id=runner_id)
     ksztalt = _sprawdz_ksztalt(wynik)
-    try:
-        wiersze, _ = _wiersze(ksztalt, tenant_id, runner_id, datetime.now(timezone.utc))
-    except _BLEDY_KONSTRUKCJI_YAML:
-        # plik z zlym tagiem YAML (jakikolwiek skill runnera) nie moze zamienic zapisu, ktory
-        # sie udal, w 500; `_odswiez_po_zapisie` zostawia cache do recznego odswiezenia
-        raise StanNiemozliwy("katalog runnera zawiera plik z niepoprawnym YAML") from None
+    wiersze, _ = _wiersze(ksztalt, tenant_id, runner_id, datetime.now(timezone.utc))
     await s.execute(delete(Definicja).where(
         Definicja.tenant_id == tenant_id, Definicja.runner_id == runner_id))
     s.add_all(wiersze)
@@ -274,7 +262,7 @@ async def _jest_skill_globalny(
         raise   # offline, limit czasu, za duza odpowiedz, zly ksztalt, inna awaria: fail-closed
     try:
         return skill_z_tekstu(tresc, skill_id, scisle=True) is not None
-    except (BlednySkill, *_BLEDY_KONSTRUKCJI_YAML) as e:
+    except BlednySkill as e:
         logger.warning("globalny skill '%s' niepoprawny, traktuje jak brak: %s", skill_id, e)
         return False
 

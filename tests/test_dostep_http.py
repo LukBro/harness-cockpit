@@ -821,6 +821,77 @@ async def test_czlonek_zespolu_nie_czyta_artefaktow_runu_cudzego_zespolu(swiat, 
     assert runner_nie_jest_pytany == []
 
 
+# --- HAR-280: sprawdzenie komendy projektu i lista gotowosci (`uruchamianie`) -------------------
+
+TRASY_GOTOWOSCI = {
+    "sprawdzenie_komendy": "/api/projects/{projekt}/capabilities/test/sprawdzenie",
+    "lista_gotowosci": "/api/projects/{projekt}/gotowosc",
+}
+
+
+@pytest.mark.parametrize("wzor", TRASY_GOTOWOSCI.values(), ids=TRASY_GOTOWOSCI.keys())
+async def test_obserwator_nie_uruchamia_komend_projektu_a_runner_nie_jest_pytany(
+    swiat, runner_nie_jest_pytany, wzor,
+):
+    projekt = await _projekt_zespolu(swiat, swiat.tenant_a, swiat.runner_a)
+    klient = await _zalogowany(swiat, swiat.obserwator_a)
+
+    odp = await klient.post(wzor.format(projekt=projekt))
+
+    assert odp.status_code == 403
+    assert odp.json() == {"detail": "rola viewer nie może uruchamiać runów"}
+    assert runner_nie_jest_pytany == []
+
+
+@pytest.mark.parametrize("wzor", TRASY_GOTOWOSCI.values(), ids=TRASY_GOTOWOSCI.keys())
+async def test_czlonek_zespolu_nie_uruchamia_komend_projektu_cudzego_zespolu(
+    swiat, runner_nie_jest_pytany, wzor,
+):
+    cudzy = await _projekt_zespolu(swiat, swiat.tenant_b, swiat.runner_b, "/repo/cudzy")
+    klient = await _zalogowany(swiat, swiat.wlasciciel_a)
+
+    odp = await klient.post(wzor.format(projekt=cudzy))
+
+    assert odp.status_code == 404
+    assert odp.json() == {"detail": "projekt nieznany"}   # odmowa trasy, nie brak trasy
+    assert runner_nie_jest_pytany == []
+
+
+@pytest.mark.parametrize("wzor", TRASY_GOTOWOSCI.values(), ids=TRASY_GOTOWOSCI.keys())
+async def test_bez_sesji_komendy_projektu_daja_401_takze_na_localhoscie(
+    swiat, runner_nie_jest_pytany, wzor,
+):
+    projekt = await _projekt_zespolu(swiat, swiat.tenant_a, swiat.runner_a)
+    klient = swiat.nowy_klient()
+    assert klient.base_url.host == "127.0.0.1"
+
+    odp = await klient.post(wzor.format(projekt=projekt))
+
+    assert odp.status_code == 401
+    assert runner_nie_jest_pytany == []
+
+
+@pytest.mark.parametrize(("naglowek", "komunikat"), [
+    (None, "brak tokenu CSRF"), ("zly-token", "nieprawidłowy token CSRF")],
+    ids=["brak_tokenu", "zly_token"])
+@pytest.mark.parametrize("wzor", TRASY_GOTOWOSCI.values(), ids=TRASY_GOTOWOSCI.keys())
+async def test_komendy_projektu_bez_poprawnego_tokenu_csrf_dostaja_403_a_runner_nie_jest_pytany(
+    swiat, runner_nie_jest_pytany, wzor, naglowek, komunikat,
+):
+    projekt = await _projekt_zespolu(swiat, swiat.tenant_a, swiat.runner_a)
+    klient = await _zalogowany(swiat, swiat.wlasciciel_a)
+    if naglowek is None:
+        del klient.headers[NAGLOWEK_CSRF]
+    else:
+        klient.headers[NAGLOWEK_CSRF] = naglowek
+
+    odp = await klient.post(wzor.format(projekt=projekt))
+
+    assert odp.status_code == 403
+    assert odp.json() == {"detail": komunikat}
+    assert runner_nie_jest_pytany == []
+
+
 # --- HAR-281: okno wyboru katalogu na maszynie runnera ----------------------------------------
 
 
@@ -1061,6 +1132,9 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("POST", "/api/zespol/zaproszenia"): {"kontekst_sesji"},
         ("POST", "/api/zespol/zaproszenia/{id}/ponow"): {"kontekst_sesji"},
         ("DELETE", "/api/zespol/zaproszenia/{id}"): {"kontekst_sesji"},
+        ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"):
+            {"kontekst_sesji"},                                        # HAR-280
+        ("POST", "/api/projects/{project_id}/gotowosc"): {"kontekst_sesji"},   # HAR-280
     }
     assert {k: trasy.get(k) for k in oczekiwane} == oczekiwane
 
@@ -1144,6 +1218,8 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("POST", "/api/zespol/zaproszenia"),
         ("POST", "/api/zespol/zaproszenia/{id}/ponow"),
         ("DELETE", "/api/zespol/zaproszenia/{id}"),
+        ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),   # HAR-280
+        ("POST", "/api/projects/{project_id}/gotowosc"),                           # HAR-280
     }
 
 
