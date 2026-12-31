@@ -24,13 +24,13 @@ from cockpit.db import session as db_session
 from cockpit.db.models import (
     Base, Membership, RolaWZespole, Run, Runner, RunStatus, Sesja, User, Zaproszenie,
 )
-from cockpit.services import dostep, poczta, sesje, zespol
+from cockpit.services import dostep, konta, poczta, sesje, zespol
 from cockpit.services.dostep import OSTATNI_WLASCICIEL, ZESPOL_ZMIENIONY, Kontekst
 from cockpit.services.errors import (
     BrakCzlonkostwa, NieZnaleziono, StanNiemozliwy, Zabronione,
 )
 from cockpit.settings import settings
-from sesja_testowa import zaloguj_klienta, zaloz_czlonka, zaloz_wlasciciela
+from sesja_testowa import HASLO_TESTOWE, zaloguj_klienta, zaloz_czlonka, zaloz_wlasciciela
 from test_dostep import (  # noqa: F401 - maker_pg to fixture
     _czlonek, _ctx, _liczba_wlascicieli, _przeplot, _rola_w_bazie, _zespol, maker_pg, tylko_postgres,
 )
@@ -291,6 +291,54 @@ async def test_osoba_usunieta_z_zespolu_przyjmuje_nowe_zaproszenie_na_starej_ses
 
     assert odp.status_code == 200
     assert (await czlonek.get("/api/runs")).status_code == 200
+
+
+async def _zaloguj_haslem(klient, email: str):
+    """Prawdziwa trasa logowania; ciasteczko i token CSRF zostają na kliencie."""
+    odp = await klient.post("/api/konto/logowanie", json={"email": email, "haslo": HASLO_TESTOWE})
+    assert odp.status_code == 200, odp.text
+    klient.headers[NAGLOWEK_CSRF] = odp.json()["csrf"]
+
+
+async def _usuniety_z_jedynego_zespolu_loguje_sie_ponownie(swiat, monkeypatch):
+    """Członek Browarka (i tylko jego): loguje się, zostaje usunięty, wylogowuje i loguje znowu."""
+    # klient testowy chodzi po http: ciasteczko z flagą Secure nie wróciłoby do serwera
+    monkeypatch.setattr(settings, "ciasteczko_secure", False)
+    async with swiat.maker() as s:
+        (await s.get(User, swiat.member.id)).haslo_skrot = konta._HASHER.hash(HASLO_TESTOWE)
+        await s.commit()
+    wlasciciel = await swiat.jako(swiat.owner)
+    czlonek = swiat.anonim()
+    await _zaloguj_haslem(czlonek, swiat.member.email)
+    assert (await wlasciciel.delete(f"{CZLONKOWIE}/{swiat.member.id}")).status_code == 204
+    assert (await czlonek.post("/api/konto/wyloguj")).status_code == 204
+
+    await _zaloguj_haslem(czlonek, swiat.member.email)
+    return wlasciciel, czlonek
+
+
+async def test_osoba_usunieta_z_jedynego_zespolu_po_ponownym_zalogowaniu_przyjmuje_nowe_zaproszenie(
+    swiat, monkeypatch
+):
+    wlasciciel, czlonek = await _usuniety_z_jedynego_zespolu_loguje_sie_ponownie(swiat, monkeypatch)
+    token = _token((await _zapros(wlasciciel, swiat.member.email, rola="viewer"))["link"])
+
+    odp = await _przyjmij(czlonek, token)
+
+    assert odp.status_code == 200, odp.text
+    assert await _rola(swiat, swiat.a, swiat.member) == VIEWER
+    assert (await czlonek.get("/api/runs")).status_code == 200
+
+
+async def test_po_ponownym_zalogowaniu_bez_czlonkostwa_nie_widac_runow_dawnego_zespolu(
+    swiat, monkeypatch
+):
+    _, czlonek = await _usuniety_z_jedynego_zespolu_loguje_sie_ponownie(swiat, monkeypatch)
+
+    odp = await czlonek.get("/api/runs")
+
+    assert odp.status_code == 403, odp.text
+    assert await _rola(swiat, swiat.a, swiat.member) is None
 
 
 async def test_czlonek_przyjmujacy_zaproszenie_zachowuje_role_a_link_sie_zuzywa(swiat):
