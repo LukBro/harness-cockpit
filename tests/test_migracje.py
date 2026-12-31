@@ -1149,7 +1149,7 @@ def test_cofniecie_migracji_indeksow_usuwa_trzy_indeksy_i_zostawia_wczesniejsze(
         assert po.items() <= przed[tabela].items()
 
 
-# --- HAR-217: zaproszenia do zespolu (migracja 0019) ---
+# --- HAR-217: zaproszenia do zespolu (migracja 0020) ---
 
 
 def _wstaw_zaproszenie(c, id_wiersza: str, zamkniecie: str | None = None) -> None:
@@ -1163,13 +1163,13 @@ def _wstaw_zaproszenie(c, id_wiersza: str, zamkniecie: str | None = None) -> Non
 
 
 def test_migracja_zaproszen_tworzy_tabele_a_cofniecie_usuwa_ja_i_zostawia_role(cfg):
-    command.upgrade(cfg, "0018")
+    command.upgrade(cfg, "0019")
     assert "zaproszenie" not in _tabele_i_typy_w_public()[0]  # kontrast
 
-    command.upgrade(cfg, "0019")
+    command.upgrade(cfg, "0020")
     assert "zaproszenie" in _tabele_i_typy_w_public()[0]
 
-    command.downgrade(cfg, "0018")
+    command.downgrade(cfg, "0019")
 
     tabele, typy = _tabele_i_typy_w_public()
     assert "zaproszenie" not in tabele
