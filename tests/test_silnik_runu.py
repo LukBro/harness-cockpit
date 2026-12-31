@@ -33,6 +33,7 @@ from runner.agent import ProfilBackendu
 from runner.bufor import BladBufora, BrakMiejsca
 from runner.krok import WynikKroku, wykonaj_krok
 from runner.zakres import Zakres
+from test_projekt import bomba_odwolan
 
 RUN_ID = "run-80"
 LIMIT_S = 90
@@ -793,6 +794,21 @@ async def test_wadliwy_project_yaml_konczy_run_bledem_bez_startu_krokow(tmp_path
     tekst = sprawdz_blad_przed_startem(await uruchom(s, agent))
 
     assert "niepoprawny_yaml" in tekst
+    assert agent.wywolania == []
+
+
+@pytest.mark.parametrize("project", [
+    "stack: !!bool x\n",
+    "utworzono: 2024-02-30\n",
+    bomba_odwolan("listy", 6),
+], ids=["zly_tag", "nieistniejaca_data", "ogromne_odwolania"])
+async def test_project_yaml_ze_zla_wartoscia_konczy_run_bledem_bez_startu_krokow(tmp_path, project):
+    s = swiat(tmp_path, [K("a")], project=project)
+    agent = Szpieg()
+
+    tekst = sprawdz_blad_przed_startem(await uruchom(s, agent))
+
+    assert "niepoprawny YAML: niepoprawna wartosc" in tekst
     assert agent.wywolania == []
 
 
