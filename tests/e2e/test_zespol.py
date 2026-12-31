@@ -6,6 +6,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from argon2 import PasswordHasher
 from playwright.sync_api import expect
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -217,6 +218,78 @@ def test_przelaczenie_w_drugiej_karcie_przy_otwartym_runie_pokazuje_nowy_zespol_
     expect(page.get_by_role("button", name="Zaloguj", exact=True)).to_have_count(0)
     expect(page.get_by_text("Sesja wygasła")).to_have_count(0)
     assert _zespoly_sesji(czysta_baza, email) == {zespol_b}
+
+
+def _czlonek_tylko_jednego_zespolu(url: str, tenant_id: str, email: str, haslo: str) -> None:
+    """Konto z prawdziwym haslem i jedynym czlonkostwem: bez wlasnego zespolu z rejestracji."""
+    async def op(maker):
+        async with maker() as s:
+            user = User(email=email, haslo_skrot=PasswordHasher().hash(haslo))
+            s.add(user)
+            await s.flush()
+            s.add(Membership(tenant_id=tenant_id, user_id=user.id, rola=RolaWZespole.member))
+            await s.commit()
+
+    _w_bazie(url, op)
+
+
+def _zaloguj(page, email: str, haslo: str) -> None:
+    page.get_by_label("E-mail").fill(email, timeout=LIMIT_MS)
+    page.get_by_label("Hasło", exact=True).fill(haslo, timeout=LIMIT_MS)
+    with page.expect_response(
+            lambda r: r.url.endswith("/api/konto/logowanie"), timeout=LIMIT_MS) as odpowiedz:
+        page.get_by_role("button", name="Zaloguj", exact=True).click(timeout=LIMIT_MS)
+    assert odpowiedz.value.status == 200, odpowiedz.value.text()
+
+
+def test_usunieta_i_wylogowana_osoba_loguje_sie_z_linku_i_przyjmuje_nowe_zaproszenie(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela, browser
+):
+    wlasciciel = zalogowana_strona
+    email_wlasciciela, _ = dane_wlasciciela
+    zespol_a, _ = _dwa_zespoly(czysta_baza, email_wlasciciela)
+    email = f"gosc-{uuid.uuid4().hex[:10]}@example.com"
+    haslo = f"haslo-{uuid.uuid4().hex}"
+    _czlonek_tylko_jednego_zespolu(czysta_baza, zespol_a, email, haslo)
+
+    kontekst = browser.new_context()
+    try:
+        gosc = kontekst.new_page()
+        gosc.goto(adres_kokpitu)
+        _zaloguj(gosc, email, haslo)
+        _aktywny_w_przelaczniku(gosc, NAZWA_A)
+        gosc.get_by_role("button", name="Wyloguj", exact=True).click(timeout=LIMIT_MS)
+        expect(gosc.get_by_role("button", name="Zaloguj", exact=True)).to_be_visible(timeout=LIMIT_MS)
+        gosc.close()
+
+        wlasciciel.goto(adres_kokpitu)
+        wlasciciel.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
+        sekcja = wlasciciel.get_by_role("region", name="Zespół", exact=True)
+        wiersz = sekcja.get_by_role("row").filter(has_text=email)
+        wlasciciel.once("dialog", lambda okno: okno.accept())
+        wiersz.get_by_role("button", name="Usuń", exact=True).click(timeout=LIMIT_MS)
+        expect(wiersz).to_have_count(0, timeout=LIMIT_MS)
+        assert _rola(czysta_baza, email, zespol_a) is None
+        formularz = sekcja.get_by_role("form", name="Zaproś do zespołu", exact=True)
+        formularz.get_by_label("E-mail").fill(email, timeout=LIMIT_MS)
+        formularz.get_by_role("combobox").select_option(label="obserwator", timeout=LIMIT_MS)
+        formularz.get_by_role("button", name="Zaproś", exact=True).click(timeout=LIMIT_MS)
+        pole_linku = sekcja.get_by_label("Link zaproszenia")
+        expect(pole_linku).to_be_visible(timeout=LIMIT_MS)
+
+        gosc = kontekst.new_page()
+        gosc.goto(pole_linku.input_value(timeout=LIMIT_MS))
+        _zaloguj(gosc, email, haslo)
+        przyjmij = gosc.get_by_role("button", name="Przyjmij zaproszenie", exact=True)
+        expect(przyjmij).to_be_visible(timeout=LIMIT_MS)
+        assert _rola(czysta_baza, email, zespol_a) is None, "czlonkostwo przed przyjeciem"
+        with gosc.expect_navigation(timeout=LIMIT_MS):
+            przyjmij.click(timeout=LIMIT_MS)
+
+        _aktywny_w_przelaczniku(gosc, NAZWA_A)
+        assert _rola(czysta_baza, email, zespol_a) == RolaWZespole.viewer
+    finally:
+        kontekst.close()
 
 
 def test_zaproszona_osoba_dolacza_z_linku_a_po_usunieciu_wraca_do_swojego_zespolu(
