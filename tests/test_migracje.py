@@ -974,6 +974,62 @@ def test_definicja_zapisana_przez_model_zachowuje_listy_zakres_i_dlugi_problem(c
     assert _pola_skilla_definicji("d2") == (None, None, "lokalny", problem)
 
 
+# --- HAR-278: wymagane capabilities skilla w katalogu definicji (migracja 0019) ---
+# Jawne "0018"/"0019", nie "head": kolejne migracje nie zmieniaja sensu testow.
+
+
+def test_migracja_needs_dodaje_do_definicji_kolumne_dopuszczajaca_brak_wartosci(cfg):
+    command.upgrade(cfg, "0018")
+    assert "needs" not in _kolumny_tabeli("definicja")  # kontrast
+
+    command.upgrade(cfg, "0019")
+
+    assert _kolumny_tabeli("definicja").get("needs") == "YES"
+
+
+def test_definicja_sprzed_migracji_needs_ma_po_niej_brak_wartosci_a_nie_pusta_liste(cfg):
+    command.upgrade(cfg, "0018")
+
+    def wstaw(c):
+        _wstaw_runnera(c)
+        _wstaw_definicje(c, "d1")
+        c.commit()
+
+    _z_polaczeniem(wstaw)
+
+    command.upgrade(cfg, "0019")
+
+    def surowe(c):
+        return c.execute(text("SELECT needs IS NULL FROM definicja WHERE id = 'd1'")).scalar_one()
+
+    assert _z_polaczeniem(surowe) is True
+
+
+def test_cofniecie_migracji_needs_usuwa_tylko_te_kolumne_i_zostawia_dane_definicji(cfg):
+    command.upgrade(cfg, "0019")
+
+    def wstaw(c):
+        _wstaw_runnera(c)
+        _wstaw_definicje(c, "d1")
+        c.execute(text(
+            "UPDATE definicja SET needs = CAST('[\"test\"]' AS json), "
+            "consumes = CAST('[\"a.md\"]' AS json) WHERE id = 'd1'"))
+        c.commit()
+
+    _z_polaczeniem(wstaw)
+    przed = set(_kolumny_tabeli("definicja"))
+
+    command.downgrade(cfg, "0018")
+
+    assert set(_kolumny_tabeli("definicja")) == przed - {"needs"}
+
+    def zapytaj(c):
+        return tuple(c.execute(text(
+            "SELECT klucz, consumes::text FROM definicja WHERE id = 'd1'")).one())
+
+    assert _z_polaczeniem(zapytaj) == ("x", '["a.md"]')
+
+
 # --- HAR-119: metadane tokenu runnera (migracja 0017) ---
 
 KOLUMNY_TOKENU_RUNNERA = ("token_prefiks", "token_utworzony_at", "token_uzyty_at",

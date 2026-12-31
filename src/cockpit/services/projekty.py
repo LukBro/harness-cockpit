@@ -18,7 +18,7 @@ from cockpit.settings import settings
 
 from . import zapytania_runnera
 from .errors import NieZnaleziono, RunnerOffline, StanNiemozliwy
-from .projekt import PLIK_PROJEKTU, zmien_capabilities
+from .projekt import PLIK_PROJEKTU, odczytaj_capabilities, zmien_capabilities
 from .runs import runner_online
 from .sesje import na_utc
 from .zapytania_runnera import Wyslij
@@ -26,6 +26,7 @@ from .zapytania_runnera import Wyslij
 _MAX_SCIEZKA = 4096   # dlugosci kolumn `project`
 _MAX_NAZWA = 200
 KOMUNIKAT_OFFLINE = "runner offline - uruchom runnera na swojej maszynie (cockpit-runner)"
+KOMUNIKAT_BRAK_PLIKU = "sciezka nie istnieje"   # stala tresc odmowy runnera (nie_istnieje)
 _ZAPAS_OKNA_S = 10
 _BEZ_SCIEZKI = ("anulowano", "brak_sesji", "przekroczony_czas")
 
@@ -210,6 +211,24 @@ async def usun_plik_projektu(
     await zapytania_runnera.zapytaj_runnera_online(
         s, tenant_id, "delete_file", {"sciezka": sciezka_pliku_projektu(projekt, wzgledna)},
         polaczone, wyslij, runner_id=projekt.runner_id)
+
+
+async def capabilities_projektu(
+    s: AsyncSession, tenant_id: str, project_id: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Capabilities z `.cockpit/project.yaml` (HAR-278), czytane przez runnera projektu, bez blokady
+    i bez zapisu. Brak pliku to pusta mapa; kazda inna odmowa albo zly plik to blad.
+    Pozycja z bledna komenda jest pomijana tak jak w silniku."""
+    projekt = await projekt_zespolu(s, tenant_id, project_id)
+    try:
+        tekst = await czytaj_plik_projektu(
+            s, tenant_id, projekt, PLIK_PROJEKTU.as_posix(), polaczone, wyslij)
+    except StanNiemozliwy as e:
+        if str(e) != KOMUNIKAT_BRAK_PLIKU:
+            raise
+        return {"project_id": projekt.id, "capabilities": {}}
+    return {"project_id": projekt.id, "capabilities": odczytaj_capabilities(tekst)}
 
 
 async def zmien_projekt(

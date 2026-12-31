@@ -1,6 +1,6 @@
 """Katalog skilli i workflow w bazie, odswiezany przez runnera na zadanie (HAR-67).
 
-W bazie leza wylacznie metadane (id, nazwa, rola, consumes, produces, zakres, sciezka). Runner
+W bazie leza wylacznie metadane (id, nazwa, rola, consumes, produces, needs, zakres, sciezka). Runner
 oddaje sam frontmatter SKILL.md, wiec tresc briefu nie opuszcza maszyny uzytkownika (BRO-86).
 Odczyt katalogu nie pyta runnera - dziala takze offline, z data ostatniego odswiezenia.
 Skill zepsuty (BlednySkill) ma wiersz z komunikatem w `problem` (HAR-180); `katalog()` go nie
@@ -94,12 +94,12 @@ def _pola_skilla(skill: dict) -> dict[str, Any] | None:
             f"---\n{skill['frontmatter']}\n---\n", skill["katalog"], scisle=scisle)
     except BlednySkill as e:
         return {"nazwa": skill["katalog"], "rola": None, "consumes": None, "produces": None,
-                "problem": str(e)}
+                "needs": None, "problem": str(e)}
     if sparsowany is None:
         return None
     return {"nazwa": sparsowany.name, "rola": sparsowany.role.value,
             "consumes": list(sparsowany.consumes), "produces": list(sparsowany.produces),
-            "problem": None}
+            "needs": list(sparsowany.needs), "problem": None}
 
 
 def _skille_projektu(skille: list[dict]) -> tuple[list[dict[str, Any]], int]:
