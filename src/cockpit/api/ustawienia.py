@@ -18,14 +18,14 @@ TEMAT_TESTOWY = "Harness Cockpit: wiadomość testowa"
 TRESC_TESTOWA = "Poczta kokpitu działa: ta wiadomość została wysłana z ustawień."
 
 
-@router.get("/poczta", response_model=UstawieniaPoczty, responses=odpowiedzi_bledow(401))
+@router.get("/poczta", response_model=UstawieniaPoczty, responses=odpowiedzi_bledow(401, 403))
 async def stan_poczty(_: Kontekst = Depends(kontekst_sesji)) -> UstawieniaPoczty:
     stan = poczta.stan()
     return UstawieniaPoczty(skonfigurowana=stan.skonfigurowana, powod=stan.powod)
 
 
 @router.post("/poczta/test", response_model=PocztaTestowaWyslana,
-             responses=odpowiedzi_bledow(401, 403, 502))
+             responses=odpowiedzi_bledow(401, 403, 409, 502))
 async def wyslij_poczte_testowa(
     k: Kontekst = Depends(kontekst_sesji),
     s: AsyncSession = Depends(get_session),

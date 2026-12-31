@@ -574,6 +574,7 @@ PARY_REPOZYTORIUM = [
     ("EventIn", "Event"), ("EventIn", "StepRun"), ("RunnerRegister", "Runner"),
     ("RunCreate", "Run"), ("NowyProjekt", "Project"), ("DaneRejestracji", "User"),
     ("DaneRejestracji", "Tenant"), ("NowyTokenRunnera", "Runner"), ("PominiecieIn", "Event"),
+    ("ZaproszenieIn", "Zaproszenie"), ("ZmianaRoliIn", "Membership"),   # HAR-217
 ]
 
 

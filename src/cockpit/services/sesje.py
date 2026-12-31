@@ -8,14 +8,15 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cockpit.db.models import Membership, Sesja, User
-from cockpit.services.dostep import Kontekst, rola_czlonka
-from cockpit.services.errors import BrakDostepu, StanNiemozliwy
+from cockpit.services.dostep import Kontekst, czlonkostwo, rola_czlonka
+from cockpit.services.errors import BrakCzlonkostwa, BrakDostepu, StanNiemozliwy
 from cockpit.settings import settings
 
 KOMUNIKAT_SESJI = "sesja wygasła, zaloguj się"
@@ -77,10 +78,35 @@ async def rozstrzygnij(s: AsyncSession, identyfikator: str) -> Kontekst:
     tenant_id = sesja.tenant_id
     rola = await rola_czlonka(s, user_id, tenant_id)
     if rola is None:
-        raise BrakDostepu(KOMUNIKAT_SESJI)
+        raise BrakCzlonkostwa(KOMUNIKAT_SESJI)
     sesja.ostatnio_at = teraz()
     await s.commit()
     return Kontekst(user_id=user_id, tenant_id=tenant_id, rola=rola)
+
+
+@dataclass(frozen=True)
+class KontekstUzytkownika:
+    """Zalogowana osoba bez wymogu czlonkostwa w aktywnym zespole sesji (HAR-217)."""
+    user_id: str
+    tenant_id: str
+
+
+async def uzytkownik_sesji(s: AsyncSession, identyfikator: str) -> KontekstUzytkownika:
+    sesja = await _aktywna(s, identyfikator)
+    return KontekstUzytkownika(user_id=sesja.user_id, tenant_id=sesja.tenant_id)
+
+
+async def ustaw_zespol(s: AsyncSession, identyfikator: str, tenant_id: str) -> None:
+    """Aktywny zespol tej jednej sesji; bez commitu, czlonkostwo sprawdza wolajacy."""
+    await s.execute(
+        update(Sesja).where(Sesja.skrot == skrot(identyfikator)).values(tenant_id=tenant_id)
+    )
+
+
+async def przelacz_zespol(s: AsyncSession, identyfikator: str, user_id: str, tenant_id: str) -> None:
+    await czlonkostwo(s, user_id, tenant_id)   # nieczlonek: NieZnaleziono
+    await ustaw_zespol(s, identyfikator, tenant_id)
+    await s.commit()
 
 
 def pozostalo_do_kontroli(ostatnia: float, teraz: float, okno_s: float) -> float:

@@ -9,6 +9,10 @@ class BrakDostepu(BladDziedziny):
     """Brak sesji, zly token, brak czlonkostwa w zespole."""
 
 
+class BrakCzlonkostwa(BrakDostepu):
+    """Sesja wazna, ale bez czlonkostwa w jej aktywnym zespole (HAR-217): 403, nie 401."""
+
+
 class NieprawidloweObecneHaslo(BladDziedziny):
     """Zle obecne haslo przy zmianie hasla: blad formularza, nie wygasla sesja (HAR-145)."""
 

@@ -36,7 +36,7 @@ pytestmark = [
 ]
 
 TABELE_MODELU = {"tenant", "runner", "run", "event", "user", "membership", "sesja", "blokada_logowania",
-                 "definicja", "step_run", "project", "token_resetu"}
+                 "definicja", "step_run", "project", "token_resetu", "zaproszenie"}
 TYPY_ENUM = {"runstatus", "runnerkind", "rolawzespole", "stepstatus"}
 
 
@@ -450,8 +450,9 @@ def test_cofniecie_do_migracji_0007_usuwa_tylko_tabele_katalogu_definicji(cfg):
 
     tabele, _ = _tabele_i_typy_w_public()
     # znikaja tabele z migracji powyzej 0007 (katalog definicji, stan krokow) i nic wiecej
-    assert not ({"definicja", "step_run", "project", "token_resetu"} & tabele)
-    assert (TABELE_MODELU - {"definicja", "step_run", "project", "token_resetu"}) <= tabele
+    nowsze = {"definicja", "step_run", "project", "token_resetu", "zaproszenie"}
+    assert not (nowsze & tabele)
+    assert (TABELE_MODELU - nowsze) <= tabele
 
 
 def test_ta_sama_definicja_tego_samego_runnera_i_projektu_nie_moze_wystapic_dwa_razy(cfg):
@@ -641,7 +642,7 @@ def test_cofniecie_stanu_krokow_do_0008_usuwa_tabele_kolumne_i_typ(cfg):
     assert "attempt" not in _kolumny_tabeli("event")
     # cofniecie tylko jednej migracji: reszta schematu zostaje
     # project powstaje w 0010, token_resetu w 0016 (HAR-105)
-    assert (TABELE_MODELU - {"step_run", "project", "token_resetu"}) <= tabele
+    assert (TABELE_MODELU - {"step_run", "project", "token_resetu", "zaproszenie"}) <= tabele
     assert (TYPY_ENUM - {"stepstatus"}) <= typy
 
 
@@ -1146,3 +1147,55 @@ def test_cofniecie_migracji_indeksow_usuwa_trzy_indeksy_i_zostawia_wczesniejsze(
         po = _definicje_indeksow(tabela)
         assert len(przed[tabela]) - len(po) == 1, (przed[tabela], po)
         assert po.items() <= przed[tabela].items()
+
+
+# --- HAR-217: zaproszenia do zespolu (migracja 0020) ---
+
+
+def _wstaw_zaproszenie(c, id_wiersza: str, zamkniecie: str | None = None) -> None:
+    kolumna = f", {zamkniecie}" if zamkniecie else ""
+    wartosc = ", now()" if zamkniecie else ""
+    c.execute(text(
+        "INSERT INTO zaproszenie (id, tenant_id, email, rola, token_skrot, created_at, wygasa_at"
+        f"{kolumna}) VALUES ('{id_wiersza}', 't1', 'a@example.com', 'member', '{id_wiersza}', "
+        f"now(), now(){wartosc})"
+    ))
+
+
+def test_migracja_zaproszen_tworzy_tabele_a_cofniecie_usuwa_ja_i_zostawia_role(cfg):
+    command.upgrade(cfg, "0019")
+    assert "zaproszenie" not in _tabele_i_typy_w_public()[0]  # kontrast
+
+    command.upgrade(cfg, "0020")
+    assert "zaproszenie" in _tabele_i_typy_w_public()[0]
+
+    command.downgrade(cfg, "0019")
+
+    tabele, typy = _tabele_i_typy_w_public()
+    assert "zaproszenie" not in tabele
+    assert "membership" in tabele and "rolawzespole" in typy
+
+
+def test_dwa_czynne_zaproszenia_tego_samego_adresu_w_zespole_sa_odrzucane(cfg):
+    command.upgrade(cfg, "head")
+
+    def zapytaj(c):
+        _wstaw_zespol(c)
+        _wstaw_zaproszenie(c, "z1")
+        _wstaw_zaproszenie(c, "z2")
+
+    with pytest.raises(IntegrityError):
+        _z_polaczeniem(zapytaj)
+
+
+@pytest.mark.parametrize("zamkniecie", ["przyjete_at", "odwolane_at"])
+def test_po_przyjeciu_albo_odwolaniu_mozna_zaprosic_ten_sam_adres_ponownie(cfg, zamkniecie):
+    command.upgrade(cfg, "head")
+
+    def zapytaj(c):
+        _wstaw_zespol(c)
+        _wstaw_zaproszenie(c, "z1", zamkniecie)
+        _wstaw_zaproszenie(c, "z2")
+        return c.execute(text("SELECT count(*) FROM zaproszenie")).one()[0]
+
+    assert _z_polaczeniem(zapytaj) == 2

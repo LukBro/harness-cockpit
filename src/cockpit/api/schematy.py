@@ -582,6 +582,7 @@ class TokenCsrf(BaseModel):
 class Profil(BaseModel):
     email: str
     zespol: str
+    zespol_id: str   # karta odsyła go w nagłówku X-Cockpit-Zespol przy zapisie
     rola: str   # wartość RolaWZespole; samo wyliczenie jest poza api/ (check_layers)
     csrf: str
 
@@ -736,3 +737,63 @@ class TicketJsonOdp(BaseModel):
 class TicketPobrany(BaseModel):
     ticket: TicketJsonOdp
     ostrzezenia: list[str]
+
+
+# --- zespol i zaproszenia (HAR-217) ---
+
+RolaNazwa = Literal["owner", "admin", "member", "viewer"]
+_BEZ_NUL = r"^[^\x00]*$"   # NUL wywraca PostgreSQL
+# tokeny resetu i zaproszenia maja 43 znaki; limit chroni przed ogromnym cialem zadania
+MAX_TOKEN = 200
+
+
+class ZespolUzytkownika(BaseModel):
+    id: str
+    nazwa: str
+    rola: RolaNazwa
+    aktywny: bool
+
+
+class AktywnyZespolIn(BaseModel):
+    zespol_id: str = Field(max_length=36, pattern=_BEZ_NUL)
+
+
+class PrzyjmijZaproszenieIn(BaseModel):
+    token: str = Field(max_length=MAX_TOKEN)   # zly token to 404; za dlugi albo z surogatem to 422
+
+
+class PrzyjeteZaproszenie(BaseModel):
+    zespol_id: str
+
+
+class CzlonekZespolu(BaseModel):
+    user_id: str
+    email: str
+    rola: RolaNazwa
+    dolaczyl_at: datetime
+
+
+class ZmianaRoliIn(BaseModel):
+    rola: RolaNazwa
+
+
+class PrzeniesienieWlasnosciIn(BaseModel):
+    user_id: str = Field(max_length=36, pattern=_BEZ_NUL)
+
+
+class ZaproszenieIn(BaseModel):
+    email: str = Field(max_length=320)   # Zaproszenie.email: String(320)
+    rola: RolaNazwa
+
+
+class ZaproszenieOczekujace(BaseModel):
+    id: str
+    email: str
+    rola: RolaNazwa
+    wygasa_at: datetime
+
+
+class ZaproszenieWystawione(BaseModel):
+    id: str
+    link: str
+    wyslano: bool
