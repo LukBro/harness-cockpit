@@ -424,6 +424,7 @@ class ProblemKroku(BaseModel):
     poziom: Literal["blad", "ostrzezenie"]
     krok: str | None   # null = problem calego pliku
     komunikat: str
+    kod: str
 
 
 class OdpowiedzWalidacji(BaseModel):

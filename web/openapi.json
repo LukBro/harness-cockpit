@@ -1973,6 +1973,10 @@
       },
       "ProblemKroku": {
         "properties": {
+          "kod": {
+            "title": "Kod",
+            "type": "string"
+          },
           "komunikat": {
             "title": "Komunikat",
             "type": "string"
@@ -2000,7 +2004,8 @@
         "required": [
           "poziom",
           "krok",
-          "komunikat"
+          "komunikat",
+          "kod"
         ],
         "title": "ProblemKroku",
         "type": "object"

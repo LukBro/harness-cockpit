@@ -64,7 +64,7 @@ from test_workflow_model import PLIK_NIEKANONICZNY, PLIK_Z_KOMENTARZAMI_I_CUDZYS
 FIXTURY_Z_INNYCH_TESTOW = (swiat,)   # fixture pytest zzaimportowana z innego pliku testow
 
 PODKATALOG = ".cockpit/skills"
-POLA_PROBLEMU = {"poziom", "krok", "komunikat"}
+POLA_PROBLEMU = {"poziom", "krok", "komunikat", "kod"}
 OSTRZEZENIE = "ostrzezenie"
 BLAD = "blad"
 
@@ -303,6 +303,7 @@ async def test_walidacja_zwraca_oba_bledy_naraz_w_kolejnosci_krokow_z_pliku(swia
         (BLAD, "b", "krok zalezy od nieznanego kroku: nie-ma"),
     ]
     assert (odp.json()["run_startuje_ze"], odp.json()["stan"]) == ("HEAD", "kopia robocza")
+    assert [p["kod"] for p in odp.json()["problemy"]] == ["nieznany_skill", "nieznana_zaleznosc"]
 
 
 async def test_ostrzezenie_jest_ostrzezeniem_a_nie_bledem_i_idzie_obok_bledu(swiat):
