@@ -47,3 +47,7 @@ export type ZaproszenieIn = Schemat["ZaproszenieIn"];
 export type ZaproszenieOczekujace = Schemat["ZaproszenieOczekujace"];
 export type ZaproszenieWystawione = Schemat["ZaproszenieWystawione"];
 export type PrzyjmijZaproszenieIn = Schemat["PrzyjmijZaproszenieIn"];
+export type DuplikatIn = Schemat["DuplikatIn"];
+export type ImportWorkflowuIn = Schemat["ImportWorkflowuIn"];
+export type EksportWorkflowu = Schemat["EksportWorkflowu"];
+export type BrakiImportu = Schemat["BrakiImportu"];

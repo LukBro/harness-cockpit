@@ -39,7 +39,7 @@ from transport_asgi import TransportASGIStrumieniujacy
 from cockpit.api import bus
 from cockpit.api.app import app
 from cockpit.db import session as db_session
-from cockpit.db.models import Project
+from cockpit.db.models import Project, Run, RunStatus
 from cockpit.services import workflowy_api
 from cockpit.services.invariants import Rola
 from cockpit.services.skills import Rejestr
@@ -2773,3 +2773,617 @@ async def test_dwa_rownolegle_zapisy_tego_samego_workflow_nie_gubia_sie_nawzajem
         assert runner_atrapa.tresc == WF_SUROWY   # surowy zapis nie moze zginac pod struktura
     else:
         assert "skill: pierwszy" in runner_atrapa.tresc
+
+
+class RunnerZKatalogiemWPamieci(RunnerWstrzymujacyZapis):
+    """Pliki po sciezkach: `create_file` odmawia zajetej nazwy. Pierwszy `write_file` stoi."""
+
+    def __init__(self, pliki: dict[str, str]) -> None:
+        super().__init__("")
+        self.pliki = pliki
+
+    async def __call__(self, runner_id, typ, dane, timeout_s):
+        if typ == "katalog_definicji":
+            return await super().__call__(runner_id, typ, dane, timeout_s)
+        sciezka = dane["sciezka"]
+        if typ == "read_file":
+            if sciezka not in self.pliki:
+                return {"ok": False, "blad": "sciezka nie istnieje", "kod": "nie_istnieje"}
+            return {"ok": True, "wynik": {"sciezka": sciezka, "tresc": self.pliki[sciezka]}}
+        if typ == "create_file" and sciezka in self.pliki:
+            return {"ok": False, "blad": "plik o tej nazwie juz istnieje", "kod": "istnieje"}
+        if typ == "write_file":
+            await super().__call__(runner_id, typ, dane, timeout_s)
+        self.pliki[sciezka] = dane["tresc"]
+        return {"ok": True, "wynik": {"sciezka": sciezka}}
+
+
+@pytest.mark.baza
+@tylko_postgres
+@pytest.mark.parametrize("drugi", ["import", "duplikat"])
+async def test_import_i_duplikat_w_trakcie_zapisu_nowego_workflow_o_tej_nazwie_sa_odmawiane(
+    maker_pg, monkeypatch, drugi,
+):
+    # Zapis struktury sprawdzil, ze pliku nie ma, i stoi przed jego zapisem. Bez blokady import
+    # albo duplikat tworzy plik (201), a zapis struktury po cichu go nadpisuje.
+    monkeypatch.setattr(db_session, "SessionLocal", maker_pg)
+    katalog_wf = "/pg/projekt/.cockpit/workflows"
+    runner_atrapa = RunnerZKatalogiemWPamieci({f"{katalog_wf}/x.yaml": WF_POPRAWNY})
+    monkeypatch.setattr(bus, "zapytaj", runner_atrapa)
+    wlasciciel, tenant = await zaloz_wlasciciela(maker_pg, "pg-tworzenie@example.com")
+    runner = await zaloz_runnera(maker_pg, tenant, "laptop-pg", "token-pg")
+    async with maker_pg() as s:
+        projekt = Project(tenant_id=tenant, runner_id=runner, path="/pg/projekt", name="app")
+        s.add(projekt)
+        await s.commit()
+    bus.mark_runner_connected(runner)
+    klienci = [AsyncClient(transport=TransportASGIStrumieniujacy(app), base_url="http://127.0.0.1")
+               for _ in range(2)]
+    zadania = []
+    try:
+        for klient in klienci:
+            await zaloguj_klienta(klient, maker_pg, wlasciciel)
+        zadania.append(asyncio.create_task(_zapisz_strukture(
+            klienci[0], "kopia", projekt.id, [_k("plan", skill="pierwszy")], wersja=None)))
+        await asyncio.wait_for(runner_atrapa.pierwszy_zapis.wait(), LIMIT_S)
+        zadania.append(asyncio.create_task(
+            _importuj(klienci[1], projekt.id, "kopia", WF_POPRAWNY) if drugi == "import"
+            else _duplikuj(klienci[1], "x", projekt.id, "kopia")))
+        koniec = asyncio.get_running_loop().time() + LIMIT_S
+        while not zadania[1].done() and not await _czeka_na_blokade_wiersza(maker_pg):
+            assert asyncio.get_running_loop().time() < koniec, "drugie ani nie konczy, ani nie czeka"
+            await asyncio.sleep(0.05)
+        runner_atrapa.zwolnij.set()
+        odp_a, odp_b = await asyncio.wait_for(asyncio.gather(*zadania), LIMIT_S)
+    finally:
+        runner_atrapa.zwolnij.set()
+        for zadanie in zadania:
+            zadanie.cancel()
+        await asyncio.wait_for(asyncio.gather(*zadania, return_exceptions=True), LIMIT_S)
+        for klient in klienci:
+            await klient.aclose()
+        while runner in bus.connected_runner_ids():
+            bus.mark_runner_disconnected(runner)
+        getattr(bus, "_rozlaczone", {}).pop(runner, None)
+
+    assert (odp_a.status_code, odp_b.status_code) == (200, 409), (odp_a.text, odp_b.text)
+    assert "skill: pierwszy" in runner_atrapa.pliki[f"{katalog_wf}/kopia.yaml"]
+
+
+# =================================================================================
+# HAR-282: usuniecie, duplikat, eksport i import workflow
+# Uprawnienia, obcy zespol i CSRF tych tras: test_dostep_http.py
+# =================================================================================
+
+KOMUNIKAT_ZAJETA_NAZWA = "plik o tej nazwie juz istnieje"
+ZAPISY_U_RUNNERA = {"write_file", "create_file", "delete_file"}
+
+
+async def _usun(klient, nazwa, projekt):
+    return await klient.delete(f"/api/workflows/{nazwa}", params={"project": projekt})
+
+
+async def _duplikuj(klient, nazwa, projekt, nowa):
+    return await klient.post(
+        f"/api/workflows/{nazwa}/duplicate", params={"project": projekt}, json={"new_name": nowa})
+
+
+async def _eksportuj(klient, nazwa, projekt):
+    return await klient.get(f"/api/workflows/{nazwa}/export", params={"project": projekt})
+
+
+def _cialo_importu(nazwa, tresc, skille=()):
+    return {"name": nazwa, "tresc": tresc, "skille": list(skille)}
+
+
+async def _sprawdz_import(klient, projekt, nazwa, tresc, skille=()):
+    return await klient.post(
+        "/api/workflow-import/check", params={"project": projekt},
+        json=_cialo_importu(nazwa, tresc, skille))
+
+
+async def _importuj(klient, projekt, nazwa, tresc, skille=()):
+    return await klient.post(
+        "/api/workflow-import", params={"project": projekt},
+        json=_cialo_importu(nazwa, tresc, skille))
+
+
+async def _wywolaj_akcje(klient, rodzaj, projekt, nazwa="x", nowa="kopia"):
+    if rodzaj == "usuniecie":
+        return await _usun(klient, nazwa, projekt)
+    if rodzaj == "duplikat":
+        return await _duplikuj(klient, nazwa, projekt, nowa)
+    if rodzaj == "eksport":
+        return await _eksportuj(klient, nazwa, projekt)
+    if rodzaj == "sprawdzenie_importu":
+        return await _sprawdz_import(klient, projekt, nowa, WF_POPRAWNY)
+    return await _importuj(klient, projekt, nowa, WF_POPRAWNY)
+
+
+AKCJE = ["usuniecie", "duplikat", "eksport", "sprawdzenie_importu", "import"]
+
+
+async def _drugi_projekt(swiat) -> str:
+    """Drugi projekt zespolu A na tym samym runnerze (`korzen_b` jest juz w jego zakresie)."""
+    async with swiat.maker() as s:
+        projekt = Project(tenant_id=swiat.tenant_a, runner_id=swiat.runner_a,
+                          path=str(swiat.korzen_b), name="drugi")
+        s.add(projekt)
+        await s.commit()
+        return projekt.id
+
+
+# --- usuniecie ------------------------------------------------------------------------------
+
+async def test_usuniecie_workflow_kasuje_tylko_jego_plik_i_znika_z_listy(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    sasiad = _zapisz_wf_na_dysku(swiat, "y", WF_POPRAWNY)
+
+    odp = await _usun(klient, "x", swiat.projekt_a)
+
+    assert (odp.status_code, odp.content) == (204, b""), odp.text
+    assert not plik.exists()
+    assert sasiad.read_bytes() == WF_POPRAWNY.encode()
+    assert [w["name"] for w in (await _lista(klient, swiat.projekt_a)).json()] == ["y"]
+
+
+async def test_usuniecie_workflow_w_trakcie_runu_jest_dozwolone_i_nie_zmienia_runu(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    async with swiat.maker() as s:
+        run = Run(tenant_id=swiat.tenant_a, runner_id=swiat.runner_a, project_id=swiat.projekt_a,
+                  workflow="x", status=RunStatus.running)
+        s.add(run)
+        await s.commit()
+        run_id = run.id
+
+    odp = await _usun(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 204, odp.text
+    assert not plik.exists()
+    async with swiat.maker() as s:
+        assert (await s.get(Run, run_id)).status == RunStatus.running
+
+
+async def test_usuniecie_workflow_ktorego_nie_ma_to_409_z_komunikatem_runnera(swiat):
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _usun(klient, "nie-ma", swiat.projekt_a)
+
+    assert (odp.status_code, odp.json()) == (409, {"detail": "sciezka nie istnieje"})
+
+
+@pytest.mark.parametrize(("kod", "status"), [("poza_zakresem", 403), ("blad_dysku", 409)])
+async def test_odmowa_runnera_przy_usuwaniu_wraca_jako_blad_a_plik_zostaje(swiat, kod, status):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    swiat.runner.wymuszone["delete_file"] = {"ok": False, "blad": "odmowa runnera", "kod": kod}
+
+    odp = await _usun(klient, "x", swiat.projekt_a)
+
+    assert (odp.status_code, odp.json()) == (status, {"detail": "odmowa runnera"})
+    assert plik.read_bytes() == WF_POPRAWNY.encode()
+
+
+# --- duplikat: w tresci zmienia sie tylko nazwa ---------------------------------------------
+
+_KROKI_X = "steps:\n  a:\n    skill: planner\n"
+ZMIANY_NAZWY = {
+    "komentarz_w_linii": (
+        "# naglowek\nname: x   # nazwa\n" + _KROKI_X,
+        '# naglowek\nname: "kopia"   # nazwa\n' + _KROKI_X),
+    "konce_linii_windows": (
+        ("name: x\n" + _KROKI_X).replace("\n", "\r\n"),
+        ('name: "kopia"\n' + _KROKI_X).replace("\n", "\r\n")),
+    "znacznik_bom": ("\ufeffname: x\n" + _KROKI_X, '\ufeffname: "kopia"\n' + _KROKI_X),
+    "nazwa_za_krokami": (_KROKI_X + "name: x\n", _KROKI_X + 'name: "kopia"\n'),
+    "nazwa_w_apostrofach": ("name: 'x'\n" + _KROKI_X, 'name: "kopia"\n' + _KROKI_X),
+    "zagniezdzone_name_zostaje": (
+        "meta:\n  name: x\nname: x\n" + _KROKI_X, 'meta:\n  name: x\nname: "kopia"\n' + _KROKI_X),
+    "name_w_tekscie_wielolinijkowym_zostaje": (
+        "opis: |\n  name: x\nname: x\n" + _KROKI_X,
+        'opis: |\n  name: x\nname: "kopia"\n' + _KROKI_X),
+    "pusta_nazwa": ("name:\n" + _KROKI_X, 'name: "kopia"\n' + _KROKI_X),
+    "pusta_nazwa_z_komentarzem_w_linii": (
+        "name:   # nazwa\n" + _KROKI_X, 'name: "kopia"   # nazwa\n' + _KROKI_X),
+    "pusta_nazwa_z_komentarzem_w_nastepnej_linii": (
+        "name:\n# kroki\n" + _KROKI_X, 'name: "kopia"\n# kroki\n' + _KROKI_X),
+    "bez_nazwy_bajt_w_bajt":("# bez nazwy\n" + _KROKI_X, "# bez nazwy\n" + _KROKI_X),
+}
+
+
+@pytest.mark.parametrize(("tresc", "oczekiwana"), ZMIANY_NAZWY.values(), ids=ZMIANY_NAZWY.keys())
+async def test_duplikat_rozni_sie_od_oryginalu_tylko_nazwa_workflow(swiat, tresc, oczekiwana):
+    klient, plik = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _duplikuj(klient, "x", swiat.projekt_a, "kopia")
+
+    assert (odp.status_code, odp.json()) == (201, {"name": "kopia"}), odp.text
+    assert _plik_wf(swiat, "kopia").read_bytes() == oczekiwana.encode("utf-8")
+    assert plik.read_bytes() == tresc.encode("utf-8")
+
+
+@pytest.mark.parametrize("nazwa", ["123", "null", "true"])
+async def test_nazwa_kopii_wygladajaca_na_liczbe_albo_brak_zostaje_napisem(swiat, nazwa):
+    klient, _ = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+
+    odp = await _duplikuj(klient, "x", swiat.projekt_a, nazwa)
+
+    assert odp.status_code == 201, odp.text
+    assert _dane_pliku(_plik_wf(swiat, nazwa))["name"] == nazwa
+
+
+@pytest.mark.parametrize("zajeta", ["y", "x"], ids=["inny_workflow", "wlasna_nazwa"])
+async def test_duplikat_pod_zajeta_nazwa_jest_odmowiony_a_pliki_zostaja_bajt_w_bajt(swiat, zajeta):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    _zapisz_wf_na_dysku(swiat, "y", WF_DWA_BLEDY)
+
+    odp = await _duplikuj(klient, "x", swiat.projekt_a, zajeta)
+
+    assert (odp.status_code, odp.json()) == (409, {"detail": KOMUNIKAT_ZAJETA_NAZWA})
+    assert plik.read_bytes() == WF_POPRAWNY.encode()
+    assert _plik_wf(swiat, "y").read_bytes() == WF_DWA_BLEDY.encode()
+
+
+async def test_duplikat_pliku_nie_do_wczytania_to_422_i_nie_powstaje_kopia(swiat):
+    klient, _ = await _swiat_z_plikiem(swiat, WF_NIEPOPRAWNY_YAML)
+
+    odp = await _duplikuj(klient, "x", swiat.projekt_a, "kopia")
+
+    assert odp.status_code == 422, odp.text
+    assert not _plik_wf(swiat, "kopia").exists()
+
+
+@pytest.mark.parametrize("cialo", [
+    {}, {"new_name": 5}, {"new_name": None}, {"new_name": "kopia", "tresc": "x"},
+], ids=["brak_nazwy", "liczba", "null", "obce_pole"])
+async def test_zle_cialo_duplikatu_to_422_bez_pytania_runnera(swiat, cialo):
+    klient, _ = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+
+    odp = await klient.post(
+        "/api/workflows/x/duplicate", params={"project": swiat.projekt_a}, json=cialo)
+
+    assert odp.status_code == 422, odp.text
+    assert swiat.runner.wywolania == []
+
+
+# --- wspolne: nazwy, offline, stary runner --------------------------------------------------
+
+@pytest.mark.parametrize(("rodzaj", "pola"), [
+    ("usuniecie", {"nazwa": ".ukryta"}), ("eksport", {"nazwa": ".ukryta"}),
+    ("duplikat", {"nazwa": ".ukryta"}), ("duplikat", {"nowa": "../x"}),
+    ("duplikat", {"nowa": "a b"}), ("sprawdzenie_importu", {"nowa": "../x"}),
+    ("import", {"nowa": "../x"}), ("import", {"nowa": "x" * 65}), ("import", {"nowa": ""}),
+], ids=["usuniecie", "eksport", "duplikat_zrodlo", "duplikat_wyjscie_z_katalogu",
+        "duplikat_spacja", "sprawdzenie", "import", "import_za_dluga", "import_pusta"])
+async def test_zla_nazwa_pliku_przy_akcjach_na_workflow_to_422_bez_pytania_runnera(
+    swiat, rodzaj, pola,
+):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    przed = _drzewo(swiat)
+
+    odp = await _wywolaj_akcje(klient, rodzaj, swiat.projekt_a, **pola)
+
+    assert odp.status_code == 422, odp.text
+    assert swiat.runner.wywolania == []
+    assert _drzewo(swiat) == przed
+
+
+@pytest.mark.parametrize("rodzaj", AKCJE)
+async def test_runner_offline_daje_409_przy_akcjach_na_workflow_i_nic_nie_zmienia(swiat, rodzaj):
+    klient, _ = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    for rid in (swiat.runner_a, swiat.runner_a2):
+        bus.mark_runner_disconnected(rid)
+    przed = _drzewo(swiat)
+
+    odp = await _wywolaj_akcje(klient, rodzaj, swiat.projekt_a)
+
+    assert (odp.status_code, odp.json()) == (409, {"detail": KOMUNIKAT_OFFLINE})
+    assert swiat.runner.wywolania == []
+    assert _drzewo(swiat) == przed
+
+
+@pytest.mark.parametrize("rodzaj", ["duplikat", "import"])
+async def test_stary_runner_bez_tworzenia_plikow_odmawia_i_nie_ma_zapisu_nadpisujacego(
+    swiat, rodzaj,
+):
+    klient, _ = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+    swiat.runner.wymuszone["create_file"] = {
+        "ok": False, "blad": "nieznana operacja: create_file", "kod": "nieznana_operacja"}
+
+    odp = await _wywolaj_akcje(klient, rodzaj, swiat.projekt_a)
+
+    assert odp.status_code == 409, odp.text
+    assert "write_file" not in _typy_wywolan(swiat)
+    assert not _plik_wf(swiat, "kopia").exists()
+
+
+# --- eksport --------------------------------------------------------------------------------
+
+SEKRET_BRIEFU = "TAJNY-BRIEF-SKILLA"
+WF_DO_EKSPORTU = (
+    "# komentarz\nname: x\nsteps:\n  a:\n    skill: planner\n  zly:\n    skill: recenzent\n"
+    "    fanout: trzy\n  b:\n    skill: ghost\n  c:\n    system: check\n    capability: smoke\n")
+
+
+async def test_eksport_oddaje_tresc_pliku_i_nazwy_skilli_takze_z_krokow_niepoprawnych(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_DO_EKSPORTU)
+
+    odp = await _eksportuj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 200, odp.text
+    dane = odp.json()
+    assert set(dane) == {"name", "tresc", "skille"}
+    assert (dane["name"], dane["tresc"]) == ("x", WF_DO_EKSPORTU)
+    assert sorted(dane["skille"], key=lambda s: s["id"]) == [
+        {"id": "ghost", "nazwa": "ghost"},
+        {"id": "planner", "nazwa": "Skill planner"},
+        {"id": "recenzent", "nazwa": "Skill recenzent"}]
+    assert not ZAPISY_U_RUNNERA & set(_typy_wywolan(swiat))
+    assert plik.read_bytes() == WF_DO_EKSPORTU.encode()
+
+
+async def test_eksport_nie_zawiera_tresci_skilli_sciezek_ani_ich_problemow(swiat):
+    _skill(swiat.korzen, PODKATALOG, "planner", brief=SEKRET_BRIEFU + "\n")
+    _skill(swiat.dom, PODKATALOG, "zepsuty", role="czarodziej", brief=SEKRET_BRIEFU + "\n")
+    _zapisz_wf_na_dysku(
+        swiat, "x", "name: x\nsteps:\n  a:\n    skill: planner\n  b:\n    skill: zepsuty\n")
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _eksportuj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 200, odp.text
+    assert all(set(s) == {"id", "nazwa"} for s in odp.json()["skille"])
+    for zakazane in (SEKRET_BRIEFU, "SKILL.md", ".cockpit/skills", str(swiat.korzen),
+                     str(swiat.dom), "czarodziej", "problem"):
+        assert zakazane not in odp.text, zakazane
+
+
+async def test_eksport_skilla_dodanego_po_odswiezeniu_katalogu_oddaje_jego_nazwe(swiat):
+    _zapisz_wf_na_dysku(swiat, "x", _wf_ze_skillami("ocen-plan"))
+    klient = await _klient_z_katalogiem(swiat)
+    _skill(swiat.korzen, PODKATALOG, "ocen-plan", name="Oceń plan")
+
+    odp = await _eksportuj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 200, odp.text
+    assert odp.json()["skille"] == [{"id": "ocen-plan", "nazwa": "Oceń plan"}]
+
+
+@pytest.mark.parametrize("skill", ["123", "false", "2024-01-01", "[a]", "{a: b}"],
+                         ids=["liczba", "falsz", "data", "lista", "mapa"])
+@pytest.mark.parametrize("rodzaj", ["eksport", "sprawdzenie_importu"])
+async def test_skill_kroku_ktory_nie_jest_napisem_to_422_z_nazwa_kroku_a_nie_cichy_brak(
+    swiat, rodzaj, skill,
+):
+    tresc = _wf_ze_skillami("planner", skill)
+    _zapisz_wf_na_dysku(swiat, "x", tresc)
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await (_eksportuj(klient, "x", swiat.projekt_a) if rodzaj == "eksport"
+                 else _sprawdz_import(klient, swiat.projekt_a, "w", tresc))
+
+    assert (odp.status_code, odp.json()) == (
+        422, {"detail": "krok 'k1': pole skill musi byc napisem"})
+
+
+async def test_krok_z_pustym_polem_skill_nie_jest_odwolaniem_do_skilla(swiat):
+    klient, _ = await _swiat_z_plikiem(
+        swiat, "name: x\nsteps:\n  a:\n    skill:\n    system: check\n    capability: smoke\n")
+
+    odp = await _eksportuj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 200, odp.text
+    assert odp.json()["skille"] == []
+
+
+async def test_eksport_workflow_ktorego_nie_ma_to_409(swiat):
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _eksportuj(klient, "nie-ma", swiat.projekt_a)
+
+    assert (odp.status_code, odp.json()) == (409, {"detail": "sciezka nie istnieje"})
+
+
+async def test_obserwator_eksportuje_workflow(swiat):
+    klient, _ = await _swiat_z_plikiem(swiat, WF_POPRAWNY, user=swiat.obserwator_a)
+
+    odp = await _eksportuj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 200, odp.text
+
+
+# --- import: lista brakow -------------------------------------------------------------------
+
+def _wf_ze_skillami(*skille: str) -> str:
+    return "name: w\nsteps:\n" + "".join(
+        f"  k{i}:\n    skill: {s}\n" for i, s in enumerate(skille))
+
+
+async def test_braki_odrozniaja_skill_z_rejestru_globalnego_od_tego_ktorego_nie_ma_nigdzie(swiat):
+    _skill(swiat.korzen, PODKATALOG, "znika")
+    klient = await _klient_z_katalogiem(swiat)
+    # zmiany PO odswiezeniu katalogu: braki licza sie z zywej odpowiedzi runnera, nie z cache
+    (swiat.korzen / PODKATALOG / "znika" / "SKILL.md").unlink()
+    _skill(swiat.korzen, PODKATALOG, "w-repo")
+    _skill(swiat.korzen, PODKATALOG, "nadpisany")
+    _skill(swiat.dom, PODKATALOG, "nadpisany")
+    _skill(swiat.dom, PODKATALOG, "globalny")
+    _skill(swiat.dom, PODKATALOG, "zepsuty", role="czarodziej")
+    przed = _drzewo(swiat)
+
+    odp = await _sprawdz_import(
+        klient, swiat.projekt_a, "w",
+        _wf_ze_skillami("w-repo", "nadpisany", "globalny", "zepsuty", "nigdzie", "znika"),
+        [{"id": "globalny", "nazwa": "Globalny z eksportu"},
+         {"id": "nigdzie", "nazwa": "Nigdzie z eksportu"},
+         {"id": "zepsuty", "nazwa": "Zepsuty z eksportu"},
+         {"id": "spoza-tresci", "nazwa": "Nieuzywany"}])
+
+    assert odp.status_code == 200, odp.text
+    assert set(odp.json()) == {"braki"}
+    # nazwa z zywego katalogu, gdy skill jest tam bez problemu; potem z eksportu, na koncu id
+    assert sorted(odp.json()["braki"], key=lambda b: b["id"]) == [
+        {"id": "globalny", "nazwa": "Skill globalny", "globalny": True},
+        {"id": "nigdzie", "nazwa": "Nigdzie z eksportu", "globalny": False},
+        {"id": "zepsuty", "nazwa": "Zepsuty z eksportu", "globalny": False},
+        {"id": "znika", "nazwa": "znika", "globalny": False}]
+    assert _drzewo(swiat) == przed
+    assert not ZAPISY_U_RUNNERA & set(_typy_wywolan(swiat))
+
+
+async def test_braki_liczone_sa_wzgledem_projektu_docelowego(swiat):
+    _skille_testowe(swiat)
+    klient = await _klient_z_katalogiem(swiat)
+    drugi = await _drugi_projekt(swiat)
+
+    w_zrodle = await _sprawdz_import(klient, swiat.projekt_a, "w", WF_POPRAWNY)
+    w_drugim = await _sprawdz_import(klient, drugi, "w", WF_POPRAWNY)
+
+    assert (w_zrodle.status_code, w_drugim.status_code) == (200, 200), w_drugim.text
+    assert w_zrodle.json() == {"braki": []}
+    assert sorted(b["id"] for b in w_drugim.json()["braki"]) == ["planner", "recenzent"]
+
+
+async def test_braki_dla_projektu_poza_zakresem_runnera_to_403_a_nie_brak_wszystkiego(swiat):
+    obcy = swiat.korzen.parent / "obcy"
+    obcy.mkdir()
+    async with swiat.maker() as s:
+        projekt = Project(tenant_id=swiat.tenant_a, runner_id=swiat.runner_a, path=str(obcy),
+                          name="obcy")
+        s.add(projekt)
+        await s.commit()
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _sprawdz_import(klient, projekt.id, "w", WF_POPRAWNY)
+
+    assert (odp.status_code, odp.json()) == (403, {"detail": KOMUNIKAT_POZA_ZAKRESEM})
+
+
+@pytest.mark.parametrize("frontmatter", [
+    "id: zly\nname: zly\nrole: author\nx: !!bool x\n",
+    f"id: {LICZBA_NIE_DO_ZAPISANIA}\nname: zly\nrole: author\n",
+], ids=["zly_znacznik", "liczba_nie_do_zapisania"])
+@pytest.mark.parametrize("rodzaj", ["eksport", "sprawdzenie_importu"])
+async def test_skill_z_niepoprawna_wartoscia_yaml_to_409_z_opisem_a_nie_awaria(
+        swiat, rodzaj, frontmatter):
+    _zapisz_wf_na_dysku(swiat, "x", WF_POPRAWNY)
+    klient = await _klient_z_katalogiem(swiat)
+    # po odswiezeniu katalogu: samo odswiezenie nie tlumaczy tego bledu
+    plik = swiat.korzen / PODKATALOG / "zly" / "SKILL.md"
+    plik.parent.mkdir(parents=True)
+    plik.write_text(f"---\n{frontmatter}---\nBrief.\n")
+
+    odp = await _wywolaj_akcje(klient, rodzaj, swiat.projekt_a)
+
+    assert (odp.status_code, odp.json()) == (
+        409, {"detail": "katalog runnera zawiera plik z niepoprawnym YAML"})
+    assert not _plik_wf(swiat, "kopia").exists()
+    assert not ZAPISY_U_RUNNERA & set(_typy_wywolan(swiat))
+
+
+# --- import: zapis --------------------------------------------------------------------------
+
+async def test_import_pod_ta_sama_nazwa_tworzy_w_drugim_projekcie_plik_bajt_w_bajt(swiat):
+    klient = await _klient_z_katalogiem(swiat)
+    drugi = await _drugi_projekt(swiat)
+    plik = swiat.korzen_b / ".cockpit" / "workflows" / "wydanie.yaml"
+    assert not plik.parent.exists()
+
+    odp = await _importuj(klient, drugi, "wydanie", WF_Z_POZYCJAMI)
+
+    # skilli tu nie ma: import po potwierdzeniu i tak zapisuje plik
+    assert (odp.status_code, odp.json()) == (201, {"name": "wydanie"}), odp.text
+    assert plik.read_bytes() == WF_Z_POZYCJAMI.encode("utf-8")
+    assert not _plik_wf(swiat, "wydanie").exists()
+
+
+@pytest.mark.parametrize(("tresc", "oczekiwana"), ZMIANY_NAZWY.values(), ids=ZMIANY_NAZWY.keys())
+async def test_import_pod_inna_nazwa_zmienia_w_tresci_tylko_nazwe(swiat, tresc, oczekiwana):
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _importuj(klient, swiat.projekt_a, "kopia", tresc)
+
+    assert (odp.status_code, odp.json()) == (201, {"name": "kopia"}), odp.text
+    assert _plik_wf(swiat, "kopia").read_bytes() == oczekiwana.encode("utf-8")
+
+
+async def test_import_pod_zajeta_nazwa_jest_odmowiony_a_plik_zostaje_bajt_w_bajt(swiat):
+    klient, plik = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
+
+    odp = await _importuj(klient, swiat.projekt_a, "x", WF_DWA_BLEDY)
+
+    assert (odp.status_code, odp.json()) == (409, {"detail": KOMUNIKAT_ZAJETA_NAZWA})
+    assert plik.read_bytes() == WF_POPRAWNY.encode()
+
+
+@pytest.mark.parametrize("rodzaj", [_sprawdz_import, _importuj], ids=["sprawdzenie", "zapis"])
+@pytest.mark.parametrize("tresc", [WF_NIEPOPRAWNY_YAML, "name: w\n", ""],
+                         ids=["yaml", "brak_steps", "pusty"])
+async def test_import_tresci_nie_do_wczytania_to_422_i_nic_nie_powstaje(swiat, rodzaj, tresc):
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await rodzaj(klient, swiat.projekt_a, "w", tresc)
+
+    assert odp.status_code == 422, odp.text
+    assert not _plik_wf(swiat, "w").exists()
+    assert not ZAPISY_U_RUNNERA & set(_typy_wywolan(swiat))
+
+
+async def test_import_nazwy_zapisanej_jako_klucz_bez_dwukropka_to_422_i_nic_nie_powstaje(swiat):
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _importuj(klient, swiat.projekt_a, "kopia", _KROKI_X + "? name\n")
+
+    assert odp.status_code == 422, odp.text
+    assert not _plik_wf(swiat, "kopia").exists()
+
+
+ZLE_CIALA_IMPORTU = {
+    "puste": {},
+    "brak_nazwy": {"tresc": WF_POPRAWNY, "skille": []},
+    "brak_tresci": {"name": "w", "skille": []},
+    "tresc_liczba": _cialo_importu("w", 5),
+    "tresc_za_dluga": _cialo_importu("w", WF_POPRAWNY + "#" * LIMIT_TRESCI_WORKFLOWU),
+    "skille_napis": {"name": "w", "tresc": WF_POPRAWNY, "skille": "planner"},
+    "skill_bez_id": _cialo_importu("w", WF_POPRAWNY, [{"nazwa": "x"}]),
+    "skill_z_trescia": _cialo_importu("w", WF_POPRAWNY, [{"id": "a", "nazwa": "a", "brief": "x"}]),
+    "za_dluga_lista": _cialo_importu("w", WF_POPRAWNY, [{"id": "a", "nazwa": "a"}] * 100_000),
+    "za_dlugie_id": _cialo_importu("w", WF_POPRAWNY, [{"id": "a" * 100_000, "nazwa": "a"}]),
+    "za_dluga_nazwa": _cialo_importu("w", WF_POPRAWNY, [{"id": "a", "nazwa": "a" * 100_000}]),
+    "obce_pole": {**_cialo_importu("w", WF_POPRAWNY), "nadpisz": True},
+}
+
+
+@pytest.mark.parametrize("trasa", ["/api/workflow-import/check", "/api/workflow-import"],
+                         ids=["sprawdzenie", "zapis"])
+@pytest.mark.parametrize("cialo", ZLE_CIALA_IMPORTU.values(), ids=ZLE_CIALA_IMPORTU.keys())
+async def test_zle_cialo_importu_to_422_bez_pytania_runnera(swiat, trasa, cialo):
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await klient.post(trasa, params={"project": swiat.projekt_a}, json=cialo)
+
+    assert odp.status_code == 422, odp.text[:300]
+    assert swiat.runner.wywolania == []
+
+
+async def test_dwa_przeplecione_importy_tej_samej_nazwy_wygrywa_dokladnie_jeden(swiat, monkeypatch):
+    klient = await _klient_z_katalogiem(swiat)
+    czeka: list = []
+    obaj = asyncio.Event()
+
+    async def runner_z_bariera(runner_id, typ, dane, timeout_s):
+        if typ == "create_file":
+            czeka.append(dane)
+            if len(czeka) == 2:
+                obaj.set()
+            await asyncio.wait_for(obaj.wait(), LIMIT_S)
+        return await swiat.runner(runner_id, typ, dane, timeout_s)
+
+    monkeypatch.setattr(bus, "zapytaj", runner_z_bariera)
+    tresci = [WF_POPRAWNY + "# pierwszy\n", WF_POPRAWNY + "# drugi\n"]
+
+    odpowiedzi = await asyncio.wait_for(asyncio.gather(
+        *(_importuj(klient, swiat.projekt_a, "ok", t) for t in tresci)), 2 * LIMIT_S)
+
+    assert sorted(o.status_code for o in odpowiedzi) == [201, 409], [o.text for o in odpowiedzi]
+    zwyciezca = tresci[[o.status_code for o in odpowiedzi].index(201)]
+    assert _plik_wf(swiat, "ok").read_bytes() == zwyciezca.encode()

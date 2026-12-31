@@ -587,12 +587,20 @@ TRASY_ZMIENIAJACE_DEFINICJE = {
     "zapis_workflow": ("PUT", "/api/workflows/x", {}, {"tresc": _TRESC_WORKFLOW}),
     "zapis_struktury": ("PUT", "/api/workflows/x/structure", {},   # HAR-279
                         {**_STRUKTURA, "wersja": None}),
+    # HAR-282; obie fazy importu wymagaja `edycja_definicji`, takze ta bez zapisu
+    "usuniecie_workflow": ("DELETE", "/api/workflows/x", {}, None),
+    "duplikat_workflow": ("POST", "/api/workflows/x/duplicate", {}, {"new_name": "y"}),
+    "sprawdzenie_importu": ("POST", "/api/workflow-import/check", {},
+                            {"name": "y", "tresc": _TRESC_WORKFLOW, "skille": []}),
+    "import_workflow": ("POST", "/api/workflow-import", {},
+                        {"name": "y", "tresc": _TRESC_WORKFLOW, "skille": []}),
 }
 TRASY_ODCZYTU_WORKFLOW = {
     "lista_workflow": ("GET", "/api/workflows", {}, None),
     "walidacja_workflow": ("GET", "/api/workflows/x/validate", {}, None),
     "odczyt_struktury": ("GET", "/api/workflows/x", {}, None),   # HAR-279
     "walidacja_struktury": ("POST", "/api/workflows/x/validate", {}, _STRUKTURA),
+    "eksport_workflow": ("GET", "/api/workflows/x/export", {}, None),   # HAR-282
 }
 NOWE_TRASY_DEFINICJI = {**TRASY_ZMIENIAJACE_DEFINICJE, **TRASY_ODCZYTU_WORKFLOW}
 # walidacja struktury nic nie zmienia, ale to POST: token CSRF jest wymagany
@@ -1024,6 +1032,11 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("GET", "/api/workflows/{name}"): {"kontekst_sesji"},   # HAR-279
         ("POST", "/api/workflows/{name}/validate"): {"kontekst_sesji"},
         ("PUT", "/api/workflows/{name}/structure"): {"kontekst_sesji"},
+        ("DELETE", "/api/workflows/{name}"): {"kontekst_sesji"},            # HAR-282
+        ("POST", "/api/workflows/{name}/duplicate"): {"kontekst_sesji"},
+        ("GET", "/api/workflows/{name}/export"): {"kontekst_sesji"},
+        ("POST", "/api/workflow-import/check"): {"kontekst_sesji"},
+        ("POST", "/api/workflow-import"): {"kontekst_sesji"},
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"): {"kontekst_sesji"},   # HAR-182
         ("GET", "/api/runs/{run_id}/graf"): {"kontekst_sesji"},                  # HAR-213
         ("POST", "/api/konto/wyloguj"): {"kontekst_uzytkownika"},           # HAR-217
@@ -1095,6 +1108,11 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("GET", "/api/workflows/{name}"),   # HAR-279
         ("POST", "/api/workflows/{name}/validate"),
         ("PUT", "/api/workflows/{name}/structure"),
+        ("DELETE", "/api/workflows/{name}"),            # HAR-282
+        ("POST", "/api/workflows/{name}/duplicate"),
+        ("GET", "/api/workflows/{name}/export"),
+        ("POST", "/api/workflow-import/check"),
+        ("POST", "/api/workflow-import"),
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"),
         ("GET", "/api/runs/{run_id}/graf"),       # HAR-213
         ("GET", "/api/tickety"),
