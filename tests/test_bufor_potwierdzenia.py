@@ -592,6 +592,24 @@ def test_linia_ucieta_przy_pierwszym_odczycie_liczy_sie_po_dokonczeniu_do_progu_
     assert _dziennik().read_bytes() == b'"e1"\n"e2"\n"e3"\n"e4"\n'
 
 
+@pytest.mark.parametrize("start", [b"", b'{"run_id": "ru'], ids=["pusty", "sama_ucieta_linia"])
+def test_plik_bez_zadnej_pelnej_linii_przy_pierwszym_odczycie_nie_psuje_pozniejszych_potwierdzen(
+    start,
+):
+    bufor = Bufor()
+    bufor.katalog.mkdir(parents=True)
+    _plik().write_bytes(start)
+    bufor.potwierdz("run-1", "nie-ma")   # instancja zapamietuje plik bez konca linii
+    for identyfikator in ("e1", "e2", "e3"):
+        bufor.dopisz(_zd(identyfikator))
+
+    bufor.potwierdz("run-1", "e1")
+
+    assert _dziennik().read_bytes() == b'"e1"\n'
+    przed_zdarzeniami = start + b"\n" if start else b""   # dopisanie domyka ucieta linie
+    assert _plik().read_bytes() == przed_zdarzeniami + _linie_zdarzen("e1", "e2", "e3")
+
+
 # --- ten sam inode wraca po zniknieciu albo przepisaniu pliku ---------------------
 
 def test_po_zniknieciu_pliku_instancja_zapomina_dawne_potwierdzenia():

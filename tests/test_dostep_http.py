@@ -574,6 +574,8 @@ async def test_czlonek_zespolu_nie_widzi_skilli_projektu_cudzego_zespolu(swiat, 
 _FM_NOWY = "id: x\nname: X\nrole: author\n"
 _TRESC_WORKFLOW = "name: x\nsteps:\n  a:\n    skill: x\n"
 
+_STRUKTURA = {"kroki": [{"id": "a", "skill": "x"}], "pozycje": {}}
+
 # nazwa -> (metoda, adres, parametry zapytania poza `project`, cialo)
 TRASY_ZMIENIAJACE_DEFINICJE = {
     "zapis_skilla": ("PUT", "/api/skills/x", {},
@@ -582,12 +584,19 @@ TRASY_ZMIENIAJACE_DEFINICJE = {
                    {"id": "x", "scope": "project", "frontmatter": _FM_NOWY, "brief": "B\n"}),
     "usuniecie_skilla": ("DELETE", "/api/skills/x", {"scope": "project"}, None),
     "zapis_workflow": ("PUT", "/api/workflows/x", {}, {"tresc": _TRESC_WORKFLOW}),
+    "zapis_struktury": ("PUT", "/api/workflows/x/structure", {},   # HAR-279
+                        {**_STRUKTURA, "wersja": None}),
 }
 TRASY_ODCZYTU_WORKFLOW = {
     "lista_workflow": ("GET", "/api/workflows", {}, None),
     "walidacja_workflow": ("GET", "/api/workflows/x/validate", {}, None),
+    "odczyt_struktury": ("GET", "/api/workflows/x", {}, None),   # HAR-279
+    "walidacja_struktury": ("POST", "/api/workflows/x/validate", {}, _STRUKTURA),
 }
 NOWE_TRASY_DEFINICJI = {**TRASY_ZMIENIAJACE_DEFINICJE, **TRASY_ODCZYTU_WORKFLOW}
+# walidacja struktury nic nie zmienia, ale to POST: token CSRF jest wymagany
+TRASY_Z_CSRF = {**TRASY_ZMIENIAJACE_DEFINICJE,
+                "walidacja_struktury": TRASY_ODCZYTU_WORKFLOW["walidacja_struktury"]}
 
 
 async def _wywolaj_nowa_trase(klient, trasa, projekt):
@@ -639,8 +648,7 @@ async def test_bez_sesji_nowe_trasy_skilli_i_workflow_daja_401_takze_na_localhos
     assert runner_nie_jest_pytany == []
 
 
-@pytest.mark.parametrize("trasa", TRASY_ZMIENIAJACE_DEFINICJE.values(),
-                         ids=TRASY_ZMIENIAJACE_DEFINICJE.keys())
+@pytest.mark.parametrize("trasa", TRASY_Z_CSRF.values(), ids=TRASY_Z_CSRF.keys())
 async def test_zapis_i_usuniecie_definicji_bez_tokenu_csrf_dostaje_403_z_komunikatem_o_braku_tokenu(
     swiat, runner_nie_jest_pytany, trasa,
 ):
@@ -655,8 +663,7 @@ async def test_zapis_i_usuniecie_definicji_bez_tokenu_csrf_dostaje_403_z_komunik
     assert runner_nie_jest_pytany == []
 
 
-@pytest.mark.parametrize("trasa", TRASY_ZMIENIAJACE_DEFINICJE.values(),
-                         ids=TRASY_ZMIENIAJACE_DEFINICJE.keys())
+@pytest.mark.parametrize("trasa", TRASY_Z_CSRF.values(), ids=TRASY_Z_CSRF.keys())
 async def test_zapis_i_usuniecie_definicji_ze_zlym_tokenem_csrf_dostaje_403_z_komunikatem_o_zlym_tokenie(
     swiat, runner_nie_jest_pytany, trasa,
 ):
@@ -1082,6 +1089,9 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("PUT", "/api/workflows/{name}"): {"kontekst_sesji"},
         ("GET", "/api/workflows/{name}/validate"): {"kontekst_sesji"},
         ("POST", "/api/workflows/{name}/run"): {"kontekst_sesji"},   # HAR-182
+        ("GET", "/api/workflows/{name}"): {"kontekst_sesji"},   # HAR-279
+        ("POST", "/api/workflows/{name}/validate"): {"kontekst_sesji"},
+        ("PUT", "/api/workflows/{name}/structure"): {"kontekst_sesji"},
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"): {"kontekst_sesji"},   # HAR-182
         ("GET", "/api/runs/{run_id}/graf"): {"kontekst_sesji"},                  # HAR-213
         ("POST", "/api/konto/wyloguj"): {"kontekst_sesji"},
@@ -1138,6 +1148,9 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("PUT", "/api/workflows/{name}"),
         ("GET", "/api/workflows/{name}/validate"),
         ("POST", "/api/workflows/{name}/run"),
+        ("GET", "/api/workflows/{name}"),   # HAR-279
+        ("POST", "/api/workflows/{name}/validate"),
+        ("PUT", "/api/workflows/{name}/structure"),
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"),
         ("GET", "/api/runs/{run_id}/graf"),       # HAR-213
         ("GET", "/api/tickety"),

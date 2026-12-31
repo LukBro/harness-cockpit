@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cockpit.db.models import Runner
 from cockpit.settings import settings
 
-from .errors import NieZnaleziono, PlikPozaZakresem,RunnerOffline, StanNiemozliwy
+from .errors import NieZnaleziono, PlikPozaZakresem, RunnerOffline, StanNiemozliwy
 from .runs import pierwszy_runner_online, runner_online
 
 Wyslij = Callable[[str, str, dict[str, Any], float], Awaitable[dict[str, Any]]]
@@ -83,5 +83,8 @@ async def _wyslij_i_sprawdz(
                 PlikPozaZakresem(cialo.get("blad") or "sciezka poza zakresem runnera"), kod)
         if kod == "nie_znaleziono":   # brak ticketu u dostawcy to 404, nie 409
             raise _z_kodem(NieZnaleziono(cialo.get("blad") or "runner zglosil blad"), kod)
-        raise _z_kodem(StanNiemozliwy(cialo.get("blad") or "runner zglosil blad"), kod)
+        blad = _z_kodem(StanNiemozliwy(cialo.get("blad") or "runner zglosil blad"), kod)
+        # HAR-279: tylko jawny brak pliku pozwala utworzyc nowy; atrybut, nie tresc komunikatu
+        blad.brak_pliku = kod == "nie_istnieje"
+        raise blad
     return cialo.get("wynik")
