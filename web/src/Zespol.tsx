@@ -45,7 +45,7 @@ async function pobierz<T>(url: string): Promise<T> {
   return r.json();
 }
 
-export function SekcjaZespolu({ rola, email }: { rola: string; email: string }) {
+export function SekcjaZespolu({ rola, email, moznaPorzucic }: { rola: string; email: string; moznaPorzucic: () => boolean }) {
   const [czlonkowie, setCzlonkowie] = useState<CzlonekZespolu[] | null>(null);
   const [zaproszenia, setZaproszenia] = useState<ZaproszenieOczekujace[] | null>(null);
   const [bladPobrania, setBladPobrania] = useState(false);
@@ -105,6 +105,8 @@ export function SekcjaZespolu({ rola, email }: { rola: string; email: string }) 
   function zmienRole(c: CzlonekZespolu, cel: RolaNazwa) {
     const ja = c.email === email;
     if (ja && !window.confirm(`Zmienić swoją rolę na „${NAZWY_ROL[cel]}”? Sam jej nie przywrócisz.`)) return;
+    // Przed zadaniem: po sukcesie przeladowanie, a operacji nie da sie cofnac.
+    if (ja && !moznaPorzucic()) return;
     if (!ja && c.rola === "owner" && !window.confirm(`Odebrać własność osobie ${c.email}?`)) return;
     // Zmiana wlasnej roli: przeladowanie, bo reszta aplikacji trzyma stara.
     void zmien(`/api/zespol/czlonkowie/${encodeURIComponent(c.user_id)}`, json("PATCH", { rola: cel }), ja ? () => window.location.reload() : undefined);
@@ -117,12 +119,14 @@ export function SekcjaZespolu({ rola, email }: { rola: string; email: string }) 
 
   function opusc() {
     if (!window.confirm("Opuścić zespół? Wrócisz tylko z nowym zaproszeniem.")) return;
+    if (!moznaPorzucic()) return;
     // Po przeladowaniu "ja" daje 403 i App przelacza na inny zespol.
     void zmien("/api/zespol/opusc", { method: "POST" }, () => window.location.assign("/"));
   }
 
   function przekaz(c: CzlonekZespolu) {
     if (!window.confirm(`Przekazać własność zespołu osobie ${c.email}? Zostaniesz administratorem i sam tego nie cofniesz.`)) return;
+    if (!moznaPorzucic()) return;
     void zmien("/api/zespol/wlasnosc", json("POST", { user_id: c.user_id }), () => window.location.reload());
   }
 

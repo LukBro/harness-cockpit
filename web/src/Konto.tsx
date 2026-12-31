@@ -37,6 +37,13 @@ export function ustawPoUtracieCzlonkostwa(cb: () => void) {
   poUtracieCzlonkostwa = cb;
 }
 
+// Sesje przelaczono w innej karcie. Domyslnie przeladowanie; widok z niezapisanymi zmianami rejestruje wlasna obsluge.
+export let poZmianieZespolu: () => void = () => window.location.assign("/");
+
+export function ustawPoZmianieZespolu(cb: () => void) {
+  poZmianieZespolu = cb;
+}
+
 function sesjaWygasla() {
   tokenCsrf = null;
   poWylogowaniu();
@@ -113,7 +120,7 @@ export async function fetchZSesja(url: string, init: RequestInit = {}): Promise<
   }
   if (r.status === 401) sesjaWygasla();
   // Sesje przelaczono w innej karcie: ta pokazuje nie ten zespol.
-  if (r.status === 409 && (await detailZKopii(r)) === "aktywny zespół się zmienił") window.location.assign("/");
+  if (r.status === 409 && (await detailZKopii(r)) === "aktywny zespół się zmienił") poZmianieZespolu();
   // 403 na odczycie: zwykla odmowa albo utrata czlonkostwa - rozstrzyga "ja" (tam 403 = brak czlonkostwa).
   // Inny blad "ja" pomijamy: nastepny polling sprawdzi ponownie.
   if (!zmienia && r.status === 403) {

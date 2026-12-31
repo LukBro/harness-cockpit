@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Builder } from "./Builder";
-import { fetchZSesja, Konto, odswiezSesje, PanelKonta, ustawPoUtracieCzlonkostwa, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, type Ja } from "./Konto";
+import { fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, ustawPoUtracieCzlonkostwa, ustawPoZmianieZespolu, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, type Ja } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
 import { PrzyjecieZaproszenia, zaproszenieZAdresu } from "./Zespol";
 import { PrzelacznikZespolu, przejdzNaPierwszyZespol } from "./powloka/PrzelacznikZespolu";
@@ -113,7 +113,7 @@ export function App() {
   function poWygasnieciuSesji() {
     odswiezSesje().then((ja) => {
       // Sesja zyje, wiec zmienil sie zespol: przeladowanie pokaze aktualny.
-      if (ja) return window.location.assign("/");
+      if (ja) return poZmianieZespolu();
       ustawToken(null);
       setKomunikatLogowania(KOMUNIKAT_SESJA_WYGASLA);
       setStan("gosc");
@@ -204,6 +204,15 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
   // Licznik udanych odswiezen katalogu: Builder pobiera po nim skille i waliduje od nowa.
   const [katalog, setKatalog] = useState(0);
   const moznaPorzucic = () => !niezapisaneWBuilderze.current || window.confirm("Porzucić niezapisane zmiany?");
+  // Z niezapisanymi zmianami nie przeladowujemy i nie pytamy (ponawiana walidacja otwieralaby okno w kolko).
+  // Ref, nie stan: wolajacy trzymaja stare domkniecia. Po odmontowaniu ref jest false, wiec znowu przeladowanie.
+  const [zmienionyZespol, setZmienionyZespol] = useState(false);
+  useEffect(() => {
+    ustawPoZmianieZespolu(() => {
+      if (niezapisaneWBuilderze.current) setZmienionyZespol(true);
+      else window.location.assign("/");
+    });
+  }, []);
   // Zmiana projektu montuje Builder od nowa, wiec pyta tak jak kafelek.
   const projektWBelce = {
     ...projekt,
@@ -225,6 +234,14 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
   }
   return (
     <Powloka adres={adres} idz={idz} belka={<><PrzelacznikZespolu moznaPorzucic={moznaPorzucic} /><WyborProjektu projekt={projektWBelce} /></>} konto={<PanelKonta email={email} />}>
+      {zmienionyZespol && (
+        <div role="alert" className="mb-4 text-fail">
+          W innej karcie zmieniono zespół. Zapis z tej karty jest niemożliwy.{" "}
+          <button type="button" onClick={() => window.location.assign("/")}>
+            Przeładuj i porzuć niezapisane zmiany
+          </button>
+        </div>
+      )}
       {/* Run zostaje zamontowany (strumien zdarzen, formularz): ukrywamy stylem. */}
       <div style={{ display: adres === "/" ? "block" : "none" }}>
         <NaglowekSekcji tytul="Workflowy" zdanie="Automaty dla poszczególnych czynności. Każdy złożony ze skilli." />
@@ -262,7 +279,7 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
         </div>
       )}
       {adres === "/runy" && <ListaRunow onOtworz={otworz} />}
-      {adres === "/ustawienia" && <Ustawienia rola={rola} email={email} />}
+      {adres === "/ustawienia" && <Ustawienia rola={rola} email={email} moznaPorzucic={moznaPorzucic} />}
     </Powloka>
   );
 }

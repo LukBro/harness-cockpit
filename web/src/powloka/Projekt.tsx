@@ -25,8 +25,8 @@ export function useProjekt(offline: boolean) {
         if (!Array.isArray(lista)) return porazka();
         if (anulowano) return;
         setProjekty(lista);
-        // Jedyny projekt jest domyslny.
-        if (lista.length === 1) setProjektId(lista[0].id);
+        // Jedyny projekt jest domyslny, ale nie wypiera juz wybranego (przemontowalby Builder).
+        if (lista.length === 1) setProjektId((id) => id || lista[0].id);
       } catch {
         porazka();
       }
