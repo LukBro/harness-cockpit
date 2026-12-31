@@ -3488,7 +3488,8 @@ async def test_run_z_krokiem_ktorego_kokpit_nie_przyjal_jest_przerwany_a_nie_do_
     baza_kokpitu, tmp_path, monkeypatch,
 ):
     polecenie = _swiat_runu(tmp_path, monkeypatch, baza_kokpitu, Szpieg(), DWA_KROKI)
-    baza_kokpitu.odrzucaj = lambda z: z["step_id"] == "raport"
+    # run_finished niesie step_id ostatniego kroku, a jego odrzucenie ukryloby przejscie do to_accept
+    baza_kokpitu.odrzucaj = lambda z: z["step_id"] == "raport" and z["kind"] != "run_finished"
 
     await _przez_runnera(baza_kokpitu, polecenie, Bufor(tmp_path / "bufor"))
 
