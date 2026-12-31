@@ -105,7 +105,7 @@ async def test_komenda_z_niezerowym_kodem_wyjscia_konczy_krok_jako_nieudany():
 
 
 async def test_komenda_z_kodem_zero_konczy_krok_jako_zakonczony():
-    zadania = await _uruchom(["sh", "-c", "exit 0"])
+    zadania = await _uruchom(["sh", "-c", "echo ok"])
     zdarzenia = _zdarzenia(zadania)
 
     koncowe = zdarzenia[-2]       # ostatnie jest zdarzenie konca runu (HAR-78)
@@ -127,10 +127,10 @@ async def test_nieudana_komenda_najpierw_zglasza_swoj_wynik_a_potem_koniec_runu(
 
 # --- HAR-78: koniec runu wysyla szkielet, nie kokpit ---
 
-@pytest.mark.parametrize("komenda,krok", [(["sh", "-c", "exit 0"], "step_finished"),
+@pytest.mark.parametrize("komenda,krok", [(["sh", "-c", "echo ok"], "step_finished"),
                                           (["sh", "-c", "exit 3"], "step_failed")])
 async def test_po_zakonczeniu_kroku_runner_zglasza_koniec_runu_z_tym_samym_krokiem(komenda, krok):
-    zdarzenia = _zdarzenia(await _uruchom(komenda))
+    zdarzenia = [z for z in _zdarzenia(await _uruchom(komenda)) if z["kind"] != "output"]
 
     assert [z["kind"] for z in zdarzenia] == [krok, "run_finished"]
     koniec = zdarzenia[-1]
@@ -272,7 +272,7 @@ async def _uruchom_z_odrzuconym_krokiem(
     return rodzaje
 
 
-@pytest.mark.parametrize("komenda,krok", [("exit 3", "step_failed"), ("true", "step_finished")])
+@pytest.mark.parametrize("komenda,krok", [("exit 3", "step_failed"), ("echo ok", "step_finished")])
 async def test_odrzucone_zdarzenie_kroku_nie_pozwala_zglosic_konca_runu(komenda, krok):
     rodzaje = await _uruchom_z_odrzuconym_krokiem(
         ["sh", "-c", komenda], {"step_failed", "step_finished"}, 400)
@@ -320,6 +320,74 @@ async def test_komenda_bez_wyjscia_zglasza_zero_wyslanych_output():
     zdarzenia = _zdarzenia(await _uruchom(["sh", "-c", "exit 0"]))
 
     assert zdarzenia[-2]["wyslane_output"] == 0
+
+
+# --- HAR-271: kod 0 bez zadnej tresci to brak dowodu, nie sukces -------------------------------
+
+BRAK_DOWODU = "komenda nie zwrocila zadnego wyniku"
+
+
+@pytest.mark.parametrize("skrypt", [
+    "exit 0",
+    "echo",
+    "printf '   \\t  '",
+    "printf ' \\n\\t\\r\\n\\n'",
+    "printf '\\302\\240\\n'",                      # U+00A0, spacja niełamliwa
+    "printf '\\343\\200\\200'",                    # U+3000, spacja ideograficzna
+    "printf '\\302'; sleep 0.3; printf '\\240'",   # U+00A0 rozciety miedzy dwa odczyty
+    "echo >&2",
+], ids=["bez_wyjscia", "pusta_linia", "spacje_i_tabulator", "same_konce_linii",
+        "spacja_nielamliwa", "spacja_ideograficzna", "spacja_nielamliwa_w_dwoch_kawalkach",
+        "pusta_linia_na_stderr"])
+async def test_komenda_z_kodem_zero_bez_zadnej_tresci_konczy_krok_porazka_z_powodem_braku_dowodu(
+    skrypt,
+):
+    zdarzenia = _zdarzenia(await _uruchom(["sh", "-c", skrypt]))
+
+    assert [z["kind"] for z in zdarzenia if z["kind"] != "output"] == [
+        "step_failed", "run_finished"]
+    koncowe = zdarzenia[-2]
+    assert koncowe["text"] == BRAK_DOWODU
+    assert koncowe["wyslane_output"] == len(zdarzenia) - 2   # licznik nie ginie przy porazce
+    assert type(koncowe["duration_ms"]) is int
+    assert koncowe["cost_usd"] is None and koncowe["cost_source"] == "unavailable"
+
+
+@pytest.mark.parametrize("skrypt", [
+    "echo wynik",
+    "echo wynik >&2",
+    "printf x",
+    "echo wynik; sleep 0.3; echo",                 # pozniejszy pusty kawalek nie kasuje tresci
+    "echo; sleep 0.3; echo wynik",
+    "printf '\\377'",                              # bajt spoza UTF-8 to tresc
+    "printf '\\302'",                              # urwany znak na koncu wyjscia to tresc
+], ids=["linia", "linia_na_stderr", "jeden_znak", "tresc_przed_pustym_kawalkiem",
+        "tresc_po_pustym_kawalku", "bajt_spoza_utf8", "urwany_znak"])
+async def test_komenda_z_kodem_zero_i_jakakolwiek_trescia_konczy_krok_sukcesem(skrypt):
+    zdarzenia = _zdarzenia(await _uruchom(["sh", "-c", skrypt]))
+
+    assert [z["kind"] for z in zdarzenia if z["kind"] != "output"] == [
+        "step_finished", "run_finished"]
+    assert zdarzenia[-2]["text"] == "kod wyjscia 0"
+
+
+async def test_tresc_za_bialymi_znakami_dluzszymi_niz_limit_tekstu_zdarzenia_jest_dowodem(
+    monkeypatch,
+):
+    monkeypatch.setattr(runner_client, "LIMIT_TEKSTU_ZDARZENIA", 100)
+
+    zdarzenia = _zdarzenia(await _uruchom(["sh", "-c", "printf '%5000swynik\\n' ''"]))
+
+    assert zdarzenia[0]["text"] == " " * 100       # kokpit dostaje same spacje
+    assert zdarzenia[-2]["kind"] == "step_finished"
+
+
+@pytest.mark.parametrize("skrypt", ["exit 3", "echo; exit 3"], ids=["bez_wyjscia", "pusta_linia"])
+async def test_nieudana_komenda_bez_tresci_podaje_kod_wyjscia_a_nie_brak_dowodu(skrypt):
+    zdarzenia = _zdarzenia(await _uruchom(["sh", "-c", skrypt]))
+
+    assert zdarzenia[-2]["kind"] == "step_failed"
+    assert zdarzenia[-2]["text"] == "kod wyjscia 3"
 
 
 # --- HAR-26: strumien runnera, zamkniecie przez kokpit i odrzucony token ---

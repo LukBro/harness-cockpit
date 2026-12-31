@@ -8,6 +8,7 @@ import { Odbior } from "./Odbior";
 import { OdbiorDowody } from "./OdbiorDowody";
 import type { TicketRunuWklejony, TicketRunuZProjektu } from "./api";
 import { useListyProjektu, WyborTicketu, type Zakladka } from "./WyborTicketu";
+import type { StanProjektu } from "./powloka/Projekt";
 
 // "nieznany": brak odpowiedzi albo blad pobrania. Nie blokujemy akcji, bo backend i tak broni sie 409.
 export type StanRunnera = "nieznany" | "online" | "offline";
@@ -104,14 +105,23 @@ function powodKroku(krok: KrokRunu, zdarzenia: Zdarzenie[]): string | null {
 export function WidokRunu({
   poWygasnieciuSesji,
   stanRunnera,
+  projekt,
   naUstawienia,
   wybranyRun,
+  zapomnijRun,
+  zKafelka,
 }: {
   poWygasnieciuSesji: () => void;
   stanRunnera: StanRunnera;
+  // Aktywny projekt z powloki (belka gorna).
+  projekt: StanProjektu;
   naUstawienia?: () => void;
   // Run klikniety na liscie runow (widok "Runy").
   wybranyRun?: { id: string };
+  // Czysci ?run= zapamietane przez powloke dla powrotu do Workflowow.
+  zapomnijRun: () => void;
+  // Workflow klikniety na kafelku (HAR-212).
+  zKafelka?: { nazwa: string };
 }) {
   const offline = stanRunnera === "offline";
   const [runId, setRunId] = useState<string | null>(runZAdresu);
@@ -128,7 +138,7 @@ export function WidokRunu({
   const [uruchamiam, setUruchamiam] = useState(false);
   const [ticket, setTicket] = useState("");
   const [zakladka, setZakladka] = useState<Zakladka>("lista");
-  const [projektId, setProjektId] = useState("");
+  const { projektId, projekty, wyboryCzlowieka } = projekt;
   const [wklejony, setWklejony] = useState("");
   const [adres, setAdres] = useState("");
   const listy = useListyProjektu(projektId, offline);
@@ -147,6 +157,30 @@ export function WidokRunu({
   // Kazdy wybor z listy to nowy obiekt: po nim spozniony start nie moze ruszac widoku.
   const wybranyRunRef = useRef(wybranyRun);
   wybranyRunRef.current = wybranyRun;
+
+  // Wybor z kafelka. Poki trwa, start rusza tylko ten workflow: nigdy "szkielet" ani
+  // jedyny dostepny, ktory useListyProjektu podstawia za niedostepny.
+  const [wybranyZKafelka, setWybranyZKafelka] = useState<string | null>(null);
+  const oknoRef = useRef<HTMLElement>(null);
+
+  // Tylko wybor projektu przez czlowieka czysci pola; auto-wybor jedynego projektu nie kasuje ID.
+  // Filtr stanu czysci klucz WyborTicketu.
+  useEffect(() => {
+    if (wyboryCzlowieka === 0) return;
+    setTicket("");
+    setOstrzezenie(null);
+    setWybranyZKafelka(null);
+    listy.wybierz("");
+  }, [wyboryCzlowieka]);
+
+  useEffect(() => {
+    if (!zKafelka) return;
+    setWybranyZKafelka(zKafelka.nazwa);
+    listy.wybierz(zKafelka.nazwa);
+    setOstrzezenie(null);
+    setBladUruchomienia(null);
+    oknoRef.current?.scrollIntoView({ block: "start" });
+  }, [zKafelka]);
 
   useEffect(() => {
     if (!wybranyRun) return;
@@ -255,7 +289,11 @@ export function WidokRunu({
   // Projekt i workflow jada tylko z ticketem; start bez ticketu to stara sciezka "szkielet" bez projektu.
   const maTicket = (zakladka === "reczna" ? wklejony : ticket).trim() !== "";
   const zProjektem = maTicket && projektId !== "";
+  const innyNizZKafelka = wybranyZKafelka !== null && listy.workflow !== wybranyZKafelka;
+  // Przed odpowiedzia z lista nie wiemy, czy wybrany jest niedostepny.
+  const niedostepnyZKafelka = innyNizZKafelka && listy.workflowy !== null && !listy.workflowy.blad;
   const niegotowe =
+    (wybranyZKafelka !== null && (!zProjektem || innyNizZKafelka)) ||
     (zakladka === "reczna" && !zProjektem) ||
     // Ticketu z listy nie wysylamy przed odpowiedzia dostawcy ani z pola wylaczonego przez 409.
     (zakladka === "lista" && maTicket && (listy.czekaNaListe || listy.blokada !== null)) ||
@@ -271,6 +309,7 @@ export function WidokRunu({
     const porzucRun = () => {
       if (otwartoInny()) return;
       window.history.replaceState(null, "", window.location.pathname);
+      zapomnijRun();
       setRunId(null);
     };
     try {
@@ -400,9 +439,10 @@ export function WidokRunu({
   const ostatniWiersz = new Map(kroki.map((k, i) => [k.step_id, i]));
 
   return (
-    <main style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto" }}>
-      <h1 style={{ fontSize: 20 }}>Harness Cockpit</h1>
+    <main ref={oknoRef} style={{ maxWidth: 720 }}>
+      {wybranyZKafelka !== null && <p>Wybrany workflow: {wybranyZKafelka}</p>}
       <WyborTicketu
+        key={wyboryCzlowieka}
         offline={offline}
         zakladka={zakladka}
         ustawZakladke={(z) => {
@@ -410,7 +450,7 @@ export function WidokRunu({
           setOstrzezenie(null);
         }}
         projektId={projektId}
-        ustawProjekt={setProjektId}
+        projekty={projekty}
         ticket={ticket}
         // Ostrzezenie dotyczylo starej wartosci pola.
         ustawTicket={(t) => {
@@ -424,12 +464,24 @@ export function WidokRunu({
         naUstawienia={naUstawienia}
         listy={{
           ...listy,
+          // Niedostepny wybor z kafelka: lista w oknie nie pokazuje podstawionego jako wybranego.
+          workflow: niedostepnyZKafelka ? "" : listy.workflow,
+          // Zmiana w oknie zastepuje wybor z kafelka; "— wybierz —" konczy tryb kafelka.
+          wybierz: (w) => {
+            if (wybranyZKafelka !== null && typeof w === "string") setWybranyZKafelka(w || null);
+            listy.wybierz(w);
+          },
           ponow: () => {
             setBladUruchomienia(null);
             listy.ponow();
           },
         }}
       />
+      {niedostepnyZKafelka ? (
+        <p style={{ color: "var(--fail)" }}>Wybrany workflow {wybranyZKafelka} jest niedostępny: wybierz inny kafelek.</p>
+      ) : (
+        wybranyZKafelka !== null && !maTicket && <p style={{ color: "var(--muted)" }}>Podaj ticket, aby uruchomić wybrany workflow.</p>
+      )}
       <button
         onClick={() => void wyslijStart(false)}
         disabled={uruchamiam || offline || niegotowe}
@@ -438,7 +490,7 @@ export function WidokRunu({
         {uruchamiam ? "Uruchamiam…" : "Uruchom"}
       </button>
       {ostrzezenie && (
-        <div role="alert" style={{ color: "#8A5A00" }}>
+        <div role="alert" style={{ color: "var(--attention)" }}>
           <p>
             Na tym tickecie trwa już run{" "}
             <a href={`?run=${encodeURIComponent(ostrzezenie.aktywnyRunId)}`}>{ostrzezenie.aktywnyRunId}</a>. Uruchomić drugi?
@@ -451,11 +503,11 @@ export function WidokRunu({
           </button>
         </div>
       )}
-      {bladUruchomienia && <p style={{ color: "#A5201A" }}>{bladUruchomienia}</p>}
-      {blad && <p style={{ color: "#A5201A" }}>{blad}</p>}
-      {bladStrumienia && <p style={{ color: "#A5201A" }}>{bladStrumienia}</p>}
+      {bladUruchomienia && <p style={{ color: "var(--fail)" }}>{bladUruchomienia}</p>}
+      {blad && <p style={{ color: "var(--fail)" }}>{blad}</p>}
+      {bladStrumienia && <p style={{ color: "var(--fail)" }}>{bladStrumienia}</p>}
       {runId && (
-        <p style={{ color: "#58616D" }}>
+        <p style={{ color: "var(--muted)" }}>
           run {runId}
           {status && <> · status: {status}</>}
         </p>
@@ -480,17 +532,17 @@ export function WidokRunu({
         </div>
       )}
       {runId && bladDecyzji && (
-        <p role="alert" style={{ color: "#A5201A" }}>
+        <p role="alert" style={{ color: "var(--fail)" }}>
           {bladDecyzji}
         </p>
       )}
       {runId && bladPominiecia && (
-        <p role="alert" style={{ color: "#A5201A" }}>
+        <p role="alert" style={{ color: "var(--fail)" }}>
           {bladPominiecia}
         </p>
       )}
-      {runId && status === "rejected" && <p style={{ color: "#A5201A" }}>odrzucony{reason ? `: ${reason}` : ""}</p>}
-      {runId && status !== "rejected" && reason && <p style={{ color: "#A5201A" }}>{reason}</p>}
+      {runId && status === "rejected" && <p style={{ color: "var(--fail)" }}>odrzucony{reason ? `: ${reason}` : ""}</p>}
+      {runId && status !== "rejected" && reason && <p style={{ color: "var(--fail)" }}>{reason}</p>}
       {runId && status === "to_accept" && (
         <Odbior key={runId} runId={runId} zdarzenia={zdarzenia} odswiez={() => void dociagnijRef.current?.()} />
       )}
@@ -500,7 +552,7 @@ export function WidokRunu({
       {runId && pokrycie !== null && (
         <div>
           {pokrycie.stan === "niesprawdzony" ? (
-            <p role="alert" style={{ color: "#A5201A" }}>
+            <p role="alert" style={{ color: "var(--fail)" }}>
               {`Nic tego nie sprawdziło: pominięto ${pokrycie.pominiete} z ${pokrycie.zaplanowane} bramek`}
             </p>
           ) : (
@@ -555,7 +607,7 @@ export function WidokRunu({
                       {powodKroku(k, zdarzenia) ?? "—"}
                       {/* Brak sygnalu = nic: nigdy "bramka aktywna" (HAR-246). */}
                       {atrapy && atrapy.ostrzezenia.length > 0 && (
-                        <div style={{ color: "#8A5A00" }}>
+                        <div style={{ color: "var(--attention)" }}>
                           {atrapy.ostrzezenia.map((z) => (
                             <div key={z.seq}>{z.text}</div>
                           ))}
@@ -583,7 +635,7 @@ export function WidokRunu({
             <b>{z.kind}</b> {z.kind === "atrapa_pominieta" ? `krok ${z.step_id}` : z.text}
             {z.text_truncated && (
               // === null, nie truthiness: brak pomiaru to "nieznana", nigdy 0 (measured_or_null).
-              <span style={{ color: "#58616D" }}>
+              <span style={{ color: "var(--muted)" }}>
                 {" "}
                 obcięte, pełna długość {z.text_full_len === null ? "nieznana" : `${z.text_full_len} znaków`}
               </span>

@@ -98,9 +98,9 @@ export function PrzebiegKrokow({
   function karta(stepId: string) {
     const stan = stanKroku(kroki, stepId);
     return (
-      <div key={stepId} data-krok={stepId} style={{ border: "1px solid #C9CFD6", borderRadius: 6, padding: 8, minWidth: 0 }}>
+      <div key={stepId} data-krok={stepId} style={{ border: "1px solid var(--line-strong)", borderRadius: 6, padding: 8, minWidth: 0 }}>
         <b>{stepId}</b>
-        <div style={{ color: "#58616D" }}>{stan === undefined ? "nierozpoczęty" : napisStanuKroku(stan)}</div>
+        <div style={{ color: "var(--muted)" }}>{stan === undefined ? "nierozpoczęty" : napisStanuKroku(stan)}</div>
         {[...(agenci.get(stepId) ?? [])].map(([agent, typ]) => (
           <button
             key={agent}
@@ -133,14 +133,14 @@ export function PrzebiegKrokow({
   return (
     <section aria-label="Przebieg kroków">
       <h2 style={{ fontSize: 16 }}>Przebieg kroków</h2>
-      {graf === undefined && <p style={{ color: "#58616D" }}>Ładowanie zależności kroków…</p>}
-      {graf !== undefined && rzedy === null && <p style={{ color: "#58616D" }}>{KOMUNIKAT_BRAK_ZALEZNOSCI}</p>}
+      {graf === undefined && <p style={{ color: "var(--muted)" }}>Ładowanie zależności kroków…</p>}
+      {graf !== undefined && rzedy === null && <p style={{ color: "var(--muted)" }}>{KOMUNIKAT_BRAK_ZALEZNOSCI}</p>}
       {rzedy?.map((rzad, i) => (
         <div key={i} data-rzad={i} style={siatka}>
           {posortowane(rzad).map(karta)}
         </div>
       ))}
-      {rzedy !== null && pozaRzedami.length > 0 && <p style={{ color: "#58616D" }}>Kroki spoza definicji workflow:</p>}
+      {rzedy !== null && pozaRzedami.length > 0 && <p style={{ color: "var(--muted)" }}>Kroki spoza definicji workflow:</p>}
       {/* Bez grafu jedna kolumna bez rzedow: nie sugerujemy ukladu, ktorego nie znamy. */}
       {pozaRzedami.map((id) => (
         <div key={id} style={{ marginBottom: 8 }}>

@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { fetchZSesja, Konto, odswiezSesje, PanelKonta, ustawPowrotDoLogowania, ustawToken, wytnijTokenResetu } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
 import { ListaRunow } from "./runy/ListaRunow";
+import { Powloka, useTrasa } from "./powloka/Powloka";
+import { useProjekt, WyborProjektu } from "./powloka/Projekt";
+import { NaglowekSekcji } from "./ui/NaglowekSekcji";
 import type { Katalog, RunnerZespolu } from "./api";
+import { Workflowy } from "./Workflowy";
 import { KOMUNIKAT_SIEC, opisOffline, PODPOWIEDZ_OFFLINE_ID, PODPOWIEDZ_OFFLINE, WidokRunu, type StanRunnera } from "./WidokRunu";
 
 // Raz przy ladowaniu modulu: efekty StrictMode odpalaja sie dwa razy, a hash znika po pierwszym odczycie.
@@ -113,7 +117,7 @@ export function App() {
   if (stan === "blad") {
     return (
       <main style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto" }}>
-        <p style={{ color: "#A5201A" }}>{KOMUNIKAT_SIEC}</p>
+        <p style={{ color: "var(--fail)" }}>{KOMUNIKAT_SIEC}</p>
       </main>
     );
   }
@@ -121,7 +125,7 @@ export function App() {
     return (
       <>
         {komunikatLogowania && (
-          <p role="alert" style={{ color: "#A5201A", fontFamily: "system-ui", maxWidth: 720, margin: "40px auto 0" }}>
+          <p role="alert" style={{ color: "var(--fail)", fontFamily: "system-ui", maxWidth: 720, margin: "40px auto 0" }}>
             {komunikatLogowania}
           </p>
         )}
@@ -135,52 +139,50 @@ export function App() {
 // Osobny komponent, bo hook stanu runnera nie moze stac za wczesnymi return w App.
 function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; rola: string; poWygasnieciuSesji: () => void }) {
   const stanRunnera = useStanRunnera();
-  const [widok, setWidok] = useState<"run" | "runy" | "ustawienia">("run");
+  const projekt = useProjekt(stanRunnera === "offline");
+  const { adres, idz, otworzRun, zapomnijRun } = useTrasa();
   // Obiekt, nie napis: ponowny wybor tego samego runu tez ma go otworzyc.
   const [wybrany, setWybrany] = useState<{ id: string }>();
-  function otworzRun(id: string) {
-    window.history.pushState(null, "", `?run=${encodeURIComponent(id)}`);
+  // Obiekt z tego samego powodu: ponowny klik tego samego kafelka.
+  const [zKafelka, setZKafelka] = useState<{ nazwa: string }>();
+  function otworz(id: string) {
+    otworzRun(id);
     setWybrany({ id });
-    setWidok("run");
   }
   return (
-    // Dlugie identyfikatory i sciezki lamia sie zamiast rozpychac strone na telefonie (HAR-213).
-    <div style={{ overflowWrap: "anywhere" }}>
-      {/* Na szerokim ekranie tabele zostaja przy zwyklym lamaniu: "anywhere" scisneloby ich kolumny. */}
-      <style>{"#root input, #root select, #root textarea { max-width: 100%; } @media (min-width: 600px) { #root table { overflow-wrap: normal; } }"}</style>
-      <PanelKonta email={email} />
-      <nav style={{ fontFamily: "system-ui", maxWidth: 720, margin: "16px auto 0" }}>
-        <button type="button" onClick={() => setWidok("run")} aria-pressed={widok === "run"}>
-          Run
-        </button>{" "}
-        <button type="button" onClick={() => setWidok("runy")} aria-pressed={widok === "runy"}>
-          Runy
-        </button>{" "}
-        <button type="button" onClick={() => setWidok("ustawienia")} aria-pressed={widok === "ustawienia"}>
-          Ustawienia
-        </button>
-      </nav>
+    <Powloka adres={adres} idz={idz} belka={<WyborProjektu projekt={projekt} />} konto={<PanelKonta email={email} />}>
       {/* Run zostaje zamontowany (strumien zdarzen, formularz): ukrywamy stylem. */}
-      <div style={{ display: widok === "run" ? "block" : "none" }}>
+      <div style={{ display: adres === "/" ? "block" : "none" }}>
+        <NaglowekSekcji tytul="Workflowy" zdanie="Automaty dla poszczególnych czynności. Każdy złożony ze skilli." />
         {stanRunnera === "offline" && <PasekTrybuOdczytu />}
-        <WidokRunu poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} naUstawienia={() => setWidok("ustawienia")} wybranyRun={wybrany} />
+        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={() => idz("/builder")} />
+        <WidokRunu zKafelka={zKafelka} poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
         <Definicje stanRunnera={stanRunnera} />
         <PanelRunnerow />
       </div>
-      {widok === "runy" && <ListaRunow onOtworz={otworzRun} />}
-      {widok === "ustawienia" && <Ustawienia rola={rola} />}
-    </div>
+      {adres === "/projekty" && <NaglowekSekcji tytul="Projekty" />}
+      {adres === "/skille" && <NaglowekSekcji tytul="Skille" />}
+      {adres === "/statystyki" && <NaglowekSekcji tytul="Statystyki" />}
+      {adres === "/builder" && (
+        <>
+          <NaglowekSekcji tytul="Builder" className="max-md:hidden" />
+          <p className="md:hidden">Ten ekran działa na komputerze</p>
+        </>
+      )}
+      {adres === "/runy" && <ListaRunow onOtworz={otworz} />}
+      {adres === "/ustawienia" && <Ustawienia rola={rola} />}
+    </Powloka>
   );
 }
 
 // Informacja, nie awaria: neutralny kolor i role="status", nigdy alert.
 function PasekTrybuOdczytu() {
   return (
-    <div style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto 0" }}>
-      <p role="status" style={{ color: "#58616D", background: "#EEF1F4", padding: "8px 12px", margin: 0 }}>
+    <div style={{ maxWidth: 720, margin: "0 0 24px" }}>
+      <p role="status" style={{ color: "var(--muted)", background: "var(--offline-bg)", padding: "8px 12px", margin: 0 }}>
         {KOMUNIKAT_TRYB_ODCZYTU}
       </p>
-      <p id={PODPOWIEDZ_OFFLINE_ID} style={{ color: "#58616D", margin: "8px 0 0" }}>
+      <p id={PODPOWIEDZ_OFFLINE_ID} style={{ color: "var(--muted)", margin: "8px 0 0" }}>
         {PODPOWIEDZ_OFFLINE}
       </p>
     </div>
@@ -230,22 +232,22 @@ function Definicje({ stanRunnera }: { stanRunnera: StanRunnera }) {
   }
 
   return (
-    <section aria-label="Definicje" style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto" }}>
+    <section aria-label="Definicje" style={{ maxWidth: 720, margin: "40px 0" }}>
       <h2 style={{ fontSize: 16 }}>Definicje</h2>
       <button onClick={() => void odswiez()} disabled={odswiezam || offline} {...opisOffline(offline)}>
         {odswiezam ? "Odświeżam…" : "Odśwież"}
       </button>
       {bladOdswiezenia && (
-        <p role="status" style={{ color: "#58616D" }}>
+        <p role="status" style={{ color: "var(--muted)" }}>
           {KOMUNIKAT_BLAD_ODSWIEZENIA_KATALOGU}
         </p>
       )}
-      {blad && <p style={{ color: "#A5201A" }}>{KOMUNIKAT_BLAD_KATALOGU}</p>}
-      {!blad && katalog === null && <p style={{ color: "#58616D" }}>Ładowanie…</p>}
-      {katalog !== null && katalog.odswiezono_at === null && <p style={{ color: "#58616D" }}>{KOMUNIKAT_KATALOG_PUSTY}</p>}
+      {blad && <p style={{ color: "var(--fail)" }}>{KOMUNIKAT_BLAD_KATALOGU}</p>}
+      {!blad && katalog === null && <p style={{ color: "var(--muted)" }}>Ładowanie…</p>}
+      {katalog !== null && katalog.odswiezono_at === null && <p style={{ color: "var(--muted)" }}>{KOMUNIKAT_KATALOG_PUSTY}</p>}
       {katalog !== null && katalog.odswiezono_at !== null && (
         <>
-          <p style={{ color: "#58616D" }}>stan z {dataStanu(katalog.odswiezono_at)}</p>
+          <p style={{ color: "var(--muted)" }}>stan z {dataStanu(katalog.odswiezono_at)}</p>
           <table style={{ borderCollapse: "collapse", width: "100%", textAlign: "left" }}>
             <thead>
               <tr>
@@ -305,11 +307,11 @@ function PanelRunnerow() {
   }, []);
 
   return (
-    <section aria-label="Runnery" style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto" }}>
+    <section aria-label="Runnery" style={{ maxWidth: 720, margin: "40px 0" }}>
       <h2 style={{ fontSize: 16 }}>Runnery</h2>
-      {blad && <p style={{ color: "#A5201A" }}>{blad}</p>}
-      {runnery === null && !blad && <p style={{ color: "#58616D" }}>Ładowanie…</p>}
-      {runnery !== null && runnery.length === 0 && <p style={{ color: "#58616D" }}>{KOMUNIKAT_BRAK_RUNNEROW}</p>}
+      {blad && <p style={{ color: "var(--fail)" }}>{blad}</p>}
+      {runnery === null && !blad && <p style={{ color: "var(--muted)" }}>Ładowanie…</p>}
+      {runnery !== null && runnery.length === 0 && <p style={{ color: "var(--muted)" }}>{KOMUNIKAT_BRAK_RUNNEROW}</p>}
       {runnery !== null && runnery.length > 0 && (
         <table style={{ borderCollapse: "collapse", width: "100%", textAlign: "left" }}>
           <thead>
@@ -327,7 +329,7 @@ function PanelRunnerow() {
                 <td>{r.version}</td>
                 <td>{r.backends.length === 0 ? "brak" : r.backends.map((b) => `${b.nazwa} (${b.auth})`).join(", ")}</td>
                 <td>
-                  <span style={{ color: r.online ? "#1B7F3B" : "#58616D" }}>{r.online ? "online" : "offline"}</span>
+                  <span style={{ color: r.online ? "var(--online)" : "var(--muted)" }}>{r.online ? "online" : "offline"}</span>
                 </td>
               </tr>
             ))}

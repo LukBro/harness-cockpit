@@ -20,7 +20,7 @@ import pytest
 from fastapi import APIRouter, Body, Depends, FastAPI
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, create_model
-from procesy import uruchom_proces_sync, zakoncz_proces_sync
+from procesy import uruchom_i_zbierz, uruchom_proces_sync, zakoncz_proces_sync
 from sqlalchemy import Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -730,7 +730,11 @@ def test_po_usunieciu_walidacji_z_klienta_runnera_narzedzie_zglasza_naruszenie(t
 def test_usuniecie_jednego_wywolania_walidacji_z_prawdziwego_klienta_jest_naruszeniem(
     tmp_path, funkcja, indeks
 ):
-    czesci = KLIENT_RUNNERA.read_text(encoding="utf-8").split("        _sprawdz_zdarzenie(kw)\n")
+    # pod mutmutem KORZEN to mutants/ z powielonymi funkcjami klienta: oryginal jest w korzeniu gita
+    gora = uruchom_i_zbierz(["git", "rev-parse", "--show-toplevel"], cwd=KORZEN, capture_output=True, text=True,
+                            check=True, timeout=60).stdout.strip()
+    klient = Path(gora) / KLIENT_RUNNERA.relative_to(KORZEN)
+    czesci = klient.read_text(encoding="utf-8").split("        _sprawdz_zdarzenie(kw)\n")
     assert len(czesci) == 3     # dokladnie dwa wywolania: po jednym w kazdej wysylce
     czesci[indeks:indeks + 2] = ["".join(czesci[indeks:indeks + 2])]
     atrapa = tmp_path / "client.py"

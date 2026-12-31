@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { fetchZSesja } from "./Konto";
-import type { Projekt, SkrotTicketu, TicketPobrany, WorkflowNaLiscie } from "./api";
+import type { SkrotTicketu, TicketPobrany, WorkflowNaLiscie } from "./api";
+import type { StanProjektu } from "./powloka/Projekt";
 
 export type Zakladka = "lista" | "reczna";
 
@@ -113,7 +114,7 @@ export function WyborTicketu({
   zakladka,
   ustawZakladke,
   projektId,
-  ustawProjekt,
+  projekty,
   ticket,
   ustawTicket,
   wklejony,
@@ -128,7 +129,7 @@ export function WyborTicketu({
   zakladka: Zakladka;
   ustawZakladke: (z: Zakladka) => void;
   projektId: string;
-  ustawProjekt: (id: string) => void;
+  projekty: StanProjektu["projekty"];
   ticket: string;
   ustawTicket: (t: string) => void;
   wklejony: string;
@@ -137,7 +138,6 @@ export function WyborTicketu({
   ustawAdres: (t: string) => void;
   naUstawienia?: () => void;
 }) {
-  const [projekty, setProjekty] = useState<Projekt[] | "ladowanie" | "blad">("ladowanie");
   const [podglad, setPodglad] = useState<TicketPobrany | null>(null);
   const [bladPodgladu, setBladPodgladu] = useState<string | null>(null);
   const [filtr, setFiltr] = useState("");
@@ -149,33 +149,6 @@ export function WyborTicketu({
   const stan = stany.includes(filtr) ? filtr : "";
   const pokazWorkflow = projektId !== "" && !offline && (zakladka === "reczna" || (idTicketu !== "" && blokada === null));
   const ponowienie = wybor && blokada !== null ? true : pokazWorkflow && brakWorkflow;
-
-  // Projekty pobieramy takze offline: wklejona tresc mozna przygotowac przed powrotem runnera.
-  // Nieudane ponowne pobranie nie kasuje listy, ktora juz mamy.
-  useEffect(() => {
-    let anulowano = false;
-    const porazka = () => {
-      if (!anulowano) setProjekty((p) => (Array.isArray(p) ? p : "blad"));
-    };
-    setProjekty((p) => (Array.isArray(p) ? p : "ladowanie"));
-    (async () => {
-      try {
-        const r = await fetchZSesja("/api/projects");
-        if (!r.ok) return porazka();
-        const lista: Projekt[] = await r.json();
-        if (!Array.isArray(lista)) return porazka();
-        if (anulowano) return;
-        setProjekty(lista);
-        // Jedyny projekt jest domyslny.
-        if (lista.length === 1) ustawProjekt(lista[0].id);
-      } catch {
-        porazka();
-      }
-    })();
-    return () => {
-      anulowano = true;
-    };
-  }, [offline]);
 
   useEffect(() => {
     setPodglad(null);
@@ -205,33 +178,8 @@ export function WyborTicketu({
 
   return (
     <div>
-      {projekty === "ladowanie" && <p>Ładowanie projektów…</p>}
-      {projekty === "blad" && <p style={{ color: "#A5201A" }}>Nie udało się pobrać projektów.</p>}
-      {Array.isArray(projekty) && projekty.length === 0 && <p>Brak projektów. Uruchomienie wklejonego ticketu wymaga projektu.</p>}
-      {Array.isArray(projekty) && projekty.length > 0 && (
-        <label>
-          Projekt{" "}
-          <select
-            value={projektId}
-            onChange={(e) => {
-              // Tylko wybor czlowieka czysci pola; auto-wybor jedynego projektu nie kasuje ID.
-              ustawProjekt(e.target.value);
-              ustawTicket("");
-              setFiltr("");
-              listy.wybierz("");
-            }}
-          >
-            <option value="">— wybierz —</option>
-            {projekty.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
       {offline && (
-        <p role="status" style={{ color: "#58616D" }}>
+        <p role="status" style={{ color: "var(--muted)" }}>
           {KOMUNIKAT_OFFLINE_WYBOR} <LinkUstawien naUstawienia={naUstawienia} />.
         </p>
       )}
@@ -274,7 +222,7 @@ export function WyborTicketu({
               </select>
             </label>
           )}
-          {bladListy && <p style={{ color: "#A5201A" }}>Nie udało się pobrać listy ticketów; wpisz identyfikator.</p>}
+          {bladListy && <p style={{ color: "var(--fail)" }}>Nie udało się pobrać listy ticketów; wpisz identyfikator.</p>}
           {/* Tytuly w atrybucie label, nie w tekscie: podglad jest jedynym miejscem z tytulem na ekranie. */}
           <datalist id="lista-identyfikatorow">
             {skroty.filter((s) => stan === "" || s.stan === stan).map((s) => (
@@ -282,18 +230,18 @@ export function WyborTicketu({
             ))}
           </datalist>
           {blokada !== null && (
-            <p role="alert" style={{ color: "#A5201A" }}>
+            <p role="alert" style={{ color: "var(--fail)" }}>
               {blokada} <LinkUstawien naUstawienia={naUstawienia} />
             </p>
           )}
-          {bladPodgladu && <p style={{ color: "#A5201A" }}>{bladPodgladu}</p>}
+          {bladPodgladu && <p style={{ color: "var(--fail)" }}>{bladPodgladu}</p>}
           {podglad && (
             <div>
               <h2 style={{ fontSize: 16 }}>{podglad.ticket.title}</h2>
-              {podglad.ticket.source.startsWith("mcp:") && <p style={{ color: "#8A5A00" }}>mapowanie orientacyjne</p>}
+              {podglad.ticket.source.startsWith("mcp:") && <p style={{ color: "var(--attention)" }}>mapowanie orientacyjne</p>}
               <p style={{ whiteSpace: "pre-wrap" }}>{podglad.ticket.description}</p>
               {podglad.ostrzezenia.map((o) => (
-                <p key={o} style={{ color: "#8A5A00" }}>
+                <p key={o} style={{ color: "var(--attention)" }}>
                   {o}
                 </p>
               ))}
@@ -311,12 +259,12 @@ export function WyborTicketu({
             Adres ticketu{" "}
             <input type="text" value={adres} onChange={(e) => ustawAdres(e.target.value)} />
           </label>
-          {Array.isArray(projekty) && projekty.length > 0 && projektId === "" && <p style={{ color: "#58616D" }}>Wklejony ticket wymaga projektu: wybierz projekt powyżej.</p>}
+          {Array.isArray(projekty) && projekty.length > 0 && projektId === "" && <p style={{ color: "var(--muted)" }}>Wklejony ticket wymaga projektu: wybierz projekt powyżej.</p>}
         </div>
       )}
       {pokazWorkflow && workflowy === null && <p>Ładowanie listy workflow…</p>}
       {pokazWorkflow && brakWorkflow && (
-        <p role="alert" style={{ color: "#A5201A" }}>
+        <p role="alert" style={{ color: "var(--fail)" }}>
           {workflowy?.blad
             ? `Nie udało się pobrać listy workflow: ${workflowy.blad}`
             : "Brak workflow do uruchomienia w tym projekcie (.cockpit/workflows bez błędów)."}

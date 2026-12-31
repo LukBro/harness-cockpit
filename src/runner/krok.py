@@ -15,14 +15,18 @@ czytany linia po linii. Koszt, tokeny, tury i session_id pochodza z ostatniego z
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import hashlib
 import io
+import itertools
 import json
 import math
 import os
 import signal
 import sys
 import tempfile
-from collections.abc import Awaitable, Callable, Mapping
+import threading
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -32,6 +36,7 @@ from cockpit.services.walidacja import (
     KontraktWerdyktu,
     Naruszenie,
     KATALOG_SKILLI_RUNU,
+    Migawka,
     Niezmiennik,
     dowod_z_pliku,
     migawka,
@@ -42,6 +47,7 @@ from cockpit.services.walidacja import (
 from cockpit.services.kroki_systemowe import PLIK_LINII
 from runner.agent import SpecKroku, etykieta_pliku, podkatalog_wariantu
 from runner.atrapy_bramek import Sygnal
+from runner.hooks import _MAKS_ID_AGENTA
 from runner.kotwice import KODOWANIE, PLIK_NOTATKI, sprawdz_kotwice, wczytaj_zmienione_linie, wyciagnij_kotwice
 from runner.straznik import (
     CZAS_NA_ZAKONCZENIE_S,
@@ -49,15 +55,15 @@ from runner.straznik import (
     ZMIENNA_PYTHONPATH_AGENTA,
 )
 
-# Katalog runu (artefakty silnika). Rola bez zapisu nie pisze w nim nigdzie; wyjatki
-# migawki sa dwa (WYJATKI_MIGAWKI): KATALOG_SKILLI_RUNU (skille skopiowane przez runner)
-# i RAPORTY_NAPRAWY_SILNIKA (zapis silnika).
+# Katalog runu (artefakty silnika). Rola bez zapisu nie pisze w nim nigdzie; jedyny wyjatek
+# migawki (WYJATKI_MIGAWKI) to KATALOG_SKILLI_RUNU (skille skopiowane przez runner).
 KATALOG_RUNU = Path(".cockpit") / "_run"
-# Raporty porazki zapisuje silnik w worktree (`silnik._sciezka_raportu`), gdy rownolegly recenzent
-# ma migawke: to zapis silnika, nie recenzenta. Wyjatek migawki to dokladnie ten ksztalt sciezki
-# (`*` = jeden segment), nie caly `.cockpit/_run/artifacts`.
-RAPORTY_NAPRAWY_SILNIKA = KATALOG_RUNU / "artifacts" / "*" / "_naprawa" / "proba_*.md"
-WYJATKI_MIGAWKI = [KATALOG_SKILLI_RUNU, RAPORTY_NAPRAWY_SILNIKA]
+WYJATKI_MIGAWKI = [KATALOG_SKILLI_RUNU]
+# Zapisy silnika do worktree w trakcie krokow (raporty porazki): sciezka -> (sha256, numer).
+# Pisarz trzyma ZAMEK_ZAPISOW_SILNIKA od zapisu do zgloszenia, migawka recenzenta w czasie odczytu.
+ZAMEK_ZAPISOW_SILNIKA = threading.Lock()
+_ZAPISY_SILNIKA: dict[Path, tuple[str, int]] = {}
+_NUMERY_ZAPISOW = itertools.count()
 ROZMIAR_KAWALKA = 64 * 1024
 # Najdluzszy tekst zdarzenia `output`, w znakach: rowny domyslnemu limitowi kokpitu (pilnuje test).
 # Bez importu `cockpit.settings`: budowa Settings() czyta `.env` z cwd i wypisuje z niego sekrety.
@@ -104,6 +110,8 @@ def _srodowisko_straznika() -> dict[str, str]:
         if k not in (ZMIENNA_PYTHONPATH_AGENTA, ZMIENNA_BRAK_PYTHONPATH_AGENTA)
     }
     srodowisko["PYTHONPATH"] = os.pathsep.join(sciezki)
+    # bez tego Claude Code nie wysyla prozy subagentow; zmienna, bo starsze CLI ja ignoruje (flagi nie)
+    srodowisko["CLAUDE_CODE_FORWARD_SUBAGENT_TEXT"] = "1"
     if "PYTHONPATH" in os.environ:
         srodowisko[ZMIENNA_PYTHONPATH_AGENTA] = os.environ["PYTHONPATH"]
     else:
@@ -305,13 +313,16 @@ async def _czytaj_zdarzenia_agenta(
             if not isinstance(tresc, list):
                 stan.blad_linii = niezrozumiala
                 return
+            # proza subagenta niesie jego `agent_id`; bez niego (albo smiec) zostaje przy kroku
+            autor = zdarzenie.get("agent_id")
+            autor = autor[:_MAKS_ID_AGENTA] if isinstance(autor, str) and autor else spec.agent_id
             for element in tresc:
                 if (isinstance(element, dict) and element.get("type") == "text"
                         and isinstance(element.get("text"), str)):
                     for linia in element["text"].splitlines():
                         await emit({
                             "kind": "output", "run_id": spec.run_id, "step_id": spec.step_id,
-                            "agent_id": spec.agent_id, "text": linia,
+                            "agent_id": autor, "text": linia,
                         })
 
     async def linia_gotowa(surowa: bytes) -> None:
@@ -507,6 +518,30 @@ def _zapisz_atomowo(cel: Path, tresc: bytes) -> None:
         raise
 
 
+def zglos_zapis_silnika(cel: Path, tresc: bytes) -> None:
+    """Wolane pod ZAMEK_ZAPISOW_SILNIKA po udanym zapisie; skrot z `tresc`, nie z dysku."""
+    _ZAPISY_SILNIKA[Path(os.path.abspath(cel))] = (
+        hashlib.sha256(tresc).hexdigest(), next(_NUMERY_ZAPISOW))
+
+
+def _migawka_przed(katalog: Path) -> tuple[Migawka, int]:
+    """Migawka i numer, od ktorego zapisy silnika sa nowsze niz ona."""
+    with ZAMEK_ZAPISOW_SILNIKA:
+        return migawka(katalog, WYJATKI_MIGAWKI), next(_NUMERY_ZAPISOW)
+
+
+@contextlib.contextmanager
+def _zapisy_silnika(od: int, katalog: Path) -> Iterator[Migawka]:
+    """Zapisy silnika pod `katalog` nowsze niz `od`, w ksztalcie migawki; trzyma zamek."""
+    korzen = Path(os.path.abspath(katalog))
+    with ZAMEK_ZAPISOW_SILNIKA:
+        yield {
+            cel.relative_to(korzen).as_posix(): skrot
+            for cel, (skrot, numer) in _ZAPISY_SILNIKA.items()
+            if numer > od and cel.is_relative_to(korzen)
+        }
+
+
 async def _zapisz_prompt(
     spec: SpecKroku, katalog: Path, katalog_runu: Path | None, prompt: str
 ) -> tuple[Path | None, str | None]:
@@ -575,7 +610,7 @@ async def wykonaj_krok(
     przed = None
     if tylko_odczyt:
         try:
-            przed = await asyncio.to_thread(migawka, katalog, WYJATKI_MIGAWKI)
+            przed, od_zapisu = await asyncio.to_thread(_migawka_przed, katalog)
         except OSError as blad:
             return _porazka(f"nie można wykonać migawki katalogu: {blad}", None)
 
@@ -690,7 +725,8 @@ async def wykonaj_krok(
     if przed is not None:
         try:
             naruszenie = await asyncio.to_thread(
-                sprawdz_tylko_odczyt, przed, katalog, WYJATKI_MIGAWKI
+                sprawdz_tylko_odczyt, przed, katalog, WYJATKI_MIGAWKI,
+                _zapisy_silnika(od_zapisu, katalog),
             )
         except OSError as blad:
             return _porazka(

@@ -21,6 +21,7 @@ import fnmatch
 import hashlib
 import os
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -37,8 +38,8 @@ KLUCZE_DEFINICJI = frozenset({KLUCZ_ROLI, KLUCZ_TIERU, KLUCZ_MODELU, *KLUCZE_ZAP
 
 # Domyslny prefiks linii werdyktu w artefakcie skilla (HAR-177).
 PREFIKS_WERDYKTU = "WERDYKT:"
-# Pierwszy z dwoch wyjatkow migawki recenzenta (HAR-209): skille skopiowane przez runner (HAR-5).
-# Drugi, raporty naprawy silnika, to RAPORTY_NAPRAWY_SILNIKA w runner/krok.py (WYJATKI_MIGAWKI).
+# Jedyny wyjatek migawki recenzenta (WYJATKI_MIGAWKI w runner/krok.py): skille skopiowane przez
+# runner (HAR-5). Raporty naprawy silnika nie sa wyjatkiem: silnik zglasza wlasne zapisy (HAR-272).
 # Uzywaja tego katalogu skills.py (materializacja), agent.py (sciezka w prompcie) i krok.py (migawka).
 KATALOG_SKILLI_RUNU = Path(".cockpit") / "_run" / "skills"
 
@@ -237,10 +238,17 @@ def migawka(katalog: Path, wyjatki: Sequence[Path] = ()) -> Migawka:
 
 
 def sprawdz_tylko_odczyt(
-    przed: Migawka, katalog: Path, wyjatki: Sequence[Path] = ()
+    przed: Migawka, katalog: Path, wyjatki: Sequence[Path] = (),
+    zgloszone: AbstractContextManager[Migawka] = nullcontext({}),
 ) -> Naruszenie | None:
-    """Katalog po kroku recenzenta ma byc taki jak przed. Podpiecie: BRO-104/BRO-108."""
-    po = migawka(katalog, wyjatki)
+    """Katalog po kroku recenzenta ma byc taki jak przed. Podpiecie: BRO-104/BRO-108.
+
+    `zgloszone` oddaje cudze zapisy od migawki `przed` (nakladane na nia) i trzyma ich pisarza
+    przez czas migawki `po`, zeby obraz dysku i zgloszenia byly z tej samej chwili.
+    """
+    with zgloszone as zapisy:
+        po = migawka(katalog, wyjatki)
+    przed = {**przed, **zapisy}
     grupy = (
         ("nowe", sorted(set(po) - set(przed))),
         ("usuniete", sorted(set(przed) - set(po))),
