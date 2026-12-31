@@ -17,8 +17,14 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import runner.client as runner_client
+from cockpit.api import bus
+from cockpit.api.app import app
+from cockpit.db import session as db_session
+from cockpit.db.models import Base, Event, Run, RunStatus
 from procesy import (
     czekaj,
     czekaj_bez_anulowania,
@@ -31,6 +37,8 @@ from procesy import (
 )
 from runner.bufor import BladBufora, BrakMiejsca, Bufor
 from runner.client import KokpitNiezgodny, NiewaznePoleZdarzenia, Runner, TokenOdrzucony
+from runner.krok import WynikKroku
+from sesja_testowa import zaloguj_klienta, zaloz_runnera, zaloz_wlasciciela
 from test_silnik_runu import K, Szpieg, swiat
 
 RUN_ID = "run-1"
@@ -2691,15 +2699,14 @@ def _silnik_ktory_emituje_i_wisi(monkeypatch, emitowane: list[dict]) -> asyncio.
 
 async def _anuluj_run_z_krokami_w_toku(
     monkeypatch, rodzaj: str, emitowane: list[dict], *,
-    dochodzi_do_kokpitu: int | None = None, statusy_wg_rodzaju: dict[str, int] | None = None,
+    dochodzi_do_kokpitu: int | None = None,
 ) -> tuple[Runner, list[dict]]:
     """Run (`run_workflow` albo `resume`) emituje `emitowane` i wisi; potem `cancel_run`.
     Wraca po koncu zadania runu i `stop()`: zdarzenia kokpitu sa kompletne.
     `dochodzi_do_kokpitu`: ile zdarzen silnika dotrze do kokpitu (domyslnie wszystkie)."""
     wystartowal = _silnik_ktory_emituje_i_wisi(monkeypatch, emitowane)
     strumien = StrumienPolecen()
-    transport, zdarzenia = kokpit_ze_strumieniem(
-        strumien, statusy_wg_rodzaju=statusy_wg_rodzaju)
+    transport, zdarzenia = kokpit_ze_strumieniem(strumien)
     runner, _ = _runner(transport=transport)
     oczekiwane = len(emitowane) if dochodzi_do_kokpitu is None else dochodzi_do_kokpitu
     try:
@@ -2870,20 +2877,15 @@ async def test_step_aborted_niesie_agenta_i_proba_ze_step_started_dla_dwoch_prob
     assert {z["run_id"] for z in aborty} == {RUN_ID}
 
 
-@pytest.mark.parametrize("przyczyna, koniec, statusy, dochodzi", [
-    ("pole_ponad_limit", {"step_id": "s1", "kind": "step_finished", "cost_usd": -1}, None, 1),
-    ("kokpit_odrzucil_koniec", {"step_id": "s1", "kind": "step_finished"},
-     {"step_finished": 400}, 2),
-], ids=["pole_ponad_limit", "kokpit_odrzucil_koniec"])
 @pytest.mark.parametrize("rodzaj", ["run_workflow", "resume"])
 async def test_krok_ktorego_koniec_nie_dotarl_do_kokpitu_dostaje_po_anulowaniu_step_aborted(
-    monkeypatch, rodzaj, przyczyna, koniec, statusy, dochodzi,
+    monkeypatch, rodzaj,
 ):
-    # kokpit nie zna konca kroku s1 (pole ponad limit nie wychodzi z runnera, kokpit odpowiada 400),
-    # wiec krok jest dla niego nadal w toku i runner ma go przerwac
+    # kokpit nie zna konca kroku s1 (pole ponad limit nie wychodzi z runnera), wiec krok jest
+    # dla niego nadal w toku i runner ma go przerwac
+    koniec = {"step_id": "s1", "kind": "step_finished", "cost_usd": -1}
     _, zdarzenia = await _anuluj_run_z_krokami_w_toku(
-        monkeypatch, rodzaj, [_start("s1"), koniec],
-        dochodzi_do_kokpitu=dochodzi, statusy_wg_rodzaju=statusy)
+        monkeypatch, rodzaj, [_start("s1"), koniec], dochodzi_do_kokpitu=1)
 
     assert _step_aborted(zdarzenia) == [(RUN_ID, "s1", TEKST_ANULOWANIA)]
 
@@ -3336,3 +3338,323 @@ async def test_kokpit_dostaje_od_runnera_ostrzezenie_o_pozornym_konsensusie_prze
     assert zdarzenia[0]["text"] == (
         "a: konsensus_pozorny: require_distinct_vendors: runner ma tylko jeden backend (gemini), "
         "konsensus bedzie pozorny")
+
+
+# --- HAR-277: kokpit nie przyjal zdarzenia stanu kroku - run nie trafia do odbioru -------------
+#
+# Prawdziwy silnik, prawdziwy `Runner`, prawdziwa aplikacja i baza. Atrapa jest tylko agent oraz
+# odrzucenie wybranych zdarzen kodem 4xx (500/502/503 runner ponawia, 4xx uznaje za utracone).
+
+SEKRET_ODMOWY = "SEKRET-ODMOWY-9931"
+LIMIT_RUNU_S = 30
+DWA_KROKI = [K("zbieranie"), K("raport", ("zbieranie",))]
+
+
+@pytest.fixture
+async def baza_kokpitu(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'kokpit.db'}")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    monkeypatch.setattr(db_session, "engine", engine)
+    monkeypatch.setattr(db_session, "SessionLocal", maker)
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    wlasciciel, tenant_id = await zaloz_wlasciciela(maker, "a@example.com", nazwa_zespolu="Browarek")
+    runner_id = await zaloz_runnera(maker, tenant_id, "runner-a", TOKEN)
+    async with maker() as s:
+        run = Run(tenant_id=tenant_id, runner_id=runner_id, status=RunStatus.running)
+        s.add(run)
+        await s.commit()
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test",
+    ) as klient:
+        yield SimpleNamespace(
+            maker=maker, wlasciciel=wlasciciel, run_id=run.id, runner_id=runner_id, klient=klient,
+            proby=[],                       # kazdy POST zdarzenia, takze odrzucony
+            odmowy_aplikacji=[],
+            odrzucaj=lambda zdarzenie: False, kod_odmowy=400,
+        )
+    bus._runner_queues.pop(runner_id, None)
+    bus._run_subscribers.pop(run.id, None)
+    await engine.dispose()
+
+
+def _transport_kokpitu(baza, strumien: StrumienPolecen | None = None) -> httpx.MockTransport:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        sciezka = request.url.path
+        if sciezka == "/api/runners/register":
+            return httpx.Response(
+                200, json={"runner_id": baza.runner_id, "tenant_id": "t1", "heartbeat_co_s": 15})
+        if sciezka == "/api/runners/stream":
+            return httpx.Response(
+                200, stream=strumien, headers={"content-type": "text/event-stream"})
+        if sciezka != "/api/events":
+            return httpx.Response(200)
+        zdarzenie = json.loads(request.content)
+        baza.proby.append(zdarzenie)
+        if baza.odrzucaj(zdarzenie):
+            return httpx.Response(baza.kod_odmowy, json={"detail": f"{SEKRET_ODMOWY} {TOKEN}"})
+        odp = await baza.klient.post(
+            "/api/events", content=request.content,
+            headers={"Authorization": f"Bearer {TOKEN}", "content-type": "application/json"})
+        if odp.status_code != 200:
+            baza.odmowy_aplikacji.append((zdarzenie["kind"], odp.status_code, odp.text))
+        return httpx.Response(odp.status_code)
+
+    return httpx.MockTransport(handler)
+
+
+def _odrzucaj(kind: str, step_id: str):
+    return lambda z: z["kind"] == kind and z["step_id"] == step_id
+
+
+def _swiat_runu(tmp_path, monkeypatch, baza, agent, kroki, **opcje) -> dict:
+    """Repo z workflow i prawdziwy silnik z katalogami testu; zwraca polecenie `run_workflow`."""
+    s = swiat(tmp_path, kroki, **opcje)
+    monkeypatch.setattr(Runner, "_agent_z_hookami", lambda self, client: agent)
+    monkeypatch.setattr(
+        runner_client, "wykryj_backendy", lambda: [{"nazwa": "claude", "auth": "subscription"}])
+    wykonaj, wznow = runner_client.silnik.wykonaj_run, runner_client.silnik.wznow_run
+
+    async def wykonaj_w_swiecie(polecenie, emit, **kw):
+        await wykonaj(
+            polecenie, emit, profil=s.profil, dom=s.dom, root=s.root, zakres=s.zakres, **kw)
+
+    async def wznow_w_swiecie(*args, **kw):
+        await wznow(*args, profil=s.profil, dom=s.dom, root=s.root, **kw)
+
+    monkeypatch.setattr(runner_client.silnik, "wykonaj_run", wykonaj_w_swiecie)
+    monkeypatch.setattr(runner_client.silnik, "wznow_run", wznow_w_swiecie)
+    return {**s.polecenie, "run_id": baza.run_id}
+
+
+async def _przez_runnera(baza, polecenie: dict, bufor: Bufor) -> None:
+    """Polecenie dochodzi strumieniem do nasluchujacego runnera; wraca po koncu zadania runu."""
+    strumien = StrumienPolecen()
+    runner = Runner(
+        "http://kokpit.test", TOKEN, transport=_transport_kokpitu(baza, strumien), bufor=bufor,
+        odczekaj=Odczekania())
+    przed = len(baza.proby)
+    try:
+        async with zadanie_tla(runner.listen(), "nasluch runnera"):
+            strumien.wyslij(polecenie)
+            await czekaj_na_warunek(
+                lambda: len(baza.proby) > przed and not runner._runy, LIMIT_RUNU_S,
+                "koniec zadania runu")
+    finally:
+        await czekaj(runner.stop(), LIMIT_RUNU_S, "stop() runnera")
+    assert baza.odmowy_aplikacji == []
+
+
+async def _zatwierdz_bramke(baza) -> dict:
+    """Czlowiek zatwierdza przez API; zwraca polecenie `resume`, ktore kokpit wyslal runnerowi."""
+    assert (await _run_w_bazie(baza)).status == RunStatus.waiting
+    # osobny klient: ciasteczko czlowieka nie miesza sie z tokenem runnera
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test",
+    ) as czlowiek:
+        await zaloguj_klienta(czlowiek, baza.maker, baza.wlasciciel)
+        odp = await czlowiek.post(
+            f"/api/runs/{baza.run_id}/decision", json={"decyzja": "approve"})
+    assert odp.status_code == 200
+    return bus.runner_queue(baza.runner_id).get_nowait()
+
+
+async def _run_w_bazie(baza) -> Run:
+    async with baza.maker() as s:
+        return await s.get(Run, baza.run_id)
+
+
+async def _zdarzenia_w_bazie(baza) -> list[Event]:
+    async with baza.maker() as s:
+        return list((await s.execute(
+            select(Event).where(Event.run_id == baza.run_id).order_by(Event.seq))).scalars().all())
+
+
+async def _run_przerwany_z_powodem(baza, step_id: str, kind: str) -> None:
+    """Run w bazie jest przerwany z krokiem i rodzajem w powodzie, a po pierwszej odmowie runner
+    probowal wyslac juz tylko `step_aborted`: bez dalszych krokow i bez `run_finished`."""
+    run = await _run_w_bazie(baza)
+    assert run.status == RunStatus.aborted
+    assert step_id in run.reason and kind in run.reason
+    pierwsza_odmowa = next(i for i, z in enumerate(baza.proby) if baza.odrzucaj(z))
+    assert [(z["kind"], z["step_id"]) for z in baza.proby[pierwsza_odmowa + 1:]] == [
+        ("step_aborted", "run")]
+    assert "run_finished" not in [e.kind for e in await _zdarzenia_w_bazie(baza)]
+
+
+async def test_run_z_krokiem_ktorego_kokpit_nie_przyjal_jest_przerwany_a_nie_do_odbioru(
+    baza_kokpitu, tmp_path, monkeypatch,
+):
+    polecenie = _swiat_runu(tmp_path, monkeypatch, baza_kokpitu, Szpieg(), DWA_KROKI)
+    baza_kokpitu.odrzucaj = lambda z: z["step_id"] == "raport"
+
+    await _przez_runnera(baza_kokpitu, polecenie, Bufor(tmp_path / "bufor"))
+
+    await _run_przerwany_z_powodem(baza_kokpitu, "raport", "step_started")
+
+
+async def test_po_odrzuconym_pierwszym_kroku_nastepny_nie_startuje_i_runner_nie_zglasza_konca_runu(
+    baza_kokpitu, tmp_path, monkeypatch,
+):
+    agent = Szpieg()
+    polecenie = _swiat_runu(tmp_path, monkeypatch, baza_kokpitu, agent, DWA_KROKI)
+    baza_kokpitu.odrzucaj = lambda z: z["step_id"] == "zbieranie"
+
+    await _przez_runnera(baza_kokpitu, polecenie, Bufor(tmp_path / "bufor"))
+
+    assert "raport" not in agent.kroki
+    assert "run_finished" not in [z["kind"] for z in baza_kokpitu.proby]
+    await _run_przerwany_z_powodem(baza_kokpitu, "zbieranie", "step_started")
+
+
+@pytest.mark.parametrize("kind", [
+    "step_started", "step_finished", "step_failed", "step_skipped", "step_waiting"])
+async def test_kazde_nieprzyjete_zdarzenie_stanu_kroku_przerywa_run(
+    baza_kokpitu, tmp_path, monkeypatch, kind,
+):
+    agent = Szpieg()
+    kroki, opcje = DWA_KROKI, {}
+    if kind == "step_failed":
+        agent.wyniki["zbieranie"] = WynikKroku(status="nieudany", powod="blad", kod_wyjscia=1)
+    elif kind == "step_skipped":
+        kroki = [K("zbieranie"), K("raport")]      # niezalezny: bez przerwania by wystartowal
+        opcje = {"opcje_skilli": {"zbieranie": {"needs": ["deploy"]}}}
+    elif kind == "step_waiting":
+        kroki = [K("zbieranie", extra=", approval: true"), K("raport", ("zbieranie",))]
+    polecenie = _swiat_runu(tmp_path, monkeypatch, baza_kokpitu, agent, kroki, **opcje)
+    baza_kokpitu.odrzucaj = _odrzucaj(kind, "zbieranie")
+
+    await _przez_runnera(baza_kokpitu, polecenie, Bufor(tmp_path / "bufor"))
+
+    assert "raport" not in agent.kroki
+    await _run_przerwany_z_powodem(baza_kokpitu, "zbieranie", kind)
+
+
+async def test_powod_przerwania_nie_niesie_tokenu_ani_tresci_odpowiedzi_kokpitu(
+    baza_kokpitu, tmp_path, monkeypatch, capsys,
+):
+    polecenie = _swiat_runu(tmp_path, monkeypatch, baza_kokpitu, Szpieg(), DWA_KROKI)
+    baza_kokpitu.odrzucaj = _odrzucaj("step_started", "zbieranie")
+
+    await _przez_runnera(baza_kokpitu, polecenie, Bufor(tmp_path / "bufor"))
+
+    run = await _run_w_bazie(baza_kokpitu)
+    assert run.status == RunStatus.aborted and "zbieranie" in run.reason
+    wyjscie = capsys.readouterr()
+    zapisane = run.reason + "".join(
+        (e.text or "") + json.dumps(e.dane or {}) for e in await _zdarzenia_w_bazie(baza_kokpitu))
+    for tajne in (SEKRET_ODMOWY, TOKEN):
+        assert tajne not in zapisane
+        assert tajne not in wyjscie.out + wyjscie.err
+
+
+@pytest.mark.parametrize("step_id, kind", [
+    ("wdrozenie", "step_started"), ("wdrozenie", "step_finished"), ("raport", "step_started")])
+async def test_po_wznowieniu_z_bramki_nieprzyjete_zdarzenie_kroku_tez_przerywa_run(
+    baza_kokpitu, tmp_path, monkeypatch, step_id, kind,
+):
+    agent = Szpieg()
+    polecenie = _swiat_runu(
+        tmp_path, monkeypatch, baza_kokpitu, agent,
+        [K("wdrozenie", extra=", approval: true"), K("raport", ("wdrozenie",))])
+    bufor = Bufor(tmp_path / "bufor")
+    await _przez_runnera(baza_kokpitu, polecenie, bufor)
+    wznowienie = await _zatwierdz_bramke(baza_kokpitu)
+    baza_kokpitu.odrzucaj = _odrzucaj(kind, step_id)
+
+    await _przez_runnera(baza_kokpitu, wznowienie, bufor)
+
+    assert "raport" not in agent.kroki
+    await _run_przerwany_z_powodem(baza_kokpitu, step_id, kind)
+
+
+class SzpiegPiszacyLinie(Szpieg):
+    """Agent bez procesu: w trakcie kroku wysyla `output` z identyfikatorem swojego runu."""
+
+    async def __call__(self, spec, polecenie, katalog, emit, **reszta):
+        await emit({"kind": "output", "run_id": spec.run_id, "step_id": spec.step_id,
+                    "agent_id": spec.step_id, "text": "linia"})
+        return await super().__call__(spec, polecenie, katalog, emit, **reszta)
+
+
+async def test_utrata_zdarzen_niebedacych_stanem_kroku_nie_przerywa_runu(
+    baza_kokpitu, tmp_path, monkeypatch,
+):
+    agent = SzpiegPiszacyLinie()
+    polecenie = _swiat_runu(tmp_path, monkeypatch, baza_kokpitu, agent, DWA_KROKI)
+    utracane = {"output", "context_manifest"}
+    baza_kokpitu.odrzucaj = lambda z: z["kind"] in utracane
+
+    await _przez_runnera(baza_kokpitu, polecenie, Bufor(tmp_path / "bufor"))
+
+    assert utracane <= {z["kind"] for z in baza_kokpitu.proby}       # bylo co odrzucic
+    assert not utracane & {e.kind for e in await _zdarzenia_w_bazie(baza_kokpitu)}
+    assert agent.kroki == ["zbieranie", "raport"]
+    assert "step_aborted" not in [z["kind"] for z in baza_kokpitu.proby]
+    assert (await _run_w_bazie(baza_kokpitu)).status == RunStatus.to_accept
+
+
+@pytest.mark.parametrize("rodzaj", ["run_workflow", "resume"])
+async def test_zatrzymanie_runnera_przy_niedostepnym_kokpicie_nie_przerywa_runu_bo_zdarzenie_czeka(
+    baza_kokpitu, tmp_path, monkeypatch, rodzaj,
+):
+    bramka = ", approval: true" if rodzaj == "resume" else ""
+    polecenie = _swiat_runu(
+        tmp_path, monkeypatch, baza_kokpitu, Szpieg(), [K("wdrozenie", extra=bramka)])
+    bufor = Bufor(tmp_path / "bufor")
+    if rodzaj == "resume":
+        await _przez_runnera(baza_kokpitu, polecenie, bufor)
+        polecenie = await _zatwierdz_bramke(baza_kokpitu)
+    baza_kokpitu.odrzucaj = _odrzucaj("step_started", "wdrozenie")
+    baza_kokpitu.kod_odmowy = 503
+    odczekania = Odczekania(zatrzymaj_po=1)
+    runner = Runner(
+        "http://kokpit.test", TOKEN, transport=_transport_kokpitu(baza_kokpitu), bufor=bufor,
+        odczekaj=odczekania)
+    odczekania.runner = runner
+    # bezposrednio, nie przez `listen()`: tam `stop()` anulowalby zadanie, zanim zobaczy False
+    wykonaj = runner._resume if rodzaj == "resume" else runner._run_workflow
+
+    await czekaj(wykonaj(polecenie), LIMIT_RUNU_S, "run przy niedostepnym kokpicie")
+
+    assert runner._zatrzymany.is_set()
+    w_buforze = [w["kind"] for w in bufor.niepotwierdzone()]
+    assert "step_started" in w_buforze
+    assert "step_aborted" not in w_buforze
+    assert "step_aborted" not in [z["kind"] for z in baza_kokpitu.proby]
+    assert (await _run_w_bazie(baza_kokpitu)).status == RunStatus.running
+
+
+class BuforOdrzucajacyPrzerwanie(Bufor):
+    """Zapis pada tylko dla `step_aborted`: wczesniejsze zdarzenia ida zwykla droga."""
+
+    def __init__(self, katalog, blad: Exception) -> None:
+        super().__init__(katalog)
+        self._blad = blad
+
+    def dopisz(self, zdarzenie: dict) -> None:
+        if zdarzenie["kind"] == "step_aborted":
+            raise self._blad
+        super().dopisz(zdarzenie)
+
+
+@pytest.mark.parametrize("blad", [BladBufora("uszkodzony"), BrakMiejsca("pelny dysk")],
+                         ids=["bufor_niedostepny", "brak_miejsca"])
+@pytest.mark.parametrize("rodzaj", ["run_workflow", "resume"])
+async def test_przerwanie_runu_dociera_do_kokpitu_poza_buforem_gdy_bufor_go_nie_przyjmuje(
+    baza_kokpitu, tmp_path, monkeypatch, rodzaj, blad,
+):
+    bramka = ", approval: true" if rodzaj == "resume" else ""
+    polecenie = _swiat_runu(
+        tmp_path, monkeypatch, baza_kokpitu, Szpieg(), [K("wdrozenie", extra=bramka)])
+    bufor = BuforOdrzucajacyPrzerwanie(tmp_path / "bufor", blad)
+    if rodzaj == "resume":
+        await _przez_runnera(baza_kokpitu, polecenie, bufor)
+        polecenie = await _zatwierdz_bramke(baza_kokpitu)
+    baza_kokpitu.odrzucaj = _odrzucaj("step_started", "wdrozenie")
+
+    await _przez_runnera(baza_kokpitu, polecenie, bufor)
+
+    await _run_przerwany_z_powodem(baza_kokpitu, "wdrozenie", "step_started")
