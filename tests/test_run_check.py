@@ -126,6 +126,16 @@ async def test_komenda_ktorej_nie_da_sie_uruchomic_jest_niezaliczona_bez_kodu_wy
     assert odp["wynik"]["powod"]
 
 
+async def test_komenda_ze_znakiem_nul_jest_niezaliczona_bo_nie_da_sie_jej_uruchomic(repo):
+    zapisz_projekt(repo, {"test": komenda(repo, "cap", "print('ok')\n", "a\0b")})
+
+    odp = await sprawdz(repo)
+
+    assert odp["ok"] is True, odp
+    assert (odp["wynik"]["stan"], odp["wynik"]["kod_wyjscia"]) == ("niezaliczona", None)
+    assert "ValueError" in odp["wynik"]["powod"]
+
+
 async def test_komenda_bez_prawa_wykonania_jest_niezaliczona_bez_kodu_wyjscia(repo):
     (repo / "bez-prawa").write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
     zapisz_projekt(repo, {"test": str(repo / "bez-prawa")})
@@ -145,9 +155,11 @@ async def test_wyjscie_ktore_nie_jest_tekstem_utf8_nie_przerywa_sprawdzenia(repo
 
 
 async def test_znaki_potoku_i_przekierowania_docieraja_do_programu_jako_argumenty(repo):
-    wynik = await wynik_komendy(
-        repo, "import json, sys\nprint(json.dumps(sys.argv[1:]))\n",
-        "a", "|", "b", ">", "plik-z-przekierowania", ";", "c")
+    wypisz_argumenty = komenda(repo, "cap", "import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    # znaki bez cudzyslowow: powloka potraktowalaby je jako potok i przekierowanie
+    zapisz_projekt(repo, {"test": wypisz_argumenty + " a | b > plik-z-przekierowania ; c"})
+
+    wynik = (await sprawdz(repo))["wynik"]
 
     assert json.loads(wynik["wyjscie"]) == ["a", "|", "b", ">", "plik-z-przekierowania", ";", "c"]
     assert not (repo / "plik-z-przekierowania").exists()
@@ -211,7 +223,15 @@ def _yaml_jako_katalog(plik):
     lambda plik: plik.write_text("capabilities: [tresc-z-pliku\n", encoding="utf-8"),
     lambda plik: plik.write_text("- tresc-z-pliku\n", encoding="utf-8"),
     _yaml_jako_katalog,
-], ids=["brak_pliku", "nie_utf8", "zly_yaml", "nie_mapa", "katalog"])
+    lambda plik: plik.write_text(
+        "utworzono: 2024-02-30\ncapabilities:\n  test: 'true'\n", encoding="utf-8"),
+    lambda plik: plik.write_text(
+        "utworzono: 9999-12-31T23:59:59.999999999-23:59\ncapabilities:\n  test: 'true'\n",
+        encoding="utf-8"),
+    lambda plik: plik.write_text(
+        "? [a, {b: c}]\n: 1\ncapabilities:\n  test: 'true'\n", encoding="utf-8"),
+], ids=["brak_pliku", "nie_utf8", "zly_yaml", "nie_mapa", "katalog", "niepoprawna_data",
+        "data_poza_zakresem", "klucz_zlozony"])
 async def test_brak_albo_zepsuty_project_yaml_to_blad_bez_sciezki_i_tresci_pliku(
     repo, uruchomione, zepsuj,
 ):
@@ -450,6 +470,19 @@ async def test_czlonek_zespolu_dostaje_kod_wyjscia_i_wyjscie_oblanej_komendy(swi
     cialo = odp.json()
     assert cialo.pop("powod")
     assert cialo == {"stan": "niezaliczona", "kod_wyjscia": 1, "wyjscie": "1 test oblany\n"}
+
+
+@pytest.mark.parametrize("w_adresie", ["test/unit", "test%2Funit"], ids=["ukosnik", "zakodowany"])
+async def test_komende_z_ukosnikiem_w_nazwie_da_sie_sprawdzic(swiat_z_komendami, w_adresie):
+    swiat = swiat_z_komendami
+    zapisz_projekt(swiat.korzen, {
+        "test/unit": komenda(swiat.korzen, "jednostkowe", "print('ok')\n")})
+
+    odp = await _sprawdzenie(swiat, w_adresie)
+
+    assert odp.status_code == 200, odp.text
+    assert odp.json()["stan"] == "zaliczona"
+    assert [d["capability"] for _, _, d in swiat.runner.wywolania] == ["test/unit"]
 
 
 async def test_sprawdzenie_pyta_runnera_projektu_o_nazwe_z_limitem_600_s_i_czeka_615_s(

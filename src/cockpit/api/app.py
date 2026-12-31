@@ -739,7 +739,7 @@ async def podlacz_projekt(
         s, k.tenant_id, body.runner_id, body.path, bus.connected_runner_ids(), bus.zapytaj)
 
 
-@app.post("/api/projects/{project_id}/capabilities/{nazwa}/sprawdzenie",
+@app.post("/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie",
           response_model=WynikSprawdzenia,
           responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
 async def sprawdz_komende_projektu(

@@ -1039,7 +1039,7 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("POST", "/api/runnery"): {"kontekst_sesji"},                  # HAR-119
         ("GET", "/api/runnery"): {"kontekst_sesji"},                   # HAR-119
         ("DELETE", "/api/runnery/{runner_id}"): {"kontekst_sesji"},    # HAR-119
-        ("POST", "/api/projects/{project_id}/capabilities/{nazwa}/sprawdzenie"):
+        ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"):
             {"kontekst_sesji"},                                        # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"): {"kontekst_sesji"},   # HAR-280
     }
@@ -1102,7 +1102,7 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("POST", "/api/runnery"),                 # HAR-119
         ("GET", "/api/runnery"),                  # HAR-119
         ("DELETE", "/api/runnery/{runner_id}"),   # HAR-119
-        ("POST", "/api/projects/{project_id}/capabilities/{nazwa}/sprawdzenie"),   # HAR-280
+        ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),   # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"),                           # HAR-280
     }
 

@@ -196,7 +196,7 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("GET", "/api/ustawienia/poczta"), ("POST", "/api/ustawienia/poczta/test"),   # HAR-91
         ("POST", "/api/runnery"), ("GET", "/api/runnery"),                            # HAR-119
         ("DELETE", "/api/runnery/{runner_id}"),                                       # HAR-119
-        ("POST", "/api/projects/{project_id}/capabilities/{nazwa}/sprawdzenie"),      # HAR-280
+        ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),      # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"),                              # HAR-280
     })
     assert znane <= set(TRASY), f"brakuje tras: {sorted(znane - set(TRASY))}"
@@ -285,7 +285,7 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("GET", "/api/konto/konfiguracja"): ("KonfiguracjaKonta", False),           # HAR-105
         ("GET", "/api/ustawienia/poczta"): ("UstawieniaPoczty", False),             # HAR-91
         ("POST", "/api/ustawienia/poczta/test"): ("PocztaTestowaWyslana", False),   # HAR-91
-        ("POST", "/api/projects/{project_id}/capabilities/{nazwa}/sprawdzenie"):
+        ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"):
             ("WynikSprawdzenia", False),                                            # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"): ("Gotowosc", False),       # HAR-280
     }
@@ -379,7 +379,7 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/runnery"), {"401", "403", "422", "500"}),                     # HAR-119
     (("GET", "/api/runnery"), {"401", "500"}),                                    # HAR-119
     (("DELETE", "/api/runnery/{runner_id}"), {"401", "403", "404", "422", "500"}),   # HAR-119
-    (("POST", "/api/projects/{project_id}/capabilities/{nazwa}/sprawdzenie"),
+    (("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),
      {"401", "403", "404", "409", "422", "500"}),                              # HAR-280
     # HAR-280: bez 409 - runner offline i blad jednego warunku daja 200 ze stanem warunku
     (("POST", "/api/projects/{project_id}/gotowosc"), {"401", "403", "404", "422", "500"}),

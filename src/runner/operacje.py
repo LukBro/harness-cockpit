@@ -419,8 +419,10 @@ def _frontmatter_skilla(
 
 
 def _skille_ze_zrodla(zakres: Zakres, baza: Path, podkatalog: str, zrodlo: str,
-                      limit: int) -> list[dict]:
+                      limit: int) -> tuple[list[dict], list[str]]:
+    """(skille, nazwy katalogow pominietych, bo `SKILL.md` istnieje poza zakresem)."""
     wynik: list[dict] = []
+    pominiete: list[str] = []
     for nazwa in _nazwy_podkatalogow(baza / podkatalog):
         plik = baza / podkatalog / nazwa / NAZWA_PLIKU
         jest_skillem, frontmatter, nieczytelny = _frontmatter_skilla(zakres, plik, limit)
@@ -429,7 +431,20 @@ def _skille_ze_zrodla(zakres: Zakres, baza: Path, podkatalog: str, zrodlo: str,
                 "zrodlo": zrodlo, "podkatalog": podkatalog, "katalog": nazwa,
                 "sciezka": f"{podkatalog}/{nazwa}/{NAZWA_PLIKU}", "frontmatter": frontmatter,
                 "nieczytelny": nieczytelny})
-    return wynik
+        elif not _w_zakresie(zakres, plik) and _moze_istniec(plik):
+            pominiete.append(nazwa)
+    return wynik, pominiete
+
+
+def _moze_istniec(plik: Path) -> bool:
+    """False tylko gdy na pewno nie ma pliku; blad inny niz brak to nie dowod braku."""
+    try:
+        os.stat(plik)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _workflow_projektu(zakres: Zakres, projekt: Path) -> list[dict]:
@@ -473,17 +488,21 @@ def _katalog_definicji() -> dict:
     projekty: list[dict] = []
     for projekt in zakres.projekty:
         skille: list[dict] = []
+        pominiete: set[str] = set()
         for zrodlo, podkatalog, _ in ZRODLA:
             if zrodlo == "repo":
-                skille += _skille_ze_zrodla(zakres, projekt, podkatalog, zrodlo, limit)
+                znalezione, poza = _skille_ze_zrodla(zakres, projekt, podkatalog, zrodlo, limit)
             else:
-                skille += next(s for z, p, s in z_domu if (z, p) == (zrodlo, podkatalog))
+                znalezione, poza = next(w for z, p, w in z_domu if (z, p) == (zrodlo, podkatalog))
+            skille += znalezione
+            pominiete.update(poza)
         workflow = _workflow_projektu(zakres, projekt)
         razem += len(skille) + len(workflow)
         if razem > LIMIT_DEFINICJI:   # nigdy obciety katalog podany jako pelny
             raise BladOperacji(
                 "za_duzo", f"za duzo skilli i workflow w projektach (limit {LIMIT_DEFINICJI})")
-        projekty.append({"projekt": str(projekt), "skille": skille, "workflow": workflow})
+        projekty.append({"projekt": str(projekt), "skille": skille, "workflow": workflow,
+                         "pominiete_skille": sorted(pominiete)})
     # `dom` (HAR-181): kokpit nie zna katalogu domowego uzytkownika, a walidator workflow go potrzebuje
     return {"projekty": projekty, "dom": str(dom)}
 
@@ -659,8 +678,11 @@ async def stan_claude(dane: dict) -> dict:
     wyjscie = _Wyjscie(pelne=bytearray())
     if await _uruchom(proc, wyjscie, LIMIT_STANU_CLAUDE_S) or wyjscie.przepelnione:
         return nieznany
-    # kod 1 to takze rzeczywisty wynik niezalogowanego, wiec decyduje JSON
-    return {"zainstalowany": True, "zalogowany": _zalogowanie_z_json(bytes(wyjscie.pelne))}
+    zalogowany = _zalogowanie_z_json(bytes(wyjscie.pelne))
+    # kod 1 to rzeczywisty wynik niezalogowanego, ale `true` wymaga kodu 0
+    if zalogowany and proc.returncode != 0:
+        return nieznany
+    return {"zainstalowany": True, "zalogowany": zalogowany}
 
 
 def _worktree_runu(run_id: str, base_commit: str) -> Path:

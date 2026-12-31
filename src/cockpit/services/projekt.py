@@ -163,8 +163,12 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
         else:
             capabilities.pop(nazwa, None)
     wyjscie = io.StringIO()
-    y.dump(mapa, wyjscie)
-    return wyjscie.getvalue(), _zbuduj(mapa)[0].capabilities
+    try:
+        y.dump(mapa, wyjscie)
+        po_zmianie = _zbuduj(mapa)[0].capabilities
+    except RecursionError:   # alias do samego siebie parsuje sie, pada dopiero przy przejsciu
+        raise BlednyProjekt(_ZA_GLEBOKO) from None
+    return wyjscie.getvalue(), po_zmianie
 
 
 @dataclass(frozen=True)

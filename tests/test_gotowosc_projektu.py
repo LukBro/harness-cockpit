@@ -9,8 +9,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import sys
 import time
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -18,6 +20,9 @@ import pytest
 
 from cockpit.api import bus
 from cockpit.db.models import Event, Run, RunStatus
+from cockpit.services import gotowosc_projektu
+from procesy import czekaj, zapamietaj_proces
+from runner import operacje
 from runner.tickety import operacje as tickety
 from test_projekty_zmiana import swiat
 from test_run_check import komenda, polaczenia_z_baza, swiat_z_komendami, zapisz_projekt
@@ -70,13 +75,16 @@ def skill(katalog_bazowy, nazwa: str, needs: list[str], zrodlo: str = ".cockpit/
         encoding="utf-8")
 
 
-async def _run_z_hookiem(swiat, *, tenant_id, project_id, kind="hook:PreToolUse") -> None:
+async def _run_z_hookiem(
+    swiat, *, tenant_id, project_id, kind="hook:PreToolUse", at: datetime | None = None,
+) -> None:
     async with swiat.maker() as s:
         run = Run(tenant_id=tenant_id, runner_id=swiat.runner_a, status=RunStatus.to_accept,
                   project_id=project_id)
         s.add(run)
         await s.flush()
-        s.add(Event(tenant_id=tenant_id, run_id=run.id, seq=1, kind=kind))
+        s.add(Event(tenant_id=tenant_id, run_id=run.id, seq=1, kind=kind,
+                    at=at or datetime.now(timezone.utc)))
         await s.commit()
 
 
@@ -186,8 +194,9 @@ async def test_niezalogowany_claude_to_warunek_niespelniony_mimo_kodu_1(zdrowy):
     ("[true]", 0),
     ("error: unknown command 'auth'", 1),
     ("{}", 1),
+    (status_claude(True), 1),
 ], ids=["napis_true", "liczba_1", "null", "brak_pola", "pusto", "tekst", "lista", "stare_cli",
-        "pusty_obiekt_z_kodem_1"])
+        "pusty_obiekt_z_kodem_1", "zalogowany_ale_z_kodem_1"])
 async def test_nieczytelny_stan_logowania_claude_to_warunek_niesprawdzony(zdrowy, stdout, kod):
     atrapa_claude(zdrowy.programy, stdout, kod)
 
@@ -242,6 +251,11 @@ async def test_oblana_komenda_to_warunek_niespelniony_tylko_dla_niej(zdrowy):
     assert await _stany(zdrowy) == {**ZDROWY, "capability:lint": "nie"}
 
 
+def zaliczona_od_runnera(**zmiany) -> dict:
+    return {"ok": True, "wynik": {
+        "stan": "zaliczona", "kod_wyjscia": 0, "wyjscie": "ok\n", "powod": None, **zmiany}}
+
+
 @pytest.mark.parametrize("odpowiedz", [
     {"ok": True, "wynik": {"stan": "limit_czasu", "kod_wyjscia": None, "wyjscie": "",
                            "powod": "limit czasu"}},
@@ -250,8 +264,11 @@ async def test_oblana_komenda_to_warunek_niespelniony_tylko_dla_niej(zdrowy):
     {"ok": True, "wynik": {}},
     {"ok": True, "wynik": {"stan": "zielono"}},
     {"ok": True, "wynik": None},
+    zaliczona_od_runnera(kod_wyjscia=1),
+    zaliczona_od_runnera(kod_wyjscia=None),
+    zaliczona_od_runnera(wyjscie=""),
 ], ids=["limit_komendy", "limit_zapytania", *BLEDY_RUNNERA, "pusty_wynik", "nieznany_stan",
-        "brak_wyniku"])
+        "brak_wyniku", "zaliczona_z_kodem_1", "zaliczona_bez_kodu", "zaliczona_bez_wyjscia"])
 async def test_komenda_bez_rozstrzygajacego_wyniku_to_warunek_niesprawdzony(zdrowy, odpowiedz):
     zdrowy.runner.wymuszone["run_check"] = odpowiedz
 
@@ -321,7 +338,9 @@ async def test_projekt_bez_komend_ma_jeden_niesprawdzony_warunek_o_komendach(zdr
 @pytest.mark.parametrize("zepsuj", [
     lambda plik: plik.unlink(),
     lambda plik: plik.write_text("capabilities: [\n", encoding="utf-8"),
-], ids=["brak_pliku", "zly_yaml"])
+    lambda plik: plik.write_text(
+        "&r {capabilities: {test: ls}, tickets: {x: *r}}\n", encoding="utf-8"),
+], ids=["brak_pliku", "zly_yaml", "yaml_odwolujacy_sie_do_siebie"])
 async def test_brak_albo_zepsuty_project_yaml_to_niesprawdzone_komendy_a_nie_blad_listy(
     zdrowy, zepsuj,
 ):
@@ -464,7 +483,7 @@ async def test_brak_frontmattera_bez_informacji_o_odczycie_to_warunek_niesprawdz
                 "sciezka": f"{podkatalog}/{nazwa}/SKILL.md", "frontmatter": frontmatter, **reszta}
 
     zdrowy.runner.wymuszone["katalog_definicji"] = {"ok": True, "wynik": {"projekty": [{
-        "projekt": str(zdrowy.korzen), "workflow": [], "skille": [
+        "projekt": str(zdrowy.korzen), "workflow": [], "pominiete_skille": [], "skille": [
             wpis(".cockpit/skills", "testuje",
                  'id: testuje\nname: testuje\nrole: author\nneeds: ["test"]', nieczytelny=False),
             wpis(".claude/skills", "zwykly", None, **pole),
@@ -559,3 +578,167 @@ async def test_cudze_albo_inne_zdarzenia_nie_dowodza_dzialania_hookow(
         project_id=getattr(swiat, projekt) if projekt else None, kind=kind)
 
     assert await _stany(swiat) == {**ZDROWY, "hooki": "nie_sprawdzono"}
+
+
+# --- rework: skill poza zakresem runnera -----------------------------------------------------------
+
+def skill_dowiazany_poza_zakres(
+    swiat, katalog_bazowy, nazwa: str, zrodlo: str = ".cockpit/skills",
+) -> None:
+    """Poprawny skill w katalogu spoza zakresu runnera, podlaczony dowiazaniem jak z dotfiles."""
+    dotfiles = swiat.korzen.parent / "dotfiles"
+    skill(dotfiles, nazwa, ["deploy"], zrodlo=".")
+    (katalog_bazowy / zrodlo).mkdir(parents=True, exist_ok=True)
+    (katalog_bazowy / zrodlo / nazwa).symlink_to(dotfiles / nazwa, target_is_directory=True)
+
+
+def _pominiete_od_runnera(swiat) -> list:
+    wynik = dict(swiat.runner.odpowiedzi)["katalog_definicji"]["wynik"]
+    wpis = next(p for p in wynik["projekty"] if p["projekt"] == str(swiat.korzen))
+    return wpis["pominiete_skille"]
+
+
+@pytest.mark.parametrize("gdzie", ["korzen", "dom"], ids=["w_repozytorium", "w_katalogu_domowym"])
+async def test_skill_ktorego_runner_nie_moze_przeczytac_bo_lezy_poza_zakresem_to_skille_niesprawdzone(
+    zdrowy, gdzie,
+):
+    skill_dowiazany_poza_zakres(zdrowy, getattr(zdrowy, gdzie), "wdraza")
+
+    warunki = await _warunki(zdrowy)
+
+    assert {n: w["stan"] for n, w in warunki.items()} == {**ZDROWY, "skille": "nie_sprawdzono"}
+    assert "wdraza" in warunki["skille"]["powod"]
+
+
+async def test_runner_podaje_posortowane_nazwy_pominietych_skilli_z_repozytorium_i_domu(zdrowy):
+    skill_dowiazany_poza_zakres(zdrowy, zdrowy.korzen, "gamma")
+    skill_dowiazany_poza_zakres(zdrowy, zdrowy.korzen, "alfa", zrodlo=".claude/skills")
+    skill_dowiazany_poza_zakres(zdrowy, zdrowy.dom, "beta")
+
+    await _warunki(zdrowy)
+
+    assert _pominiete_od_runnera(zdrowy) == ["alfa", "beta", "gamma"]
+
+
+async def test_katalog_bez_pliku_skilla_nie_jest_liczony_jako_pominiety_skill(zdrowy):
+    (zdrowy.korzen / ".cockpit" / "skills" / "notatki").mkdir()
+
+    assert await _stany(zdrowy) == ZDROWY
+    assert _pominiete_od_runnera(zdrowy) == []
+
+
+@pytest.mark.parametrize(("pole", "stan"), [
+    ({"pominiete_skille": []}, "tak"),
+    ({}, "nie_sprawdzono"),
+    ({"pominiete_skille": None}, "nie_sprawdzono"),
+    ({"pominiete_skille": ""}, "nie_sprawdzono"),
+    ({"pominiete_skille": [5]}, "nie_sprawdzono"),
+], ids=["nic_nie_pominieto", "starszy_runner", "null", "napis", "nazwa_nie_jest_napisem"])
+async def test_bez_czytelnej_listy_pominietych_skilli_warunek_o_skillach_jest_niesprawdzony(
+    zdrowy, pole, stan,
+):
+    zdrowy.runner.wymuszone["katalog_definicji"] = {"ok": True, "wynik": {"projekty": [{
+        "projekt": str(zdrowy.korzen), "workflow": [], **pole, "skille": [{
+            "zrodlo": "repo", "podkatalog": ".cockpit/skills", "katalog": "testuje",
+            "sciezka": ".cockpit/skills/testuje/SKILL.md", "nieczytelny": False,
+            "frontmatter": 'id: testuje\nname: testuje\nrole: author\nneeds: ["test"]'}]}]}}
+
+    assert await _stany(zdrowy) == {**ZDROWY, "skille": stan}
+
+
+# --- rework: data dowodu dzialania hookow ----------------------------------------------------------
+
+def _dzien(miesiac: int) -> datetime:
+    return datetime(2026, miesiac, 15, 12, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("miesiace", [(1, 3), (3, 1)], ids=["starszy_zapisany_pierwszy",
+                                                            "nowszy_zapisany_pierwszy"])
+async def test_dzialajace_hooki_podaja_date_najnowszego_zdarzenia_hooka_tego_projektu(
+    przed_hookami, miesiace,
+):
+    swiat = przed_hookami
+    for miesiac in miesiace:
+        await _run_z_hookiem(
+            swiat, tenant_id=swiat.tenant_a, project_id=swiat.projekt_a, at=_dzien(miesiac))
+    # nowsze od nich, ale nie dowodza hookow tego projektu
+    for zespol, projekt, kind, miesiac in (
+        ("tenant_a", "projekt_a", "output", 5),
+        ("tenant_a", "projekt_a2", "hook:PreToolUse", 6),
+        ("tenant_b", "projekt_a", "hook:PreToolUse", 7),
+    ):
+        await _run_z_hookiem(
+            swiat, tenant_id=getattr(swiat, zespol), project_id=getattr(swiat, projekt),
+            kind=kind, at=_dzien(miesiac))
+
+    hooki = (await _warunki(swiat))["hooki"]
+
+    assert hooki["stan"] == "tak"
+    assert "2026-03-15" in hooki["powod"]
+    for inna in ("2026-01-15", "2026-05-15", "2026-06-15", "2026-07-15"):
+        assert inna not in hooki["powod"]
+
+
+# --- rework: claude, ktorego stanu nie da sie ustalic ----------------------------------------------
+
+def _claude_od_runnera(swiat) -> tuple:
+    odp = dict(swiat.runner.odpowiedzi)["stan_claude"]
+    return odp["ok"], odp.get("wynik")
+
+
+NIEZNANY_STAN_CLAUDE = (True, {"zainstalowany": True, "zalogowany": None})
+
+
+async def test_claude_ktorego_nie_da_sie_uruchomic_to_warunek_niesprawdzony(zdrowy):
+    program = zdrowy.programy / "claude"
+    program.write_text("#!/nie/ma/takiego-interpretera\n", encoding="utf-8")   # prawo wykonania zostaje
+
+    assert await _stany(zdrowy) == {**ZDROWY, "claude": "nie_sprawdzono"}
+    assert _claude_od_runnera(zdrowy) == NIEZNANY_STAN_CLAUDE
+
+
+async def test_claude_ktory_nie_konczy_sie_w_limicie_to_warunek_niesprawdzony_mimo_wypisanego_stanu(
+    zdrowy, monkeypatch,
+):
+    monkeypatch.setattr(operacje, "LIMIT_STANU_CLAUDE_S", 2.0)
+    plik_pid = zdrowy.programy / "claude.pid"
+    # `false`, bo przerwany proces ma kod inny niz 0, przy ktorym `true` i tak byloby „nieznane”
+    (zdrowy.programy / "claude").write_text(
+        f"#!/bin/sh\necho $$ > {shlex.quote(str(plik_pid))}\n"
+        f"echo {shlex.quote(status_claude(False))}\nexec /bin/sleep 60\n", encoding="utf-8")
+
+    try:
+        stany = await czekaj(_stany(zdrowy), 30, "lista gotowosci przy wiszacym claude")
+    finally:
+        if plik_pid.exists():
+            zapamietaj_proces(int(plik_pid.read_text()))   # sprzatanie, gdyby przezyl
+
+    assert stany == {**ZDROWY, "claude": "nie_sprawdzono"}
+    assert _claude_od_runnera(zdrowy) == NIEZNANY_STAN_CLAUDE
+
+
+# --- rework: integracja ticketowa i budzet komend --------------------------------------------------
+
+@pytest.mark.parametrize("kod", ["brak_tokenu", "token_odrzucony", "nie_znaleziono", "blad_dostawcy"])
+async def test_kazda_odmowa_integracji_ticketowej_to_warunek_niespelniony(zdrowy, kod):
+    zdrowy.runner.wymuszone["ticket_lista"] = blad_runnera(kod)
+
+    assert await _stany(zdrowy) == {**ZDROWY, "integracja_ticketowa": "nie"}
+
+
+async def test_ostatnia_komenda_dostaje_tylko_tyle_czasu_ile_zostalo_z_budzetu(zdrowy, monkeypatch):
+    zdrowy.projekt({n: komenda(zdrowy.korzen, n, "print('ok')\n") for n in ("a", "b")})
+    zegar = [1000.0]
+    monkeypatch.setattr(gotowosc_projektu, "time", SimpleNamespace(monotonic=lambda: zegar[0]))
+
+    async def przed(typ, dane):
+        if typ == "run_check" and dane["capability"] == "a":
+            zegar[0] += 200
+
+    zdrowy.runner.przed = przed
+
+    stany = await _stany(zdrowy)
+
+    assert [d["limit_s"] for _, t, d in zdrowy.runner.wywolania if t == "run_check"] == [120, 100]
+    assert [s for t, s in zdrowy.runner.limity if t == "run_check"] == [135, 115]
+    assert stany["capability:b"] == "tak"

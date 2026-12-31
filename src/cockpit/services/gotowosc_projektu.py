@@ -10,7 +10,7 @@ import time
 from typing import Any
 
 from ruamel.yaml import YAML
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cockpit.db.models import Event, Run
@@ -58,7 +58,8 @@ async def _sprawdz_komende(
     if not (stan in _STANY_KOMENDY
             and (kod is None or type(kod) is int)
             and isinstance(wyjscie, str)
-            and (powod is None if stan == "zaliczona" else isinstance(powod, str) and powod)):
+            and (powod is None and kod == 0 and wyjscie if stan == "zaliczona"
+                 else isinstance(powod, str) and powod)):
         raise StanNiemozliwy("runner zwrocil nieczytelny wynik komendy")
     return {"stan": stan, "kod_wyjscia": kod, "wyjscie": wyjscie, "powod": powod}
 
@@ -112,7 +113,10 @@ async def _capabilities(
     except BladDziedziny:
         return None
     # bledny wpis (np. pusta komenda) nie moze po cichu zniknac z listy
-    problemy = _zbuduj(YAML().load(tresc))[1]
+    try:
+        problemy = _zbuduj(YAML().load(tresc))[1]
+    except RecursionError:
+        return None
     return capabilities, [p for p in problemy if p.kod == BLEDNA_CAPABILITY]
 
 
@@ -166,6 +170,14 @@ def _odpadajace(projekty_runnera: list[dict], sciezka: str, capabilities: dict[s
     projekt = next((p for p in projekty_runnera if p["projekt"] == sciezka), None)
     if projekt is None:
         return _warunek("skille", "nie_sprawdzono", "runner nie podal skilli tego projektu")
+    pominiete = projekt.get("pominiete_skille")
+    # brak pola (starszy runner) to brak dowodu, ze runner widzial wszystkie skille
+    if not isinstance(pominiete, list) or not all(isinstance(n, str) for n in pominiete):
+        return _warunek("skille", "nie_sprawdzono", "runner nie podal listy pominietych skilli")
+    if pominiete:
+        return _warunek(
+            "skille", "nie_sprawdzono",
+            f"skille poza zakresem runnera: {', '.join(pominiete)}")
     potrzeby: dict[str, list[str]] = {}
     for skill in sorted(projekt["skille"], key=lambda w: _PRIORYTET[(w["zrodlo"], w["podkatalog"])]):
         scisle = _SCISLE[(skill["zrodlo"], skill["podkatalog"])]
@@ -203,13 +215,13 @@ async def _skille(
 
 async def _hooki(s: AsyncSession, tenant_id: str, project_id: str) -> dict:
     """Jedyny dowod dzialania hookow to zdarzenia `hook:*` dawnych runow tego projektu."""
-    zdarzenie = await s.scalar(
-        select(Event.id).join(Run, Run.id == Event.run_id).where(
+    ostatnie = await s.scalar(
+        select(func.max(Event.at)).join(Run, Run.id == Event.run_id).where(
             Event.tenant_id == tenant_id, Run.tenant_id == tenant_id,
-            Run.project_id == project_id, Event.kind.like("hook:%")).limit(1))
-    if zdarzenie is None:
+            Run.project_id == project_id, Event.kind.like("hook:%")))
+    if ostatnie is None:
         return _warunek("hooki", "nie_sprawdzono", "zaden run projektu nie przyslal zdarzenia hooka")
-    return _warunek("hooki", "tak")
+    return _warunek("hooki", "tak", f"ostatnie zdarzenie hooka: {ostatnie:%Y-%m-%d}")
 
 
 async def gotowosc(

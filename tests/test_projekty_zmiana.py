@@ -1189,3 +1189,18 @@ async def test_usuniecie_pliku_projektu_wysyla_runnerowi_projektu_delete_file_ze
 
     assert nagrywarka.wywolania == [(
         runner_id, "delete_file", {"sciezka": "/repo/.cockpit/skills/x/SKILL.md"})]
+
+
+# --- HAR-280: plik, ktory odwoluje sie sam do siebie -------------------------------------------
+
+async def test_plik_projektu_odwolujacy_sie_do_siebie_to_422_i_zostaje_bez_zmian(swiat):
+    tresc = "&r {capabilities: {test: ls}, tickets: {x: *r}}\n"
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _patch(swiat, klient, {"test": "pytest"})
+
+    assert odp.status_code == 422
+    assert odp.json() == {"detail": KOMUNIKAT_ZA_GLEBOKO}
+    assert swiat.runner.typy() == ["read_file"]
+    assert _tekst(swiat.plik) == tresc
