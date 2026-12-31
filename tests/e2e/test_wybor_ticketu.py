@@ -53,6 +53,7 @@ NAZWA_DRUGIEGO_PROJEKTU = "Drugi projekt"
 WORKFLOW = "przeplyw-projektu"
 WORKFLOW_DRUGIEGO = "przeplyw-drugi"
 LISTA_TICKETOW = re.compile(r"/api/tickety\?")    # sama lista, bez podgladu po identyfikatorze
+PODGLAD_TICKETU = re.compile(r"/api/tickety/")    # sam podglad po identyfikatorze, bez listy
 LISTA_WORKFLOW = re.compile(r"/api/workflows\?")
 LIMIT_SONDY_MS = 12_000       # polling stanu runnera co 5 s (jak w tescie trybu tylko do odczytu)
 
@@ -832,6 +833,184 @@ def test_po_ponowieniu_udanego_pobrania_listy_wybor_ticketu_znow_dziala(
     expect(_pole_identyfikatora(page)).to_be_enabled(timeout=LIMIT_UI_MS)
     expect(page.locator(f"datalist option[value='{TICKET}']")).to_have_count(1)
     expect(page.get_by_role("alert")).to_have_count(0)
+
+
+def test_token_utracony_po_pobraniu_listy_blokuje_wybor_ticketu_z_odnosnikiem_i_ponowieniem(
+    polecenia_runnera, zalogowana_strona
+):
+    page = zalogowana_strona
+    token_utracony, pobrania_listy = [], []
+
+    def lista(route):
+        pobrania_listy.append(True)
+        if token_utracony:
+            route.fulfill(status=409, json={"detail": KOMUNIKAT_BRAKU_TOKENU})
+        else:
+            route.continue_()
+
+    def podglad(route):
+        token_utracony.append(True)
+        route.fulfill(status=409, json={"detail": KOMUNIKAT_BRAKU_TOKENU})
+
+    page.route(LISTA_TICKETOW, lista)
+    page.route(PODGLAD_TICKETU, podglad)
+    _zakladka(page, "Wybierz z listy").click()
+    expect(page.locator(f"datalist option[value='{TICKET}']")).to_have_count(1, timeout=LIMIT_UI_MS)
+    przed = len(pobrania_listy)
+
+    _pole_identyfikatora(page).fill(TICKET)
+
+    expect(_pole_identyfikatora(page)).to_be_disabled(timeout=LIMIT_UI_MS)
+    alert = page.get_by_role("alert").filter(has_text=KOMUNIKAT_BRAKU_TOKENU)
+    expect(alert.get_by_role("link", name="Ustawienia")).to_be_visible()
+    expect(_ponow(page)).to_be_visible()
+    # nie time.sleep: blokowalby obsluge tras i petla pobran zostalaby niezauwazona
+    page.wait_for_timeout(1_500)
+    assert len(pobrania_listy) == przed + 1, "odmowa podgladu pobiera liste dokladnie raz"
+
+
+def test_odmowa_podgladu_przy_dzialajacej_liscie_nie_blokuje_wyboru_ticketu(
+    polecenia_runnera, zalogowana_strona
+):
+    page = zalogowana_strona
+    podglady = []
+
+    def podglad(route):
+        podglady.append(True)
+        route.fulfill(status=409, json={"detail": KOMUNIKAT_BRAKU_TOKENU})
+
+    page.route(PODGLAD_TICKETU, podglad)
+    _zakladka(page, "Wybierz z listy").click()
+    expect(page.locator(f"datalist option[value='{TICKET}']")).to_have_count(1, timeout=LIMIT_UI_MS)
+
+    with page.expect_response(LISTA_TICKETOW, timeout=LIMIT_UI_MS) as ponowna_lista:
+        _pole_identyfikatora(page).fill(TICKET)
+
+    assert ponowna_lista.value.status == 200
+    # czas na przetworzenie odpowiedzi i ewentualna petle: "pole wlaczone" jest prawda juz przed nia
+    page.wait_for_timeout(1_500)
+    expect(_pole_identyfikatora(page)).to_be_enabled()
+    expect(_pole_identyfikatora(page)).to_have_value(TICKET)
+    expect(page.get_by_role("alert")).to_have_count(0)
+    expect(page.get_by_text(KOMUNIKAT_BRAKU_TOKENU)).to_be_visible()
+    assert len(podglady) == 1, "ponowne pobranie listy nie ponawia podgladu"
+
+
+def _otworz_liste_ticketow(page):
+    """Zakladka z lista; wraca, gdy dostawca oddal tickety."""
+    _zakladka(page, "Wybierz z listy").click()
+    expect(page.locator(f"datalist option[value='{TICKET}']")).to_have_count(1, timeout=LIMIT_UI_MS)
+
+
+def _odmow_podgladu(route):
+    route.fulfill(status=409, json={"detail": KOMUNIKAT_BRAKU_TOKENU})
+
+
+def _pobrania(page, wzorzec) -> list:
+    """Rosnaca lista zadan strony pasujacych do `wzorzec` (od tej chwili)."""
+    zadania = []
+    page.on("request", lambda z: zadania.append(z) if wzorzec.search(z.url) else None)
+    return zadania
+
+
+def test_odmowa_podgladu_nie_kasuje_komunikatu_o_nieudanym_uruchomieniu(
+    polecenia_runnera, zalogowana_strona
+):
+    page = zalogowana_strona
+    wstrzymane = []
+    # lambda, nie sama metoda `append`: Playwright nie przyjmuje metody wbudowanej jako obslugi
+    page.route(PODGLAD_TICKETU, lambda r: wstrzymane.append(r))
+    page.route(
+        "**/api/runs",
+        lambda r: r.fulfill(status=500, json={"detail": "awaria"})
+        if r.request.method == "POST" else r.continue_(),
+    )
+    _otworz_liste_ticketow(page)
+    _pole_identyfikatora(page).fill(TICKET)
+    _poczekaj_na_zadanie(page, wstrzymane)
+    _uruchom(page)
+    komunikat = page.get_by_text("Nie udało się uruchomić (błąd 500).")
+    expect(komunikat).to_be_visible(timeout=LIMIT_UI_MS)
+
+    with page.expect_response(LISTA_TICKETOW, timeout=LIMIT_UI_MS) as ponowna_lista:
+        _odmow_podgladu(wstrzymane[0])
+
+    assert ponowna_lista.value.status == 200
+    page.wait_for_timeout(1_000)      # czas na przetworzenie odpowiedzi listy
+    expect(komunikat).to_be_visible()
+
+
+def test_odmowa_podgladu_nie_pobiera_ponownie_workflow_i_zostawia_uruchom_aktywne(
+    polecenia_runnera, zalogowana_strona
+):
+    page = zalogowana_strona
+    page.route(PODGLAD_TICKETU, _odmow_podgladu)
+    pobrania_workflow = _pobrania(page, LISTA_WORKFLOW)
+    page.reload()
+    _otworz_liste_ticketow(page)
+    expect(_przycisk_uruchom(page)).to_be_enabled(timeout=LIMIT_UI_MS)
+    przed = len(pobrania_workflow)
+    assert przed > 0, "licznik musi widziec pobranie listy workflow"
+
+    with page.expect_response(LISTA_TICKETOW, timeout=LIMIT_UI_MS):
+        _pole_identyfikatora(page).fill(TICKET)
+
+    page.wait_for_timeout(1_000)
+    assert len(pobrania_workflow) == przed
+    expect(_przycisk_uruchom(page)).to_be_enabled()
+
+
+def test_nieudane_odswiezenie_listy_po_odmowie_podgladu_zostawia_podpowiedzi_ticketow(
+    polecenia_runnera, zalogowana_strona
+):
+    page = zalogowana_strona
+    odmowiony = []
+
+    def lista(route):
+        if odmowiony:
+            _awaria_listy(route)
+        else:
+            route.continue_()
+
+    def podglad(route):
+        odmowiony.append(True)
+        _odmow_podgladu(route)
+
+    page.route(LISTA_TICKETOW, lista)
+    page.route(PODGLAD_TICKETU, podglad)
+    _otworz_liste_ticketow(page)
+
+    with page.expect_response(LISTA_TICKETOW, timeout=LIMIT_UI_MS) as ponowna_lista:
+        _pole_identyfikatora(page).fill(TICKET)
+
+    assert ponowna_lista.value.status == 500
+    # komunikat bledu listy dowodzi, ze odpowiedz 500 zostala przetworzona
+    expect(page.get_by_text(KOMUNIKAT_BLEDU_LISTY)).to_be_visible(timeout=LIMIT_UI_MS)
+    expect(page.locator(f"datalist option[value='{TICKET}']")).to_have_count(1)
+    expect(_pole_identyfikatora(page)).to_be_enabled()
+
+
+@pytest.mark.parametrize(
+    ("status", "komunikat"),
+    [(404, "Nie znaleziono ticketu."), (500, "Nie udało się pobrać ticketu (błąd 500).")],
+    ids=["brak_ticketu", "awaria_dostawcy"],
+)
+def test_nieudany_podglad_inny_niz_odmowa_dostawcy_nie_odswieza_listy_ticketow(
+    polecenia_runnera, zalogowana_strona, status, komunikat
+):
+    page = zalogowana_strona
+    page.route(PODGLAD_TICKETU, lambda r: r.fulfill(status=status, json={"detail": "awaria"}))
+    pobrania_listy = _pobrania(page, LISTA_TICKETOW)
+    page.reload()
+    _otworz_liste_ticketow(page)
+    przed = len(pobrania_listy)
+    assert przed > 0, "licznik musi widziec pobranie listy ticketow"
+
+    _pole_identyfikatora(page).fill(TICKET)
+
+    expect(page.get_by_text(komunikat)).to_be_visible(timeout=LIMIT_UI_MS)
+    page.wait_for_timeout(1_000)
+    assert len(pobrania_listy) == przed
 
 
 def _awaria_listy(route):
