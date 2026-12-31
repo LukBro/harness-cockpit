@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Builder } from "./Builder";
 import { fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, ustawPoUtracieCzlonkostwa, ustawPoZmianieZespolu, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, type Ja } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
+import { Skille } from "./Skille";
 import { PrzyjecieZaproszenia, zaproszenieZAdresu } from "./Zespol";
 import { PrzelacznikZespolu, przejdzNaPierwszyZespol } from "./powloka/PrzelacznikZespolu";
 import { Projekty } from "./Projekty";
@@ -258,7 +259,13 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
           <Projekty projektId={projekt.projektId} />
         </>
       )}
-      {adres === "/skille" && <NaglowekSekcji tytul="Skille" />}
+      {adres === "/skille" && (
+        <>
+          <NaglowekSekcji tytul="Skille" />
+          {/* key: zmiana projektu zamyka edytor, zeby zapis nie trafil do innego projektu. */}
+          <Skille key={projekt.projektId} projektId={projekt.projektId} />
+        </>
+      )}
       {adres === "/statystyki" && <NaglowekSekcji tytul="Statystyki" />}
       {adres === "/builder" && (
         <>

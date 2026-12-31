@@ -17,6 +17,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from cockpit.db.models import RunnerKind, RunStatus
+from cockpit.services.invariants import Rola, Tier
 from cockpit.services.workflow import (
     LIMIT_LISTY_STRUKTURY,
     KrokStruktury,
@@ -325,6 +326,16 @@ class SkillSzczegoly(BaseModel):
     sciezka: str
     frontmatter: str   # tekst miedzy liniami granicznymi, bajt w bajt
     brief: str         # wszystko po zamykajacej linii granicznej, bajt w bajt
+
+
+class RolaZProfilem(BaseModel):
+    rola: Rola
+    tier: Tier
+    zapis: bool
+
+
+class ListaRol(BaseModel):
+    role: list[RolaZProfilem]
 
 
 ZakresZapisuSkilla = Literal["project", "global"]

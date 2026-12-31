@@ -41,6 +41,7 @@ export type RunNaLiscie = Schemat["RunNaLiscie"];
 export type KrokGrafu = Schemat["KrokGrafu"];
 export type Artefakt = Schemat["Artefakt"];
 export type RunAnulowany = Schemat["RunAnulowany"];
+export type ListaSkilli = Schemat["ListaSkilli"];
 export type TokenCsrf = Schemat["TokenCsrf"];
 export type ZespolUzytkownika = Schemat["ZespolUzytkownika"];
 export type CzlonekZespolu = Schemat["CzlonekZespolu"];
@@ -49,14 +50,32 @@ export type ZaproszenieIn = Schemat["ZaproszenieIn"];
 export type ZaproszenieOczekujace = Schemat["ZaproszenieOczekujace"];
 export type ZaproszenieWystawione = Schemat["ZaproszenieWystawione"];
 export type PrzyjmijZaproszenieIn = Schemat["PrzyjmijZaproszenieIn"];
-export type KrokStruktury = Schemat["KrokStruktury"];
 export type Pozycja = Schemat["Pozycja"];
 export type ProblemKroku = Schemat["ProblemKroku"];
-export type StrukturaWorkflowu = Schemat["StrukturaWorkflowu"];
 export type OdpowiedzZapisuStruktury = Schemat["OdpowiedzZapisuStruktury"];
-export type ListaSkilli = Schemat["ListaSkilli"];
 export type SkillNaLiscie = Schemat["SkillNaLiscie"];
+export type SkillSzczegoly = Schemat["SkillSzczegoly"];
+export type RolaZProfilem = Schemat["RolaZProfilem"];
+export type ListaRol = Schemat["ListaRol"];
+export type ZapisSkilla = Schemat["ZapisSkilla"];
+export type NowySkill = Schemat["NowySkill"];
 export type CapabilitiesProjektu = Schemat["CapabilitiesProjektu"];
+export type StrukturaWorkflowu = Schemat["StrukturaWorkflowu"];
+export type KrokStruktury = Schemat["KrokStruktury"];
+
+// Odpowiedz albo Error z komunikatem kokpitu (`detail` przy 422 bywa tablica).
+export async function odczytaj<T>(url: string, init?: RequestInit): Promise<T> {
+  let r: Response;
+  try {
+    r = await fetchZSesja(url, init);
+  } catch {
+    throw new Error("brak połączenia z kokpitem");
+  }
+  if (r.status === 204) return undefined as T;
+  const dane = await r.json().catch(() => null);
+  if (r.ok && dane !== null) return dane as T;
+  throw new Error(typeof dane?.detail === "string" ? dane.detail : `błąd ${r.status}`);
+}
 export type DuplikatIn = Schemat["DuplikatIn"];
 export type ImportWorkflowuIn = Schemat["ImportWorkflowuIn"];
 export type EksportWorkflowu = Schemat["EksportWorkflowu"];

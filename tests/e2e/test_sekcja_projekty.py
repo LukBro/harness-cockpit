@@ -981,6 +981,8 @@ def test_po_zapisie_o_nieznanym_wyniku_nie_da_sie_sprawdzic_nowej_komendy_pod_na
     sprawdzenia = []
     page.on("request", lambda r: SPRAWDZENIE.search(r.url) and sprawdzenia.append(r.url))
     _zapisz_bez_potwierdzenia(page, repo, odpowiedz)
+    # czekanie na koniec ponownego odczytu: spozniony odczyt nadpisalby tekst wpisany ponizej
+    expect(_przycisk(page, "Sprawdź lint")).to_be_enabled(timeout=LIMIT_MS)
 
     _komenda(page, "lint").fill("sh pada.sh")   # tekst sprzed zapisu; w pliku jest juz inna komenda
 

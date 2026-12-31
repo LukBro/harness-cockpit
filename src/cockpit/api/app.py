@@ -62,6 +62,7 @@ from .schematy import (
     KrokGrafu,
     KrokRunu,
     ListaPlikow,
+    ListaRol,
     ListaSkilli,
     NazwaWorkflowu,
     NowySkill,
@@ -820,6 +821,12 @@ async def zmien_projekt(
         s, k.tenant_id, project_id, body.capabilities, bus.connected_runner_ids(), bus.zapytaj)
 
 
+@app.get("/api/role", response_model=ListaRol, responses=odpowiedzi_bledow(401))
+async def lista_rol(k: Kontekst = Depends(kontekst_sesji)) -> Any:
+    dostep.wymagaj(k, Uprawnienie.podglad)
+    return skille_api.profile_rol()
+
+
 @app.get("/api/skills", response_model=ListaSkilli,
          responses=odpowiedzi_bledow(401, 403, 404, 422))
 async def lista_skilli(
@@ -836,11 +843,13 @@ async def lista_skilli(
 async def szczegoly_skilla(
     skill_id: str,
     project: str = Query(max_length=36),
+    scope: Literal["global"] | None = Query(None),
     k: Kontekst = Depends(kontekst_sesji),
     s: AsyncSession = Depends(get_session),
 ) -> Any:
     dostep.wymagaj(k, Uprawnienie.podglad)
-    return await skille_api.skill_projektu(
+    odczyt = skille_api.globalny_skill if scope == "global" else skille_api.skill_projektu
+    return await odczyt(
         s, k.tenant_id, project, skill_id, bus.connected_runner_ids(), bus.zapytaj)
 
 

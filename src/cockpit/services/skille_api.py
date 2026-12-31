@@ -6,11 +6,12 @@ frontmatter i brief bajt w bajt; parsowanie robi `skills.py` (D23), runner oddaj
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import datetime, timezone
 
-from sqlalchemy import Select, delete, select
+from sqlalchemy import Select, delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cockpit.db.models import Definicja, Project, Runner
@@ -19,6 +20,7 @@ from runner.operacje import DOMYSLNY_LIMIT_ODCZYTU_KB
 
 from . import projekty, zapytania_runnera
 from .errors import BlednySkill, NiespojneDane, NieZnaleziono, PlikPozaZakresem, StanNiemozliwy
+from .invariants import Rola, profil_roli
 from .katalog import _iso, _sprawdz_ksztalt, _wiersze
 from .projekty import KOMUNIKAT_BRAK_PLIKU
 from .skills import NAZWA_PLIKU, ZRODLA, Skill, podziel_skill, skill_z_tekstu
@@ -112,6 +114,44 @@ async def skill_projektu(
     }
 
 
+def profile_rol() -> dict:
+    """Kazda rola z tierem i prawem zapisu razem (role_binding); zrodlem jest `profil_roli`."""
+    profile = ((rola, profil_roli(rola)) for rola in Rola)
+    return {"role": [{"rola": r, "tier": p.tier, "zapis": p.zapis} for r, p in profile]}
+
+
+async def globalny_skill(
+    s: AsyncSession, tenant_id: str, project_id: str, skill_id: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Wersja globalna z domu runnera PROJEKTU (HAR-195), do porownania przed usunieciem
+    lokalnej: tylko brak pliku to NieZnaleziono, kazdy inny blad odczytu idzie dalej."""
+    sprawdz_bezpieczna_nazwe(skill_id)   # id pochodzi z URL, nie z cache
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id)
+    wzgledna = _sciezka_skilla("global", skill_id)
+    try:
+        tresc = await projekty.czytaj_plik_projektu(
+            s, tenant_id, projekt, wzgledna, polaczone, wyslij)
+    except StanNiemozliwy as e:
+        if str(e) == KOMUNIKAT_BRAK_PLIKU:
+            raise NieZnaleziono("skill nieznany") from None
+        raise
+    skill = skill_z_tekstu(tresc, skill_id, scisle=True)   # scisle: skill albo BlednySkill
+    frontmatter, brief = podziel_skill(tresc, skill_id)
+    odpowiedz = {
+        "id": skill.id, "name": skill.name, "role": skill.role.value,
+        "consumes": list(skill.consumes), "produces": list(skill.produces),
+        "needs": list(skill.needs), "zakres": _ZAKRES_BEZ_KATALOGU["global"], "sciezka": wzgledna,
+        "frontmatter": frontmatter, "brief": brief,
+    }
+    try:   # YAML przyjmuje samotny surogat (`"\ud800"`), a odpowiedzi HTTP nie da sie z nim zapisac
+        json.dumps(odpowiedz, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        raise BlednySkill(
+            "plik skilla ma wartosc, ktorego nie da sie odeslac: popraw plik recznie") from None
+    return odpowiedz
+
+
 # ---- zapis i usuniecie skilla z UI (HAR-181) -------------------------------------------------
 
 def sprawdz_bezpieczna_nazwe(nazwa: str) -> None:
@@ -161,10 +201,18 @@ async def _plik_istnieje(
 
 
 async def _zablokuj_runnera(s: AsyncSession, tenant_id: str, runner_id: str) -> None:
-    """Blokada wiersza Runner (`FOR UPDATE`) do konca transakcji; brak wiersza to StanNiemozliwy."""
+    """Blokada runnera do konca transakcji; brak wiersza to StanNiemozliwy.
+
+    Czekamy tu na odpowiedz runnera, a ta najpierw robi UPDATE jego wiersza (uwierzytelnienie),
+    wiec `FOR UPDATE` zakleszczalby zapis. Zapisy szereguje blokada doradcza (SQLite jej nie ma),
+    a `FOR KEY SHARE` na wierszu koliduje tylko z `FOR UPDATE` odswiezenia katalogu."""
+    if s.get_bind().dialect.name != "sqlite":
+        await s.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:klucz, 0))"),
+            {"klucz": f"skille_api.runner:{runner_id}"})
     blokada = (await s.execute(
         select(Runner).where(Runner.id == runner_id, Runner.tenant_id == tenant_id)
-        .with_for_update())).scalar_one_or_none()
+        .with_for_update(read=True, key_share=True))).scalar_one_or_none()
     if blokada is None:
         raise StanNiemozliwy("runner zniknal w trakcie odswiezania katalogu")
 
@@ -174,7 +222,7 @@ async def _projekt_do_zapisu(
 ) -> Project:
     """Projekt zablokowany do commitu. Skill globalny lezy w katalogu domowym runnera, wspolnym
     dla wszystkich jego projektow, wiec blokada projektu go nie szereguje: zapisy `global`
-    szereguje dodatkowo wiersz Runner (zajetosc id i zapis w jednej kolejce)."""
+    szereguje dodatkowo blokada runnera (zajetosc id i zapis w jednej kolejce)."""
     projekt = await projekty.projekt_zespolu(s, tenant_id, project_id, blokuj=True)
     if zakres == "global":
         await _zablokuj_runnera(s, tenant_id, projekt.runner_id)
@@ -187,7 +235,7 @@ async def _odswiez_katalog_projektu(
     """Jak `katalog.odswiez_katalog`, ale pyta runnera TEGO projektu, nie pierwszego online
     (HAR-181): inaczej katalog innego runnera zespolu przykrylby skutek zapisu. Walidacja
     odpowiedzi przed zmiana w bazie, wymiana wierszy runnera w jednej transakcji. Blokada
-    wiersza Runner jest wzieta PRZED odczytem katalogu: odczyt i wymiana wierszy sa pod jedna
+    runnera jest wzieta PRZED odczytem katalogu: odczyt i wymiana wierszy sa pod jedna
     blokada, wiec rownolegly zapis w innym projekcie tego runnera nie nadpisze cache starym
     odczytem (wyscig-sprawdz-zapisz)."""
     runner_id = projekt.runner_id
@@ -283,7 +331,7 @@ async def _zapisz_skill(
     sprawdz_bezpieczna_nazwe(skill_id)
     tekst, skill = _plik_skilla(skill_id, frontmatter, brief)
     # blokada trzymana do commitu: zakres `project` szereguje wiersz projektu, zakres `global`
-    # wiersz Runner (katalog domowy dzieli wiele projektow); dwa rownolegle dodania tego samego
+    # blokada runnera (katalog domowy dzieli wiele projektow); dwa rownolegle dodania tego samego
     # id ustawiaja sie w kolejce, wiec sprawdzenie istnienia i zapis sa atomowe
     projekt = await _projekt_do_zapisu(s, tenant_id, project_id, zakres)
     wzgledna = _sciezka_skilla(zakres, skill_id)

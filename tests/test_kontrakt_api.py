@@ -214,6 +214,7 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),      # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"),                              # HAR-280
         ("POST", "/api/projects/wybor-katalogu"),                                     # HAR-281
+        ("GET", "/api/role"),                                                       # HAR-195
         ("POST", "/api/workflows/{name}/duplicate"), ("GET", "/api/workflows/{name}/export"),  # HAR-282
         ("POST", "/api/workflow-import/check"), ("POST", "/api/workflow-import"),
     })
@@ -288,6 +289,7 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("POST", "/api/projects/wybor-katalogu"): ("WyborKatalogu", False),         # HAR-281
         ("PATCH", "/api/projects/{project_id}"): ("CapabilitiesProjektu", False),
         ("GET", "/api/projects/{project_id}"): ("CapabilitiesProjektu", False),     # HAR-278
+        ("GET", "/api/role"): ("ListaRol", False),                                  # HAR-195
         ("GET", "/api/skills"): ("ListaSkilli", False),
         ("GET", "/api/skills/{skill_id}"): ("SkillSzczegoly", False),
         ("PUT", "/api/skills/{skill_id}"): ("SkillSzczegoly", False),
@@ -379,6 +381,7 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/projects/wybor-katalogu"), {"401", "403", "404", "409", "422", "500"}),   # HAR-281
     (("PATCH", "/api/projects/{project_id}"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/projects/{project_id}"), {"401", "403", "404", "409", "422", "500"}),   # HAR-278
+    (("GET", "/api/role"), {"401", "500"}),                                    # HAR-195
     (("GET", "/api/skills"), {"401", "404", "422", "500"}),
     (("GET", "/api/skills/{skill_id}"), {"401", "403", "404", "409", "422", "500"}),
     (("PUT", "/api/skills/{skill_id}"), {"401", "403", "404", "409", "422", "500"}),
@@ -454,6 +457,24 @@ def test_lista_projektow_bez_parametrow_nie_obiecuje_bledu_walidacji_422(schemat
     # trasa bez wejścia nie ma czego walidować: dokładny zbiór, nie podzbiór
     # 403: sesja usuniętego z aktywnego zespołu (HAR-217)
     assert _kody_bledow(schemat, ("GET", "/api/projects")) == {"401", "403", "500"}
+
+
+def test_lista_rol_bez_parametrow_nie_obiecuje_bledu_walidacji_ani_konfliktu(schemat):
+    assert _kody_bledow(schemat, ("GET", "/api/role")) == {"401", "500"}
+
+
+def test_podglad_wersji_skilla_ma_opcjonalny_zakres_tylko_globalny(schemat):
+    parametry = {p["name"]: p for p in _operacja(
+        schemat, ("GET", "/api/skills/{skill_id}"))["parameters"]}
+    assert parametry["scope"]["in"] == "query"
+    assert parametry["scope"].get("required", False) is False
+    pole = parametry["scope"]["schema"]
+    wartosci = set()
+    for wariant in pole.get("anyOf", [pole]):
+        wariant = _rozwin(schemat, wariant)
+        if wariant.get("type") != "null":
+            wartosci |= set(wariant.get("enum", [wariant.get("const")]))
+    assert wartosci == {"global"}
 
 
 def test_lista_skilli_czyta_tylko_cache_wiec_nie_obiecuje_konfliktu_409(schemat):
@@ -558,6 +579,9 @@ POLA_MODELI = {
                       "produces": {"array", N}, "needs": {"array", N}, "zakres": {S},
                       "problem": {S, N}},
     "ListaSkilli": {"odswiezono_at": {S, N}, "skille": {"array"}},
+    # HAR-195: rola, tier i prawo zapisu zawsze razem (role_binding)
+    "RolaZProfilem": {"rola": {S}, "tier": {S}, "zapis": {B}},
+    "ListaRol": {"role": {"array"}},
     "SkillSzczegoly": {"id": {S}, "name": {S}, "role": {S}, "consumes": {"array"},
                        "produces": {"array"}, "needs": {"array"}, "zakres": {S}, "sciezka": {S},
                        "frontmatter": {S},
@@ -670,6 +694,7 @@ def test_rodzaj_runnera_w_schemacie_to_zamknieta_lista_rodzajow(schemat):
     ("Katalog", "definicje", "DefinicjaKatalogu"),
     ("KatalogOdswiezony", "definicje", "DefinicjaKatalogu"),
     ("ListaSkilli", "skille", "SkillNaLiscie"),
+    ("ListaRol", "role", "RolaZProfilem"),                       # HAR-195
     ("OdpowiedzWalidacji", "problemy", "ProblemKroku"),
     ("StrukturaWorkflowu", "problemy", "ProblemKroku"),           # HAR-279
     ("OdpowiedzZapisuStruktury", "problemy", "ProblemKroku"),
@@ -695,6 +720,8 @@ def test_pole_listowe_modelu_wskazuje_model_elementu(schemat, model, pole, eleme
     ("DowodIn", "source", {"engine", "agent"}),
     ("SkillNaLiscie", "zakres", {"globalny", "lokalny", "nadpisany"}),
     ("SkillSzczegoly", "zakres", {"globalny", "lokalny", "nadpisany"}),
+    ("RolaZProfilem", "rola", {"author", "reviewer", "executor", "gatherer"}),
+    ("RolaZProfilem", "tier", {"judgment", "execution", "retrieval"}),
     ("ZapisSkilla", "scope", {"project", "global"}),
     ("NowySkill", "scope", {"project", "global"}),
     ("ProblemKroku", "poziom", {"blad", "ostrzezenie"}),
