@@ -474,3 +474,137 @@ async def test_inny_blad_dysku_przy_tworzeniu_katalogow_daje_blad_dysku_bez_tres
     assert odp["blad"] == KOMUNIKAT_BLAD_DYSKU
     assert SEKRET not in json.dumps(odp)
     assert not (projekt.korzen / "nowy").exists()
+
+
+# =================================================================================
+# 3. create_file (HAR-282): nowy plik, nigdy nadpisanie
+# =================================================================================
+
+KOMUNIKAT_ISTNIEJE = "plik o tej nazwie juz istnieje"
+
+
+async def test_utworzenie_pliku_zapisuje_bajty_z_prawami_zwyklego_pliku_i_bez_smieci(projekt):
+    plik = projekt.korzen / ".cockpit" / "workflows" / "nowy.yaml"
+    tresc = "# ✓\r\nname: nowy\r\n"
+
+    odp = await _wyk("create_file", sciezka=str(plik), tresc=tresc, utworz_katalogi=True)
+
+    assert odp == {"req_id": "r-1", "ok": True, "wynik": {
+        "sciezka": str(plik), "rozmiar": len(tresc.encode("utf-8"))}}
+    assert plik.read_bytes() == tresc.encode("utf-8")
+    assert plik.stat().st_mode & 0o777 == 0o644
+    assert _nazwy(plik.parent) == ["nowy.yaml"]
+
+
+async def test_utworzenie_pliku_bez_zgody_na_katalogi_nie_tworzy_katalogow(projekt):
+    odp = await _wyk("create_file", sciezka=str(projekt.korzen / "nowy_kat" / "a.yaml"), tresc="x")
+
+    _blad(odp, "brak_katalogu")
+    assert not (projekt.korzen / "nowy_kat").exists()
+
+
+def _zajety_plikiem(cel, korzen):
+    cel.write_text("oryginal", encoding="utf-8")
+
+
+def _zajety_katalogiem(cel, korzen):
+    cel.mkdir()
+
+
+def _zajety_dowiazaniem(cel, korzen):
+    (korzen / "inny.yaml").write_text("oryginal", encoding="utf-8")
+    cel.symlink_to(korzen / "inny.yaml")
+
+
+def _zajety_wiszacym_dowiazaniem(cel, korzen):
+    cel.symlink_to(korzen / "nie-ma.yaml")
+
+
+ZAJETE = {"plik": _zajety_plikiem, "katalog": _zajety_katalogiem,
+          "dowiazanie": _zajety_dowiazaniem, "wiszace_dowiazanie": _zajety_wiszacym_dowiazaniem}
+
+
+def _zdjecie(katalog):
+    return {p.name: (os.readlink(p) if p.is_symlink() else None if p.is_dir() else p.read_bytes())
+            for p in katalog.iterdir()}
+
+
+@pytest.mark.parametrize("zajmij", ZAJETE.values(), ids=ZAJETE.keys())
+async def test_utworzenie_pod_zajeta_nazwa_jest_odmowione_i_niczego_nie_zmienia(projekt, zajmij):
+    cel = projekt.korzen / "a.yaml"
+    zajmij(cel, projekt.korzen)
+    przed = _zdjecie(projekt.korzen)
+
+    odp = await _wyk("create_file", sciezka=str(cel), tresc="nowe", utworz_katalogi=True)
+
+    _blad(odp, "istnieje")
+    assert odp["blad"] == KOMUNIKAT_ISTNIEJE
+    assert _zdjecie(projekt.korzen) == przed
+
+
+async def test_plik_ktory_pojawil_sie_tuz_przed_utworzeniem_nie_jest_nadpisany(projekt, monkeypatch):
+    cel = projekt.korzen / "a.yaml"
+    prawdziwy_link = os.link
+
+    def link_po_cudzym_zapisie(zrodlo, dokad, **kw):
+        cel.write_text("zwyciezca", encoding="utf-8")
+        return prawdziwy_link(zrodlo, dokad, **kw)
+
+    monkeypatch.setattr(operacje.os, "link", link_po_cudzym_zapisie)
+
+    odp = await _wyk("create_file", sciezka=str(cel), tresc="przegrany")
+
+    _blad(odp, "istnieje")
+    assert cel.read_text(encoding="utf-8") == "zwyciezca"
+    assert _nazwy(projekt.korzen) == ["a.yaml"]
+
+
+async def test_blad_dysku_przy_utworzeniu_nie_zostawia_pliku_tymczasowego(projekt, monkeypatch):
+    def zepsute(*a, **kw):
+        raise OSError(errno.EIO, f"blad {SEKRET}")
+
+    monkeypatch.setattr(operacje.os, "link", zepsute)
+
+    odp = await _wyk("create_file", sciezka=str(projekt.korzen / "a.yaml"), tresc="x")
+
+    _blad(odp, "blad_dysku")
+    assert SEKRET not in json.dumps(odp)
+    assert _nazwy(projekt.korzen) == []
+
+
+@pytest.mark.parametrize(("wzgledna", "powod"), [
+    (".git/nowy/x", "no_git_write"), ("nowy/.env", "sekret"), ("link/nowy/x.yaml", "poza_zakresem"),
+], ids=["katalog_git", "sekret", "dowiazanie_poza_zakres"])
+async def test_utworzenie_poza_zakresem_zapisu_jest_odmowione_i_nie_tworzy_katalogow(
+    projekt, capsys, wzgledna, powod,
+):
+    (projekt.korzen / ".git").mkdir()
+    (projekt.korzen / "link").symlink_to(projekt.obcy)
+
+    odp = await _wyk("create_file", sciezka=str(projekt.korzen / wzgledna), tresc="x",
+                     utworz_katalogi=True)
+
+    _blad(odp, "poza_zakresem")
+    assert _powod_odmowy(capsys) == powod
+    assert _nazwy(projekt.obcy) == []
+    assert _nazwy(projekt.korzen) == [".git", "link"]
+    assert _nazwy(projekt.korzen / ".git") == []
+
+
+async def test_istniejacy_plik_poza_zakresem_nie_zdradza_ze_istnieje(projekt):
+    cudzy = projekt.obcy / "cudzy.yaml"
+    cudzy.write_text("oryginal", encoding="utf-8")
+
+    odp = await _wyk("create_file", sciezka=str(cudzy), tresc="x")
+
+    _blad(odp, "poza_zakresem")
+    assert cudzy.read_text(encoding="utf-8") == "oryginal"
+
+
+@pytest.mark.parametrize("dane", [
+    {"tresc": "x"}, {"sciezka": 5, "tresc": "x"}, {"sciezka": "/x"}, {"sciezka": "/x", "tresc": 5},
+], ids=["brak_sciezki", "sciezka_liczba", "brak_tresci", "tresc_liczba"])
+async def test_utworzenie_pliku_ze_zlym_zapytaniem_daje_zle_dane(projekt, dane):
+    odp = await _wyk("create_file", **dane)
+
+    _blad(odp, "zle_dane")

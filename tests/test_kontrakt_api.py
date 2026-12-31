@@ -59,6 +59,7 @@ BEZ_TRESCI_204 = {
     ("POST", "/api/konto/haslo"),
     ("POST", "/api/konto/reset/potwierdz"),   # HAR-105: zmiana hasla tokenem z listu
     ("DELETE", "/api/skills/{skill_id}"),   # HAR-181: usuniecie skilla
+    ("DELETE", "/api/workflows/{name}"),    # HAR-282: usuniecie workflow
 }
 STRUMIENIE_SSE = {
     ("GET", "/api/runners/stream"),
@@ -200,6 +201,8 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("POST", "/api/runnery"), ("GET", "/api/runnery"),                            # HAR-119
         ("DELETE", "/api/runnery/{runner_id}"),                                       # HAR-119
         ("POST", "/api/projects/wybor-katalogu"),                                     # HAR-281
+        ("POST", "/api/workflows/{name}/duplicate"), ("GET", "/api/workflows/{name}/export"),  # HAR-282
+        ("POST", "/api/workflow-import/check"), ("POST", "/api/workflow-import"),
     })
     assert znane <= set(TRASY), f"brakuje tras: {sorted(znane - set(TRASY))}"
 
@@ -363,6 +366,11 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/workflows/{name}/validate"), {"401", "403", "404", "409", "422", "500"}),
     (("PUT", "/api/workflows/{name}/structure"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/runs/{run_id}/artifacts/{p:path}"), {"401", "403", "404", "409", "422", "500"}),
+    (("DELETE", "/api/workflows/{name}"), {"401", "403", "404", "409", "422", "500"}),   # HAR-282
+    (("POST", "/api/workflows/{name}/duplicate"), {"401", "403", "404", "409", "422", "500"}),
+    (("GET", "/api/workflows/{name}/export"), {"401", "403", "404", "409", "422", "500"}),
+    (("POST", "/api/workflow-import/check"), {"401", "403", "404", "409", "422", "500"}),
+    (("POST", "/api/workflow-import"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/runs"), {"401", "422", "500"}),
     (("GET", "/api/runs/{run_id}/graf"), {"401", "403", "404", "409", "422", "500"}),   # HAR-213
     (("GET", "/api/runs/{run_id}"), {"401", "404", "422", "500"}),   # HAR-202: po_seq
@@ -762,6 +770,9 @@ TRASY_DEFINICJI_Z_PROJEKTEM = [
     ("PUT", "/api/workflows/{name}"), ("GET", "/api/workflows/{name}/validate"),
     ("GET", "/api/workflows/{name}"), ("POST", "/api/workflows/{name}/validate"),   # HAR-279
     ("PUT", "/api/workflows/{name}/structure"),
+    ("DELETE", "/api/workflows/{name}"), ("POST", "/api/workflows/{name}/duplicate"),   # HAR-282
+    ("GET", "/api/workflows/{name}/export"), ("POST", "/api/workflow-import/check"),
+    ("POST", "/api/workflow-import"),
 ]
 
 
@@ -781,6 +792,9 @@ def test_nowe_trasy_definicji_maja_wymagany_parametr_projektu_z_limitem_36_znako
     (("GET", "/api/workflows/{name}"), "name"),   # HAR-279
     (("POST", "/api/workflows/{name}/validate"), "name"),
     (("PUT", "/api/workflows/{name}/structure"), "name"),
+    (("DELETE", "/api/workflows/{name}"), "name"),   # HAR-282
+    (("POST", "/api/workflows/{name}/duplicate"), "name"),
+    (("GET", "/api/workflows/{name}/export"), "name"),
 ], ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else v)
 def test_nowe_trasy_z_identyfikatorem_w_sciezce_opisuja_go_jako_wymagany_parametr_sciezki(
     schemat, klucz, parametr,
@@ -867,6 +881,67 @@ def test_krok_przesylanej_struktury_ma_wszystkie_pola_kroku_wymaga_tylko_id_i_za
     assert set(krok["properties"]) == set(Krok.model_fields)
     assert set(krok["required"]) == {"id"}
     assert krok["additionalProperties"] is False
+
+
+# --- HAR-282: usuniecie, duplikat, eksport i import workflow -------------------------------------
+
+def _model_ciala(schemat, klucz) -> dict:
+    return _rozwin(schemat, _tresc_json(_operacja(schemat, klucz)["requestBody"]))
+
+
+@pytest.mark.parametrize(("klucz", "kod"), [
+    (("DELETE", "/api/workflows/{name}"), 204), (("POST", "/api/workflows/{name}/duplicate"), 201),
+    (("GET", "/api/workflows/{name}/export"), 200), (("POST", "/api/workflow-import/check"), 200),
+    (("POST", "/api/workflow-import"), 201),
+], ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else str(v))
+def test_akcje_na_workflow_odpowiadaja_uzgodnionym_kodem(klucz, kod):
+    assert (TRASY[klucz].status_code or 200) == kod
+
+
+@pytest.mark.parametrize(("klucz", "pola"), [
+    (("POST", "/api/workflows/{name}/duplicate"), {"name": {S}}),
+    (("GET", "/api/workflows/{name}/export"), {"name": {S}, "tresc": {S}, "skille": {"array"}}),
+    (("POST", "/api/workflow-import/check"), {"braki": {"array"}}),
+    (("POST", "/api/workflow-import"), {"name": {S}}),
+], ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else "pola")
+def test_odpowiedzi_akcji_na_workflow_maja_dokladnie_uzgodnione_pola(schemat, klucz, pola):
+    odpowiedz = _operacja(schemat, klucz)["responses"][str(TRASY[klucz].status_code or 200)]
+    model = _rozwin(schemat, _tresc_json(odpowiedz))
+    assert set(model["properties"]) == set(model["required"]) == set(pola)
+    assert {p: _typy(schemat, model["properties"][p]) for p in pola} == pola
+
+
+@pytest.mark.parametrize(("klucz", "lista", "pola"), [
+    (("GET", "/api/workflows/{name}/export"), "skille", {"id": {S}, "nazwa": {S}}),
+    (("POST", "/api/workflow-import/check"), "braki", {"id": {S}, "nazwa": {S}, "globalny": {B}}),
+], ids=["skille_eksportu", "braki_importu"])
+def test_wpisy_list_eksportu_i_brakow_maja_dokladnie_uzgodnione_pola(schemat, klucz, lista, pola):
+    model = _rozwin(schemat, _tresc_json(_operacja(schemat, klucz)["responses"]["200"]))
+    wpis = _rozwin(schemat, model["properties"][lista]["items"])
+    assert set(wpis["properties"]) == set(wpis["required"]) == set(pola)
+    assert {p: _typy(schemat, wpis["properties"][p]) for p in pola} == pola
+
+
+def test_cialo_duplikatu_to_tylko_wymagana_nowa_nazwa(schemat):
+    model = _model_ciala(schemat, ("POST", "/api/workflows/{name}/duplicate"))
+    assert set(model["properties"]) == set(model["required"]) == {"new_name"}
+    assert model["additionalProperties"] is False
+
+
+@pytest.mark.parametrize("klucz", [
+    ("POST", "/api/workflow-import/check"), ("POST", "/api/workflow-import"),
+], ids=["sprawdzenie", "zapis"])
+def test_cialo_importu_zabrania_obcych_pol_i_ma_limity_tresci_listy_i_napisow(schemat, klucz):
+    model = _model_ciala(schemat, klucz)
+    assert set(model["properties"]) == {"name", "tresc", "skille"}
+    assert {"name", "tresc"} <= set(model["required"])
+    assert model["additionalProperties"] is False
+    assert model["properties"]["tresc"]["maxLength"] == 131072
+    skille = model["properties"]["skille"]
+    assert skille["maxItems"] > 0
+    wpis = _rozwin(schemat, skille["items"])
+    assert wpis["additionalProperties"] is False
+    assert all(wpis["properties"][p]["maxLength"] > 0 for p in ("id", "nazwa"))
 
 
 def test_model_katalogu_po_odswiezeniu_ma_pole_pominiete_a_sam_katalog_nie(schemat):

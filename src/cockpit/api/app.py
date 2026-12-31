@@ -44,6 +44,7 @@ from . import bus, konta, runnery, ustawienia
 from .bledy import zarejestruj_obsluge_bledow
 from .schematy import (
     Artefakt,
+    BrakiImportu,
     CapabilitiesProjektu,
     DecyzjaIn,
     DecyzjaOdbioru,
@@ -51,13 +52,17 @@ from .schematy import (
     DecyzjaPrzyjeta,
     DiffRunu,
     DowodyRunu,
+    DuplikatIn,
+    EksportWorkflowu,
     EventIn,
+    ImportWorkflowuIn,
     Katalog,
     KatalogOdswiezony,
     KrokGrafu,
     KrokRunu,
     ListaPlikow,
     ListaSkilli,
+    NazwaWorkflowu,
     NowySkill,
     OdpowiedzWalidacji,
     OdpowiedzZapisuStruktury,
@@ -927,6 +932,80 @@ async def zapisz_strukture_workflow(
     return await workflowy_api.zapisz_strukture(
         s, k.tenant_id, project, name, dane["kroki"], dane["pozycje"], dane["wersja"],
         bus.connected_runner_ids(), bus.zapytaj)
+
+
+async def usun_workflow(
+    name: str,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Response:
+    dostep.wymagaj(k, Uprawnienie.edycja_definicji)
+    await workflowy_api.usun(
+        s, k.tenant_id, project, name, bus.connected_runner_ids(), bus.zapytaj)
+    return Response(status_code=204)
+
+
+# `add_api_route` jak przy skillach (check_layers)
+app.add_api_route(
+    "/api/workflows/{name}", usun_workflow, methods=["DELETE"], status_code=204,
+    response_model=None, responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+
+
+@app.post("/api/workflows/{name}/duplicate", response_model=NazwaWorkflowu, status_code=201,
+          responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def duplikuj_workflow(
+    name: str,
+    body: DuplikatIn,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.edycja_definicji)
+    return NazwaWorkflowu(name=await workflowy_api.duplikuj(
+        s, k.tenant_id, project, name, body.new_name,
+        bus.connected_runner_ids(), bus.zapytaj))
+
+
+@app.get("/api/workflows/{name}/export", response_model=EksportWorkflowu,
+         responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def eksportuj_workflow(
+    name: str,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.podglad)
+    return await workflowy_api.eksportuj(
+        s, k.tenant_id, project, name, bus.connected_runner_ids(), bus.zapytaj)
+
+
+@app.post("/api/workflow-import/check", response_model=BrakiImportu,
+          responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def sprawdz_import_workflow(
+    body: ImportWorkflowuIn,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.edycja_definicji)
+    return await workflowy_api.braki_importu(
+        s, k.tenant_id, project, body.name, body.tresc,
+        [x.model_dump() for x in body.skille], bus.connected_runner_ids(), bus.zapytaj)
+
+
+@app.post("/api/workflow-import", response_model=NazwaWorkflowu, status_code=201,
+          responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def importuj_workflow(
+    body: ImportWorkflowuIn,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.edycja_definicji)
+    return NazwaWorkflowu(name=await workflowy_api.importuj(
+        s, k.tenant_id, project, body.name, body.tresc,
+        bus.connected_runner_ids(), bus.zapytaj))
 
 
 @app.post("/api/workflows/{name}/run", response_model=RunUtworzony,

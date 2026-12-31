@@ -9,11 +9,12 @@ Kontrakt z frontem:
   z nazwami dostepnymi jak w funkcjach nizej; napisy to stale tego modulu;
 - po wyborze z kafelka okno uruchomienia pokazuje "Wybrany workflow: <nazwa>".
 
-Eksport, import i usuwanie nie maja API: sprawdzamy tylko, ze sa wylaczone i opisane.
-To NIE jest pokrycie AC4 ani AC5 z ticketu.
+Eksport, import, duplikat i usuniecie (HAR-282): okna to panele boczne (`dialog` o nazwie jak
+tytul), blad akcji to element `alert`, a skutek sprawdzamy w plikach repozytorium.
 """
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -75,7 +76,7 @@ BEZ_POWODU = "Nie udało się pobrać powodu blokady."
 NAPRAW = "Napraw w Builderze"
 BLEDY_ZNIKLY = "Walidacja nie zwraca już błędów. Odśwież listę."
 BEZ_TICKETU = "Podaj ticket, aby uruchomić wybrany workflow."
-BRAK_API = "Eksport, import, duplikowanie i usuwanie są niedostępne: brakuje API."
+ZAJETA_NAZWA = "plik o tej nazwie juz istnieje"
 BLAD_LISTY = "Nie udało się pobrać listy workflow"
 LISTA_PUSTA = "W tym projekcie nie ma workflow."
 LISTA_BEZ_PROJEKTU = "Wybierz projekt, aby zobaczyć workflow."
@@ -251,21 +252,265 @@ def test_gdy_walidacja_nie_zwraca_juz_bledow_kafelek_prosi_o_odswiezenie_listy(k
     expect(_uruchom_z_kafelka(page, ZEPSUTY)).to_be_disabled()
 
 
-def test_akcje_bez_api_sa_widoczne_wylaczone_i_wyjasnione(kokpit):
+# --------------------------------------------- eksport, import, duplikat, usuniecie (HAR-282)
+
+def _plik_wf(repo: Path, nazwa: str) -> Path:
+    return repo / ".cockpit" / "workflows" / f"{nazwa}.yaml"
+
+
+def _skill(baza: Path, nazwa: str) -> None:
+    plik = baza / ".cockpit" / "skills" / nazwa / "SKILL.md"
+    plik.parent.mkdir(parents=True)
+    plik.write_text(f"---\nid: {nazwa}\nname: {nazwa}\nrole: author\n---\nBrief.\n")
+
+
+def _panel(page, tytul: str):
+    return page.get_by_role("dialog", name=tytul, exact=True)
+
+
+def _przycisk(obszar, nazwa: str):
+    return obszar.get_by_role("button", name=nazwa, exact=True)
+
+
+def _akcja(page, akcja: str, nazwa: str) -> None:
+    _przycisk(_kafelek(page, nazwa), f"{akcja} workflow {nazwa}").click(timeout=LIMIT_MS)
+
+
+def _alert(page, tekst: str):
+    return page.get_by_role("alert").filter(has_text=tekst)
+
+
+def _zapytania(page, metoda: str, fragment: str) -> list[str]:
+    """Adresy zadan `metoda` wyslanych od teraz, ktorych URL zawiera `fragment`."""
+    wyslane: list[str] = []
+    page.on("request", lambda z: wyslane.append(z.url)
+            if z.method == metoda and fragment in z.url else None)
+    return wyslane
+
+
+def _otworz_import(page):
+    _przycisk(_lista(page), "Importuj workflow").click(timeout=LIMIT_MS)
+    panel = _panel(page, "Import workflow")
+    expect(panel).to_be_visible(timeout=LIMIT_MS)
+    return panel
+
+
+def _plik_eksportu(nazwa: str, tresc: str, skille=()) -> dict:
+    cialo = json.dumps({"name": nazwa, "tresc": tresc, "skille": list(skille)})
+    return {"name": f"{nazwa}.workflow.json", "mimeType": "application/json",
+            "buffer": cialo.encode()}
+
+
+def test_eksport_i_import_w_drugim_projekcie_pokazuje_braki_i_zapisuje_dopiero_po_potwierdzeniu(
+    kokpit, tmp_path
+):
+    page = kokpit.page
+    nazwa = "przenoszony"
+    zrodlo = _plik_wf(kokpit.repo, nazwa)
+    zrodlo.write_text(
+        f"# komentarz\nname: {nazwa}\nsteps:\n"
+        "  a: {skill: tylko-zrodlo}\n  b: {skill: wspolny}\n  c: {skill: nigdzie}\n"
+        "  d: {skill: w-obu}\n")
+    for skill, baza in (("tylko-zrodlo", kokpit.repo), ("w-obu", kokpit.repo),
+                        ("w-obu", kokpit.repo_drugie), ("wspolny", tmp_path / "runner" / "dom")):
+        _skill(baza, skill)
+    _zasiej_projekt(kokpit.repo_drugie, NAZWA_DRUGIEGO_PROJEKTU)
+    page.reload()
+    _wybor_projektu(page).select_option(label=NAZWA_PROJEKTU, timeout=LIMIT_MS)
+
+    with page.expect_download(timeout=LIMIT_MS) as pobranie:
+        _akcja(page, "Eksportuj", nazwa)
+    assert pobranie.value.suggested_filename == f"{nazwa}.workflow.json"
+    eksport = tmp_path / f"{nazwa}.workflow.json"
+    pobranie.value.save_as(eksport)
+    dane = json.loads(eksport.read_text())
+    assert set(dane) == {"name", "tresc", "skille"}
+    assert (dane["name"], dane["tresc"]) == (nazwa, zrodlo.read_text())
+    assert "Brief." not in eksport.read_text() and "SKILL.md" not in eksport.read_text()
+
+    _wybor_projektu(page).select_option(label=NAZWA_DRUGIEGO_PROJEKTU)
+    expect(_kafelek(page, WORKFLOW_DRUGIEGO)).to_be_visible(timeout=LIMIT_MS)
+    cel = _plik_wf(kokpit.repo_drugie, nazwa)
+    panel = _otworz_import(page)
+    panel.get_by_label("Plik eksportu").set_input_files(eksport)
+    expect(panel.get_by_label("Nazwa w projekcie")).to_have_value(nazwa, timeout=LIMIT_MS)
+    expect(_przycisk(panel, "Zapisz w projekcie")).to_have_count(0)
+    _przycisk(panel, "Sprawdź braki").click()
+
+    expect(panel.get_by_text("Brakujące skille")).to_be_visible(timeout=LIMIT_MS)
+    expect(panel.get_by_text(
+        "wspolny: jest w rejestrze globalnym — można skopiować do .cockpit/skills projektu",
+        exact=True)).to_be_visible()
+    for skill in ("nigdzie", "tylko-zrodlo"):
+        expect(panel.get_by_text(f"{skill}: nie ma go nigdzie", exact=True)).to_be_visible()
+    expect(panel).not_to_contain_text("w-obu")
+    expect(panel.get_by_role("listitem").filter(has_text="nigdzie:")).not_to_contain_text("skopiować")
+    assert not cel.exists(), "sprawdzenie brakow nie moze niczego zapisac"
+
+    _przycisk(panel, "Zapisz w projekcie").click()
+
+    expect(_kafelek(page, nazwa)).to_be_visible(timeout=LIMIT_MS)
+    assert cel.read_bytes() == zrodlo.read_bytes()
+
+
+def test_zmiana_nazwy_albo_pliku_kasuje_wynik_sprawdzenia_brakow(kokpit):
     page = kokpit.page
     page.reload()
+    panel = _otworz_import(page)
+    bez_skilli = "steps:\n  sprawdz: {system: check, capability: smoke}\n"
+    komplet = panel.get_by_text(
+        "Projekt ma wszystkie skille, do których odwołuje się workflow.", exact=True)
+    zapisz = _przycisk(panel, "Zapisz w projekcie")
 
-    kafelek = _kafelek(page, WORKFLOW)
-    expect(kafelek).to_be_visible(timeout=LIMIT_MS)
-    przyciski = [
-        _lista(page).get_by_role("button", name="Importuj workflow", exact=True),
-        *(kafelek.get_by_role("button", name=f"{akcja} workflow {WORKFLOW}", exact=True)
-          for akcja in ("Eksportuj", "Duplikuj", "Usuń")),
-    ]
-    for przycisk in przyciski:
-        expect(przycisk).to_be_visible()
-        expect(przycisk).to_be_disabled()
-    expect(_lista(page).get_by_text(BRAK_API)).to_be_visible()
+    panel.get_by_label("Plik eksportu").set_input_files(_plik_eksportu("pierwszy", bez_skilli))
+    _przycisk(panel, "Sprawdź braki").click(timeout=LIMIT_MS)
+    expect(komplet).to_be_visible(timeout=LIMIT_MS)
+    expect(zapisz).to_be_visible()
+    panel.get_by_label("Nazwa w projekcie").fill("inna")
+    expect(zapisz).to_have_count(0)
+    expect(komplet).to_have_count(0)
+
+    _przycisk(panel, "Sprawdź braki").click()
+    expect(zapisz).to_be_visible(timeout=LIMIT_MS)
+    panel.get_by_label("Plik eksportu").set_input_files(_plik_eksportu("drugi", bez_skilli))
+    expect(zapisz).to_have_count(0)
+    expect(komplet).to_have_count(0)
+
+    _przycisk(panel, "Anuluj").click()
+    expect(panel).to_be_hidden(timeout=LIMIT_MS)
+    for nazwa in ("pierwszy", "inna", "drugi"):
+        assert not _plik_wf(kokpit.repo, nazwa).exists()
+
+
+@pytest.mark.parametrize("zawartosc", [
+    b"to nie json", b"[]", b'{"name": 1, "tresc": "x", "skille": []}',
+    b'{"name": "x", "skille": []}',
+], ids=["nie_json", "lista", "nazwa_liczba", "brak_tresci"])
+def test_plik_ktory_nie_jest_eksportem_daje_blad_bez_zadnego_zapytania(kokpit, zawartosc):
+    page = kokpit.page
+    page.reload()
+    wyslane = _zapytania(page, "POST", "/api/workflow-import")
+    panel = _otworz_import(page)
+
+    panel.get_by_label("Plik eksportu").set_input_files(
+        {"name": "x.workflow.json", "mimeType": "application/json", "buffer": zawartosc})
+
+    expect(_alert(page, "To nie jest plik eksportu workflow.")).to_be_visible(timeout=LIMIT_MS)
+    expect(_przycisk(panel, "Zapisz w projekcie")).to_have_count(0)
+    assert wyslane == []
+
+
+def test_import_pod_zajeta_nazwe_pokazuje_powod_a_plik_zostaje_bajt_w_bajt(kokpit):
+    page = kokpit.page
+    page.reload()
+    przed = _plik_wf(kokpit.repo, WORKFLOW).read_bytes()
+    panel = _otworz_import(page)
+    panel.get_by_label("Plik eksportu").set_input_files(
+        _plik_eksportu(WORKFLOW, "steps:\n  inny: {system: check, capability: smoke}\n"))
+    _przycisk(panel, "Sprawdź braki").click(timeout=LIMIT_MS)
+
+    _przycisk(panel, "Zapisz w projekcie").click(timeout=LIMIT_MS)
+
+    expect(_alert(page, ZAJETA_NAZWA)).to_be_visible(timeout=LIMIT_MS)
+    assert _plik_wf(kokpit.repo, WORKFLOW).read_bytes() == przed
+
+
+def test_duplikat_tworzy_kopie_pod_nowa_nazwa_a_anulowanie_i_zajeta_nazwa_niczego(kokpit):
+    page = kokpit.page
+    page.reload()
+    oryginal = _plik_wf(kokpit.repo, WORKFLOW)
+    przed = oryginal.read_bytes()
+    tytul = f"Duplikuj workflow {WORKFLOW}"
+
+    _akcja(page, "Duplikuj", WORKFLOW)
+    _panel(page, tytul).get_by_label("Nazwa kopii").fill("niechciana")
+    _przycisk(_panel(page, tytul), "Anuluj").click()
+    expect(_panel(page, tytul)).to_be_hidden(timeout=LIMIT_MS)
+    assert not _plik_wf(kokpit.repo, "niechciana").exists()
+
+    _akcja(page, "Duplikuj", WORKFLOW)
+    _panel(page, tytul).get_by_label("Nazwa kopii").fill(WORKFLOW)
+    _przycisk(_panel(page, tytul), "Utwórz kopię").click()
+    expect(_alert(page, ZAJETA_NAZWA)).to_be_visible(timeout=LIMIT_MS)
+    assert oryginal.read_bytes() == przed
+
+    _panel(page, tytul).get_by_label("Nazwa kopii").fill("kopia")
+    _przycisk(_panel(page, tytul), "Utwórz kopię").click()
+    expect(_kafelek(page, "kopia")).to_be_visible(timeout=LIMIT_MS)
+    assert _plik_wf(kokpit.repo, "kopia").read_text() == oryginal.read_text().replace(
+        f"name: {WORKFLOW}", 'name: "kopia"')
+    assert oryginal.read_bytes() == przed
+
+
+def test_usuniecie_workflow_wymaga_potwierdzenia(kokpit):
+    page = kokpit.page
+    page.reload()
+    plik = _plik_wf(kokpit.repo, WORKFLOW)
+    wyslane = _zapytania(page, "DELETE", "/api/workflows/")
+    tytul = f"Usunąć workflow {WORKFLOW}?"
+
+    _akcja(page, "Usuń", WORKFLOW)
+    panel = _panel(page, tytul)
+    expect(panel).to_contain_text(
+        f"Plik .cockpit/workflows/{WORKFLOW}.yaml zostanie skasowany z repozytorium. "
+        "Niezacommitowanych zmian nie da się odzyskać.", timeout=LIMIT_MS)
+    _przycisk(panel, "Anuluj").click()
+    expect(panel).to_be_hidden(timeout=LIMIT_MS)
+    assert plik.exists()
+    assert wyslane == []
+
+    _akcja(page, "Usuń", WORKFLOW)
+    _przycisk(_panel(page, tytul), "Usuń plik").click()
+
+    expect(_lista(page)).to_contain_text(LISTA_PUSTA, timeout=LIMIT_MS)
+    assert not plik.exists()
+
+
+@pytest.mark.parametrize(("cialo", "napis"), [
+    ({"detail": "odmowa z kokpitu"}, "odmowa z kokpitu"),
+    ({"detail": [{"msg": "x"}]}, "błąd 500"),
+], ids=["opis", "opis_nie_jest_napisem"])
+def test_nieudana_akcja_na_workflow_pokazuje_powod_w_komunikacie_bledu(kokpit, cialo, napis):
+    page = kokpit.page
+    page.reload()
+    page.route(re.compile(r"/api/workflows/[^/]+\?"),
+               lambda r: r.fulfill(status=500, json=cialo) if r.request.method == "DELETE"
+               else r.continue_())
+
+    _akcja(page, "Usuń", WORKFLOW)
+    _przycisk(_panel(page, f"Usunąć workflow {WORKFLOW}?"), "Usuń plik").click()
+
+    expect(_alert(page, napis)).to_be_visible(timeout=LIMIT_MS)
+    assert _plik_wf(kokpit.repo, WORKFLOW).exists()
+
+
+def test_import_jest_dostepny_tylko_z_wybranym_projektem_i_runnerem_online(kokpit):
+    page = kokpit.page
+    _zasiej_projekt(kokpit.repo_drugie, NAZWA_DRUGIEGO_PROJEKTU)
+    page.reload()
+    przycisk = _przycisk(_lista(page), "Importuj workflow")
+    expect(_lista(page)).to_contain_text(LISTA_BEZ_PROJEKTU, timeout=LIMIT_MS)
+    expect(przycisk).to_be_disabled()
+
+    _wybor_projektu(page).select_option(label=NAZWA_PROJEKTU)
+    expect(przycisk).to_be_enabled(timeout=LIMIT_MS)
+
+    page.route(RUNNERY, lambda r: r.fulfill(json=[]))
+    expect(_lista(page)).to_contain_text(LISTA_OFFLINE, timeout=LIMIT_SONDY_MS)
+    expect(przycisk).to_be_disabled()
+
+
+def test_workflow_ze_zla_nazwa_pliku_pokazuje_dlaczego_nie_ma_powodu_blokady(kokpit):
+    page = kokpit.page
+    zla = "zla nazwa"
+    _zapisz_workflow(kokpit.repo, zla, YAML_ZEPSUTY)
+    page.reload()
+
+    kafelek = _kafelek(page, zla)
+    expect(kafelek).to_contain_text(
+        "nazwa workflow musi byc nazwa pliku", timeout=LIMIT_MS)
+    expect(kafelek).not_to_contain_text(BEZ_POWODU)
+    expect(_uruchom_z_kafelka(page, zla)).to_be_disabled()
 
 
 # ---------------------------------------------------------------------------- stan runu
