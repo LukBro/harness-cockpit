@@ -1315,6 +1315,30 @@ async def test_zmiana_pliku_ktorego_nie_da_sie_zapisac_to_422_z_prosba_o_reczna_
     assert _tekst(swiat.plik) == tresc
 
 
+async def test_zmiana_pliku_z_liczba_z_dodatnim_wykladnikiem_to_422_z_prosba_o_reczna_zmiane(swiat):
+    tresc = "stack: +0.e+1\ncapabilities:\n  test: pytest -q\n"
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _patch(swiat, klient, {"test": "pytest"})
+
+    assert (odp.status_code, odp.json()) == (422, {"detail": KOMUNIKAT_NIE_DA_SIE_ZAPISAC})
+    assert swiat.runner.typy() == ["read_file"]
+    assert _tekst(swiat.plik) == tresc
+
+
+async def test_usuniecie_komendy_wspoldzielonej_z_inna_sekcja_to_422_z_prosba_o_reczna_zmiane(swiat):
+    tresc = "capabilities: &c {test: ls}\nx: {<<: *c}\n"
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _patch(swiat, klient, {"test": ""})
+
+    assert (odp.status_code, odp.json()) == (422, {"detail": KOMUNIKAT_NIE_DA_SIE_ZAPISAC})
+    assert swiat.runner.typy() == ["read_file"]
+    assert _tekst(swiat.plik) == tresc
+
+
 async def test_odczyt_capabilities_przy_runnerze_projektu_offline_to_blad_offline_bez_pytania_innego(
     swiat, plik_projektu,
 ):

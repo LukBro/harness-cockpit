@@ -352,8 +352,11 @@ async def test_projekt_bez_komend_ma_jeden_niesprawdzony_warunek_o_komendach(zdr
         r'capabilities: {"\ud800": ls}',
         r'stack: ["\ud800"]',
     )],
+    lambda plik: plik.write_text(
+        "stack: +0.e+1\ncapabilities:\n  test: 'true'\n", encoding="utf-8"),
 ], ids=["brak_pliku", "zly_yaml", "yaml_odwolujacy_sie_do_siebie", *ZLE_TAGI_IDS,
-        "surogat_w_komendzie", "surogat_w_nazwie", "surogat_w_stosie"])
+        "surogat_w_komendzie", "surogat_w_nazwie", "surogat_w_stosie",
+        "liczba_z_plusem_i_dodatnim_wykladnikiem"])
 async def test_brak_albo_zepsuty_project_yaml_to_niesprawdzone_komendy_a_nie_blad_listy(
     zdrowy, zepsuj,
 ):
@@ -462,9 +465,11 @@ async def test_skill_ze_zlym_tagiem_yaml_w_naglowku_to_skille_niesprawdzone_a_ni
     f"id: zly\nname: zly\nrole: {LICZBA_NIE_DO_ZAPISANIA}",
     f"id: {LICZBA_NIE_DO_ZAPISANIA}\nname: zly\nrole: author",
     f"id: zly\nname: zly\nrole: author\nneeds: [{LICZBA_NIE_DO_ZAPISANIA}]",
+    f"id: zly\nname: zly\nrole: author\nverdict:\n  ? {LICZBA_NIE_DO_ZAPISANIA}\n  : x",
 ], ids=["rola_wskazuje_na_naglowek", "id_wskazuje_na_naglowek", "wymagania_wskazuja_na_naglowek",
         "tier_wskazuje_na_naglowek", "rola_to_liczba_nie_do_zapisania",
-        "id_to_liczba_nie_do_zapisania", "wymaganie_to_liczba_nie_do_zapisania"])
+        "id_to_liczba_nie_do_zapisania", "wymaganie_to_liczba_nie_do_zapisania",
+        "klucz_werdyktu_to_liczba_nie_do_zapisania"])
 async def test_naglowek_skilla_ktorego_nie_da_sie_odczytac_to_skille_niesprawdzone_a_nie_blad_listy(
     zdrowy, naglowek,
 ):

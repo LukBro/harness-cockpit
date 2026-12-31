@@ -200,19 +200,20 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
     if "capabilities" not in mapa and any(zmiany.values()):
         mapa["capabilities"] = CommentedMap()
     capabilities = _sekcja_capabilities(mapa)
-    for nazwa, komenda in zmiany.items():
-        if komenda:
-            capabilities[nazwa] = komenda
-        else:
-            capabilities.pop(nazwa, None)
-    po_zmianie = _poprawne_capabilities(mapa)
     wyjscie = io.StringIO()
     try:
+        for nazwa, komenda in zmiany.items():
+            if komenda:
+                capabilities[nazwa] = komenda
+            else:
+                capabilities.pop(nazwa, None)
+        po_zmianie = _poprawne_capabilities(mapa)
         y.dump(mapa, wyjscie)
     except RecursionError:
         raise BlednyProjekt(_ZA_GLEBOKO) from None
     except (YAMLError, *_BLEDY_WARTOSCI):
-        # ruamel wczytuje, ale nie umie zapisac (np. `+0.e1`, `-0e3`)
+        # ruamel wczytuje, ale nie umie zapisac (np. `+0.e1`, `-0e3`) albo usunac klucza
+        # wspoldzielonego przez `<<: *kotwica` (KeyError)
         raise BlednyProjekt("nie da sie zapisac pliku projektu: zmien go recznie") from None
     return wyjscie.getvalue(), po_zmianie
 
