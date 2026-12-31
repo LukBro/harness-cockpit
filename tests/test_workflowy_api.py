@@ -3137,6 +3137,44 @@ async def test_eksport_nie_zawiera_tresci_skilli_sciezek_ani_ich_problemow(swiat
         assert zakazane not in odp.text, zakazane
 
 
+async def test_eksport_skilla_dodanego_po_odswiezeniu_katalogu_oddaje_jego_nazwe(swiat):
+    _zapisz_wf_na_dysku(swiat, "x", _wf_ze_skillami("ocen-plan"))
+    klient = await _klient_z_katalogiem(swiat)
+    _skill(swiat.korzen, PODKATALOG, "ocen-plan", name="Oceń plan")
+
+    odp = await _eksportuj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 200, odp.text
+    assert odp.json()["skille"] == [{"id": "ocen-plan", "nazwa": "Oceń plan"}]
+
+
+@pytest.mark.parametrize("skill", ["123", "false", "2024-01-01", "[a]", "{a: b}"],
+                         ids=["liczba", "falsz", "data", "lista", "mapa"])
+@pytest.mark.parametrize("rodzaj", ["eksport", "sprawdzenie_importu"])
+async def test_skill_kroku_ktory_nie_jest_napisem_to_422_z_nazwa_kroku_a_nie_cichy_brak(
+    swiat, rodzaj, skill,
+):
+    tresc = _wf_ze_skillami("planner", skill)
+    _zapisz_wf_na_dysku(swiat, "x", tresc)
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await (_eksportuj(klient, "x", swiat.projekt_a) if rodzaj == "eksport"
+                 else _sprawdz_import(klient, swiat.projekt_a, "w", tresc))
+
+    assert (odp.status_code, odp.json()) == (
+        422, {"detail": "krok 'k1': pole skill musi byc napisem"})
+
+
+async def test_krok_z_pustym_polem_skill_nie_jest_odwolaniem_do_skilla(swiat):
+    klient, _ = await _swiat_z_plikiem(
+        swiat, "name: x\nsteps:\n  a:\n    skill:\n    system: check\n    capability: smoke\n")
+
+    odp = await _eksportuj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 200, odp.text
+    assert odp.json()["skille"] == []
+
+
 async def test_eksport_workflow_ktorego_nie_ma_to_409(swiat):
     klient = await _klient_z_katalogiem(swiat)
 
@@ -3176,14 +3214,17 @@ async def test_braki_odrozniaja_skill_z_rejestru_globalnego_od_tego_ktorego_nie_
         klient, swiat.projekt_a, "w",
         _wf_ze_skillami("w-repo", "nadpisany", "globalny", "zepsuty", "nigdzie", "znika"),
         [{"id": "globalny", "nazwa": "Globalny z eksportu"},
+         {"id": "nigdzie", "nazwa": "Nigdzie z eksportu"},
+         {"id": "zepsuty", "nazwa": "Zepsuty z eksportu"},
          {"id": "spoza-tresci", "nazwa": "Nieuzywany"}])
 
     assert odp.status_code == 200, odp.text
     assert set(odp.json()) == {"braki"}
+    # nazwa z zywego katalogu, gdy skill jest tam bez problemu; potem z eksportu, na koncu id
     assert sorted(odp.json()["braki"], key=lambda b: b["id"]) == [
-        {"id": "globalny", "nazwa": "Globalny z eksportu", "globalny": True},
-        {"id": "nigdzie", "nazwa": "nigdzie", "globalny": False},
-        {"id": "zepsuty", "nazwa": "zepsuty", "globalny": False},
+        {"id": "globalny", "nazwa": "Skill globalny", "globalny": True},
+        {"id": "nigdzie", "nazwa": "Nigdzie z eksportu", "globalny": False},
+        {"id": "zepsuty", "nazwa": "Zepsuty z eksportu", "globalny": False},
         {"id": "znika", "nazwa": "znika", "globalny": False}]
     assert _drzewo(swiat) == przed
     assert not ZAPISY_U_RUNNERA & set(_typy_wywolan(swiat))
@@ -3215,6 +3256,28 @@ async def test_braki_dla_projektu_poza_zakresem_runnera_to_403_a_nie_brak_wszyst
     odp = await _sprawdz_import(klient, projekt.id, "w", WF_POPRAWNY)
 
     assert (odp.status_code, odp.json()) == (403, {"detail": KOMUNIKAT_POZA_ZAKRESEM})
+
+
+@pytest.mark.parametrize("frontmatter", [
+    "id: zly\nname: zly\nrole: author\nx: !!bool x\n",
+    f"id: {LICZBA_NIE_DO_ZAPISANIA}\nname: zly\nrole: author\n",
+], ids=["zly_znacznik", "liczba_nie_do_zapisania"])
+@pytest.mark.parametrize("rodzaj", ["eksport", "sprawdzenie_importu"])
+async def test_skill_z_niepoprawna_wartoscia_yaml_to_409_z_opisem_a_nie_awaria(
+        swiat, rodzaj, frontmatter):
+    _zapisz_wf_na_dysku(swiat, "x", WF_POPRAWNY)
+    klient = await _klient_z_katalogiem(swiat)
+    # po odswiezeniu katalogu: samo odswiezenie nie tlumaczy tego bledu
+    plik = swiat.korzen / PODKATALOG / "zly" / "SKILL.md"
+    plik.parent.mkdir(parents=True)
+    plik.write_text(f"---\n{frontmatter}---\nBrief.\n")
+
+    odp = await _wywolaj_akcje(klient, rodzaj, swiat.projekt_a)
+
+    assert (odp.status_code, odp.json()) == (
+        409, {"detail": "katalog runnera zawiera plik z niepoprawnym YAML"})
+    assert not _plik_wf(swiat, "kopia").exists()
+    assert not ZAPISY_U_RUNNERA & set(_typy_wywolan(swiat))
 
 
 # --- import: zapis --------------------------------------------------------------------------

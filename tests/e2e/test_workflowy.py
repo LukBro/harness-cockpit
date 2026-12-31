@@ -258,10 +258,12 @@ def _plik_wf(repo: Path, nazwa: str) -> Path:
     return repo / ".cockpit" / "workflows" / f"{nazwa}.yaml"
 
 
-def _skill(baza: Path, nazwa: str) -> None:
-    plik = baza / ".cockpit" / "skills" / nazwa / "SKILL.md"
+def _skill(baza: Path, skill_id: str, nazwa: str | None = None) -> None:
+    plik = baza / ".cockpit" / "skills" / skill_id / "SKILL.md"
     plik.parent.mkdir(parents=True)
-    plik.write_text(f"---\nid: {nazwa}\nname: {nazwa}\nrole: author\n---\nBrief.\n")
+    plik.write_text(
+        f"---\nid: {skill_id}\nname: {nazwa or skill_id}\nrole: author\n---\nBrief.\n",
+        encoding="utf-8")
 
 
 def _panel(page, tytul: str):
@@ -309,11 +311,12 @@ def test_eksport_i_import_w_drugim_projekcie_pokazuje_braki_i_zapisuje_dopiero_p
     zrodlo = _plik_wf(kokpit.repo, nazwa)
     zrodlo.write_text(
         f"# komentarz\nname: {nazwa}\nsteps:\n"
-        "  a: {skill: tylko-zrodlo}\n  b: {skill: wspolny}\n  c: {skill: nigdzie}\n"
+        "  a: {skill: tylko-zrodlo}\n  b: {skill: ocen-plan}\n  c: {skill: nigdzie}\n"
         "  d: {skill: w-obu}\n")
     for skill, baza in (("tylko-zrodlo", kokpit.repo), ("w-obu", kokpit.repo),
-                        ("w-obu", kokpit.repo_drugie), ("wspolny", tmp_path / "runner" / "dom")):
+                        ("w-obu", kokpit.repo_drugie)):
         _skill(baza, skill)
+    _skill(tmp_path / "runner" / "dom", "ocen-plan", "Oceń plan")
     _zasiej_projekt(kokpit.repo_drugie, NAZWA_DRUGIEGO_PROJEKTU)
     page.reload()
     _wybor_projektu(page).select_option(label=NAZWA_PROJEKTU, timeout=LIMIT_MS)
@@ -327,6 +330,7 @@ def test_eksport_i_import_w_drugim_projekcie_pokazuje_braki_i_zapisuje_dopiero_p
     assert set(dane) == {"name", "tresc", "skille"}
     assert (dane["name"], dane["tresc"]) == (nazwa, zrodlo.read_text())
     assert "Brief." not in eksport.read_text() and "SKILL.md" not in eksport.read_text()
+    assert {"id": "ocen-plan", "nazwa": "Oceń plan"} in dane["skille"]
 
     _wybor_projektu(page).select_option(label=NAZWA_DRUGIEGO_PROJEKTU)
     expect(_kafelek(page, WORKFLOW_DRUGIEGO)).to_be_visible(timeout=LIMIT_MS)
@@ -339,7 +343,7 @@ def test_eksport_i_import_w_drugim_projekcie_pokazuje_braki_i_zapisuje_dopiero_p
 
     expect(panel.get_by_text("Brakujące skille")).to_be_visible(timeout=LIMIT_MS)
     expect(panel.get_by_text(
-        "wspolny: jest w rejestrze globalnym — można skopiować do .cockpit/skills projektu",
+        "Oceń plan: jest w rejestrze globalnym — można skopiować do .cockpit/skills projektu",
         exact=True)).to_be_visible()
     for skill in ("nigdzie", "tylko-zrodlo"):
         expect(panel.get_by_text(f"{skill}: nie ma go nigdzie", exact=True)).to_be_visible()

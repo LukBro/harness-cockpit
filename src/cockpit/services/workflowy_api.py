@@ -434,10 +434,34 @@ def _z_nazwa(tekst: str, nazwa: str) -> str:
 
 
 def _odwolania_do_skilli(workflow: Workflow) -> list[str]:
-    """Id skilli z surowej mapy `steps` (takze z krokow niepoprawnych), bez powtorzen."""
-    return list(dict.fromkeys(
-        str(k["skill"]) for k in workflow._mapa["steps"].values()
-        if isinstance(k, dict) and isinstance(k.get("skill"), str)))
+    """Id skilli z surowej mapy `steps` (takze z krokow niepoprawnych), bez powtorzen.
+
+    `skill` inny niz napis to NiespojneDane: pominiety dalby niepelna liste udajaca komplet."""
+    odwolania: dict[str, None] = {}
+    for id_kroku, krok in workflow._mapa["steps"].items():
+        if not isinstance(krok, dict) or krok.get("skill") is None:
+            continue
+        if not isinstance(krok["skill"], str):
+            # repr: samotny surogat w nazwie kroku nie zakodowalby sie w odpowiedzi
+            raise NiespojneDane(f"krok {str(id_kroku)!r}: pole skill musi byc napisem")
+        odwolania[str(krok["skill"])] = None
+    return list(odwolania)
+
+
+async def _skille_na_zywo(
+    s: AsyncSession, tenant_id: str, projekt: Project, polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict[str, dict]:
+    """Skille projektu (id -> pola) z zywej odpowiedzi runnera, nie z cache."""
+    _, wpis = await _katalog_runnera(s, tenant_id, projekt, polaczone, wyslij)
+    if wpis is None:   # brak dowodu, nie "brakuje wszystkiego"
+        raise PlikPozaZakresem("sciezka poza zakresem runnera")
+    katalog._sprawdz_ksztalt({"projekty": [wpis]})
+    try:
+        wiersze, _ = katalog._skille_projektu(wpis["skille"])
+    # ValueError: liczba dluzsza niz limit konwersji na napis (np. `id: 0xfff...`)
+    except (ValueError, *skille_api._BLEDY_KONSTRUKCJI_YAML):
+        raise StanNiemozliwy("katalog runnera zawiera plik z niepoprawnym YAML") from None
+    return {w["klucz"]: w for w in wiersze}
 
 
 async def usun(
@@ -477,11 +501,12 @@ async def eksportuj(
     projekt = await projekty.projekt_zespolu(s, tenant_id, project_id)
     tekst = await projekty.czytaj_plik_projektu(
         s, tenant_id, projekt, _sciezka_workflow(nazwa), polaczone, wyslij)
-    nazwy = {w.klucz: w.nazwa for w in await skille_api.wiersze_skilli(s, projekt)}
+    odwolania = _odwolania_do_skilli(_wczytany(tekst))
+    znane = await _skille_na_zywo(s, tenant_id, projekt, polaczone, wyslij)
     odpowiedz = {
         "name": nazwa, "tresc": tekst,
-        "skille": [{"id": i, "nazwa": nazwy.get(i, i)}
-                   for i in _odwolania_do_skilli(_wczytany(tekst))]}
+        "skille": [{"id": i, "nazwa": znane[i]["nazwa"] if i in znane else i}
+                   for i in odwolania]}
     _sprawdz_odsylalnosc(odpowiedz)
     return odpowiedz
 
@@ -495,23 +520,16 @@ async def braki_importu(
     _sprawdz_nazwe(nazwa)
     odwolania = _odwolania_do_skilli(_wczytany(tresc))
     projekt = await projekty.projekt_zespolu(s, tenant_id, project_id)
-    _, wpis = await _katalog_runnera(s, tenant_id, projekt, polaczone, wyslij)
-    if wpis is None:   # brak dowodu, nie "brakuje wszystkiego"
-        raise PlikPozaZakresem("sciezka poza zakresem runnera")
-    katalog._sprawdz_ksztalt({"projekty": [wpis]})
-    try:
-        wiersze, _ = katalog._skille_projektu(wpis["skille"])
-    except skille_api._BLEDY_KONSTRUKCJI_YAML:
-        raise StanNiemozliwy("katalog runnera zawiera plik z niepoprawnym YAML") from None
-    znane = {w["klucz"]: w for w in wiersze}
+    znane = await _skille_na_zywo(s, tenant_id, projekt, polaczone, wyslij)
     nazwy = {x["id"]: x["nazwa"] for x in skille}
     braki = []
     for i in odwolania:
         w = znane.get(i)
         if w is not None and w["zakres"] != "globalny":
             continue
-        braki.append({"id": i, "nazwa": nazwy.get(i, i),
-                      "globalny": w is not None and w["problem"] is None})
+        globalny = w is not None and w["problem"] is None
+        braki.append({"id": i, "nazwa": w["nazwa"] if globalny else nazwy.get(i, i),
+                      "globalny": globalny})
     odpowiedz = {"braki": braki}
     _sprawdz_odsylalnosc(odpowiedz)
     return odpowiedz
