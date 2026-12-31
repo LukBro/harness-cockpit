@@ -155,8 +155,8 @@ async def test_odpowiedz_na_zapis_skilla_to_szczegoly_zapisanego_skilla_z_frontm
     assert set(odp.json()) == POLA_SZCZEGOLOW
     assert odp.json() == {
         "id": "x", "name": "Skill X", "role": "reviewer", "consumes": ["plan.md"],
-        "produces": ["raport.md"], "zakres": "lokalny", "sciezka": ".cockpit/skills/x/SKILL.md",
-        "frontmatter": FM_BOGATY, "brief": BRIEF_TRUDNY}
+        "produces": ["raport.md"], "needs": [], "zakres": "lokalny",
+        "sciezka": ".cockpit/skills/x/SKILL.md", "frontmatter": FM_BOGATY, "brief": BRIEF_TRUDNY}
     szczegoly = await _szczegoly(klient, "x", swiat.projekt_a)
     assert szczegoly.json() == odp.json()
 

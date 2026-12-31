@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import errno
+import functools
 import importlib.metadata
 import json
 import math
@@ -68,6 +69,10 @@ CZAS_DOCZYTANIA_HOOKOW_S = 30   # tyle po kroku czekamy na wyslanie ostatnich zd
 # brak attempt to 1 (jak `zastosuj_zdarzenie_kroku`, ktory czyta takze jawne None jako 1), wiec
 # w krotce nigdy None i sorted nie rzuca TypeError.
 TozsamoscKroku = tuple[str, str, int]
+
+# zdarzenia, z ktorych kokpit liczy stan kroku: nieprzyjete przerywa run (HAR-277)
+_ZDARZENIA_STANU_KROKU = frozenset(
+    {"step_started", "step_finished", "step_failed", "step_skipped", "step_waiting"})
 
 
 def _tozsamosc_kroku(zdarzenie: Mapping[str, Any]) -> TozsamoscKroku | None:
@@ -141,6 +146,16 @@ def _sprawdz_zdarzenie(kw: Mapping[str, Any]) -> None:
         opisy = "; ".join(
             f"{'.'.join(str(c) for c in b['loc'])}: {b['msg']}" for b in e.errors())
         raise NiewaznePoleZdarzenia(f"zdarzenie {kw.get('kind')}: {opisy}") from e
+
+
+class NieprzyjetyStanKroku(Exception):
+    """Kokpit nie przyjal zdarzenia stanu kroku (HAR-277): run ma byc przerwany. Wprost po
+    `Exception`, zeby `BLEDY_GRANICY` silnika nie zrobily z tego `step_failed` i `run_finished`."""
+
+    def __init__(self, step_id: str, kind: str) -> None:
+        super().__init__(step_id, kind)
+        self.step_id = step_id
+        self.kind = kind
 
 
 class KokpitNiezgodny(Exception):
@@ -677,6 +692,32 @@ class Runner:
                 and tozsamosc is not None):
             self._kroki_w_toku.get(run_id, set()).discard(tozsamosc)
 
+    async def _emituj(
+        self, client: httpx.AsyncClient, run_id: object, zdarzenie: dict,
+    ) -> None:
+        """`emit` silnika dla `run_workflow` i `resume`. `send_event` False przy zatrzymywaniu
+        runnera to nie odmowa: zdarzenie czeka w buforze na nastepny start."""
+        self._sledz_start_kroku(run_id, zdarzenie)
+        async with self._zapis_zdarzen:
+            przyjete = await self.send_event(client, **zdarzenie)
+        if przyjete:
+            self._sledz_koniec_kroku(run_id, zdarzenie)
+        elif zdarzenie.get("kind") in _ZDARZENIA_STANU_KROKU and not self._zatrzymany.is_set():
+            raise NieprzyjetyStanKroku(zdarzenie["step_id"], zdarzenie["kind"])
+
+    async def _przerwij_run(
+        self, client: httpx.AsyncClient, run_id: object, blad: NieprzyjetyStanKroku,
+    ) -> None:
+        """`step_aborted` z krokiem `run`: zdarzenia odrzuconego kroku kokpit moze nie przyjmowac.
+        Bez `run_finished`. Gdy bufor nie dziala, idzie poza nim."""
+        zdarzenie: dict[str, Any] = dict(
+            run_id=run_id, step_id="run", kind="step_aborted",
+            text=f"kokpit nie przyjal zdarzenia {blad.kind} kroku {blad.step_id}")
+        try:
+            await self.send_event(client, **zdarzenie)
+        except BladBufora:
+            await self._wyslij_bezposrednio(client, **zdarzenie)
+
     def _zarejestruj_run(self, run_id: str, cmd: dict, korutyna: Awaitable[None]) -> None:
         """Zadanie runu w mapie `run_id -> zadanie`; po jego koncu wpis znika, o ile nie
         zajelo go nowsze zadanie tego runu (np. `resume` po `run_workflow`)."""
@@ -889,14 +930,7 @@ class Runner:
         """Run workflow w wlasnym kliencie HTTP: zerwanie strumienia polecen nie przerywa
         runu (BRO-75), a zdarzenia silnika ida do kokpitu przez `send_event`."""
         async with self._klient_http() as client:
-
-            async def emit(zdarzenie: dict) -> None:
-                run_id = cmd.get("run_id")
-                self._sledz_start_kroku(run_id, zdarzenie)
-                async with self._zapis_zdarzen:
-                    przyjete = await self.send_event(client, **zdarzenie)
-                if przyjete:
-                    self._sledz_koniec_kroku(run_id, zdarzenie)
+            emit = functools.partial(self._emituj, client, cmd.get("run_id"))
 
             try:
                 await silnik.wykonaj_run(
@@ -904,6 +938,8 @@ class Runner:
                     backendy=[b["nazwa"] for b in wykryj_backendy()])
             except NiewaznePoleZdarzenia as e:
                 await self._zglos_niewazne_pole(client, cmd.get("run_id"), e)
+            except NieprzyjetyStanKroku as e:
+                await self._przerwij_run(client, cmd.get("run_id"), e)
             except BrakMiejsca:
                 # silnik anulowal kroki w `finally`; kokpit dostaje przerwanie poza buforem
                 await self._wyslij_bezposrednio(
@@ -940,13 +976,7 @@ class Runner:
         # polecenie jest już zwalidowane w `_nasluchuj` (przed rejestracją zadania)
         run_id, step_id, decyzja, powod = self._decyzje_z_polecenia(cmd)  # type: ignore[misc]
         async with self._klient_http() as client:
-
-            async def emit(zdarzenie: dict) -> None:
-                self._sledz_start_kroku(run_id, zdarzenie)
-                async with self._zapis_zdarzen:
-                    przyjete = await self.send_event(client, **zdarzenie)
-                if przyjete:
-                    self._sledz_koniec_kroku(run_id, zdarzenie)
+            emit = functools.partial(self._emituj, client, run_id)
 
             try:
                 await silnik.wznow_run(
@@ -954,6 +984,8 @@ class Runner:
                     uruchom_agenta=self._agent_z_hookami(client))
             except NiewaznePoleZdarzenia as e:
                 await self._zglos_niewazne_pole(client, run_id, e)
+            except NieprzyjetyStanKroku as e:
+                await self._przerwij_run(client, run_id, e)
             except BrakMiejsca:
                 await self._wyslij_bezposrednio(
                     client, run_id=run_id, step_id=step_id, kind="step_aborted",

@@ -275,7 +275,7 @@ class ZmianaProjektu(BaseModel):
 
 class CapabilitiesProjektu(BaseModel):
     project_id: str
-    capabilities: dict[str, str]   # pelna mapa z pliku po zmianie, w kolejnosci pliku
+    capabilities: dict[str, str]   # pelna mapa z pliku (GET: biezaca, PATCH: po zmianie), w kolejnosci pliku
 
 
 class WynikSprawdzenia(BaseModel):
@@ -304,6 +304,7 @@ class SkillNaLiscie(BaseModel):
     role: str | None   # null przy problemie: skill zepsuty nie ma roli
     consumes: list[str] | None   # null przy problemie: brak pomiaru, nie pusta lista
     produces: list[str] | None
+    needs: list[str] | None   # null takze przed odswiezeniem katalogu po migracji 0019
     zakres: ZakresSkilla
     problem: str | None   # komunikat BlednySkill; null, gdy skill jest poprawny
 
@@ -319,6 +320,7 @@ class SkillSzczegoly(BaseModel):
     role: str
     consumes: list[str]
     produces: list[str]
+    needs: list[str]
     zakres: ZakresSkilla
     sciezka: str
     frontmatter: str   # tekst miedzy liniami granicznymi, bajt w bajt
