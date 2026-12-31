@@ -569,6 +569,42 @@ async def test_czlonek_zespolu_nie_widzi_skilli_projektu_cudzego_zespolu(swiat, 
     assert odp.status_code == 404
 
 
+# --- HAR-195: profile rol i podglad globalnej wersji skilla -----------------------------------
+
+async def test_bez_sesji_lista_rol_i_globalna_wersja_skilla_daja_401_takze_na_localhoscie(
+    swiat, runner_nie_jest_pytany,
+):
+    projekt = await _projekt_zespolu(swiat, swiat.tenant_a, swiat.runner_a)
+    klient = swiat.nowy_klient()
+    assert klient.base_url.host == "127.0.0.1"
+
+    role = await klient.get("/api/role")
+    globalna = await klient.get("/api/skills/x", params={"project": projekt, "scope": "global"})
+
+    assert (role.status_code, globalna.status_code) == (401, 401)
+    assert runner_nie_jest_pytany == []
+
+
+async def test_token_runnera_nie_zastepuje_sesji_przy_liscie_rol(swiat):
+    klient = swiat.nowy_klient()
+
+    odp = await klient.get("/api/role", headers={"Authorization": f"Bearer {TOKEN_A}"})
+
+    assert odp.status_code == 401
+
+
+async def test_czlonek_zespolu_nie_podglada_globalnego_skilla_przez_projekt_cudzego_zespolu(
+    swiat, runner_nie_jest_pytany,
+):
+    cudzy = await _projekt_zespolu(swiat, swiat.tenant_b, swiat.runner_b, "/repo/cudzy")
+    klient = await _zalogowany(swiat, swiat.wlasciciel_a)
+
+    odp = await klient.get("/api/skills/x", params={"project": cudzy, "scope": "global"})
+
+    assert (odp.status_code, odp.json()) == (404, {"detail": "projekt nieznany"})
+    assert runner_nie_jest_pytany == []
+
+
 # --- HAR-181: zapis skilli i workflow z UI (PUT/POST/DELETE) oraz lista i walidacja workflow ----
 
 _FM_NOWY = "id: x\nname: X\nrole: author\n"
@@ -1010,6 +1046,7 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("POST", "/api/projects/wybor-katalogu"): {"kontekst_sesji"},   # HAR-281
         ("PATCH", "/api/projects/{project_id}"): {"kontekst_sesji"},
         ("GET", "/api/projects/{project_id}"): {"kontekst_sesji"},   # HAR-278
+        ("GET", "/api/role"): {"kontekst_sesji"},   # HAR-195
         ("GET", "/api/skills"): {"kontekst_sesji"},
         ("GET", "/api/skills/{skill_id}"): {"kontekst_sesji"},
         ("PUT", "/api/skills/{skill_id}"): {"kontekst_sesji"},
@@ -1067,6 +1104,7 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("POST", "/api/projects/wybor-katalogu"),   # HAR-281
         ("PATCH", "/api/projects/{project_id}"),
         ("GET", "/api/projects/{project_id}"),   # HAR-278
+        ("GET", "/api/role"),   # HAR-195
         ("GET", "/api/skills"),
         ("GET", "/api/skills/{skill_id}"),
         ("PUT", "/api/skills/{skill_id}"),

@@ -1335,6 +1335,22 @@
         "title": "ListaPlikow",
         "type": "object"
       },
+      "ListaRol": {
+        "properties": {
+          "role": {
+            "items": {
+              "$ref": "#/components/schemas/RolaZProfilem"
+            },
+            "title": "Role",
+            "type": "array"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "ListaRol",
+        "type": "object"
+      },
       "ListaSkilli": {
         "properties": {
           "odswiezono_at": {
@@ -1960,6 +1976,38 @@
           "komunikat"
         ],
         "title": "ResetPrzyjety",
+        "type": "object"
+      },
+      "Rola": {
+        "description": "Rola skilla. Tylko nazwy: tier i prawo zapisu to niezmiennik role_binding (HAR-6).",
+        "enum": [
+          "author",
+          "reviewer",
+          "executor",
+          "gatherer"
+        ],
+        "title": "Rola",
+        "type": "string"
+      },
+      "RolaZProfilem": {
+        "properties": {
+          "rola": {
+            "$ref": "#/components/schemas/Rola"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/Tier"
+          },
+          "zapis": {
+            "title": "Zapis",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rola",
+          "tier",
+          "zapis"
+        ],
+        "title": "RolaZProfilem",
         "type": "object"
       },
       "RunAnulowany": {
@@ -2761,6 +2809,16 @@
         ],
         "title": "TicketRunuZProjektu",
         "type": "object"
+      },
+      "Tier": {
+        "description": "Klasa modelu wymagana przez role. Nazwa modelu to profil backendu u runnera (BRO-98).",
+        "enum": [
+          "judgment",
+          "execution",
+          "retrieval"
+        ],
+        "title": "Tier",
+        "type": "string"
       },
       "TokenCsrf": {
         "properties": {
@@ -4731,6 +4789,44 @@
           }
         },
         "summary": "Zmien Projekt"
+      }
+    },
+    "/api/role": {
+      "get": {
+        "operationId": "lista_rol_api_role_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListaRol"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Lista Rol"
       }
     },
     "/api/runners": {
@@ -6776,6 +6872,23 @@
               "maxLength": 36,
               "title": "Project",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "global",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Scope"
             }
           }
         ],

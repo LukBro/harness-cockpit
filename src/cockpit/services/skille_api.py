@@ -19,6 +19,7 @@ from runner.operacje import DOMYSLNY_LIMIT_ODCZYTU_KB
 
 from . import projekty, zapytania_runnera
 from .errors import BlednySkill, NiespojneDane, NieZnaleziono, PlikPozaZakresem, StanNiemozliwy
+from .invariants import Rola, profil_roli
 from .katalog import _iso, _sprawdz_ksztalt, _wiersze
 from .projekty import KOMUNIKAT_BRAK_PLIKU
 from .skills import NAZWA_PLIKU, ZRODLA, Skill, podziel_skill, skill_z_tekstu
@@ -112,6 +113,41 @@ async def skill_projektu(
         "id": skill.id, "name": skill.name, "role": skill.role.value,
         "consumes": list(skill.consumes), "produces": list(skill.produces),
         "needs": list(skill.needs), "zakres": wiersz.zakres, "sciezka": wiersz.sciezka,
+        "frontmatter": frontmatter, "brief": brief,
+    }
+
+
+def profile_rol() -> dict:
+    """Kazda rola z tierem i prawem zapisu razem (role_binding); zrodlem jest `profil_roli`."""
+    profile = ((rola, profil_roli(rola)) for rola in Rola)
+    return {"role": [{"rola": r, "tier": p.tier, "zapis": p.zapis} for r, p in profile]}
+
+
+async def globalny_skill(
+    s: AsyncSession, tenant_id: str, project_id: str, skill_id: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Wersja globalna z domu runnera PROJEKTU (HAR-195), do porownania przed usunieciem
+    lokalnej: tylko brak pliku to NieZnaleziono, kazdy inny blad odczytu idzie dalej."""
+    sprawdz_bezpieczna_nazwe(skill_id)   # id pochodzi z URL, nie z cache
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id)
+    wzgledna = _sciezka_skilla("global", skill_id)
+    try:
+        tresc = await projekty.czytaj_plik_projektu(
+            s, tenant_id, projekt, wzgledna, polaczone, wyslij)
+    except StanNiemozliwy as e:
+        if str(e) == KOMUNIKAT_BRAK_PLIKU:
+            raise NieZnaleziono("skill nieznany") from None
+        raise
+    try:
+        skill = skill_z_tekstu(tresc, skill_id, scisle=True)   # scisle: skill albo BlednySkill
+    except _BLEDY_KONSTRUKCJI_YAML:
+        raise BlednySkill("niepoprawny frontmatter: nieprawidlowa wartosc") from None
+    frontmatter, brief = podziel_skill(tresc, skill_id)
+    return {
+        "id": skill.id, "name": skill.name, "role": skill.role.value,
+        "consumes": list(skill.consumes), "produces": list(skill.produces),
+        "needs": list(skill.needs), "zakres": _ZAKRES_BEZ_KATALOGU["global"], "sciezka": wzgledna,
         "frontmatter": frontmatter, "brief": brief,
     }
 

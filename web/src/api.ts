@@ -1,5 +1,6 @@
 // Jedyne miejsce importu z wygenerowanego api-types.ts (HAR-84): rozjazd kontraktu = blad tsc.
 import type { components } from "./api-types";
+import { fetchZSesja } from "./Konto";
 
 type Schemat = components["schemas"];
 
@@ -39,3 +40,27 @@ export type RunNaLiscie = Schemat["RunNaLiscie"];
 export type KrokGrafu = Schemat["KrokGrafu"];
 export type Artefakt = Schemat["Artefakt"];
 export type RunAnulowany = Schemat["RunAnulowany"];
+export type ListaSkilli = Schemat["ListaSkilli"];
+export type SkillNaLiscie = Schemat["SkillNaLiscie"];
+export type SkillSzczegoly = Schemat["SkillSzczegoly"];
+export type RolaZProfilem = Schemat["RolaZProfilem"];
+export type ListaRol = Schemat["ListaRol"];
+export type ZapisSkilla = Schemat["ZapisSkilla"];
+export type NowySkill = Schemat["NowySkill"];
+export type CapabilitiesProjektu = Schemat["CapabilitiesProjektu"];
+export type StrukturaWorkflowu = Schemat["StrukturaWorkflowu"];
+export type KrokStruktury = Schemat["KrokStruktury"];
+
+// Odpowiedz albo Error z komunikatem kokpitu (`detail` przy 422 bywa tablica).
+export async function odczytaj<T>(url: string, init?: RequestInit): Promise<T> {
+  let r: Response;
+  try {
+    r = await fetchZSesja(url, init);
+  } catch {
+    throw new Error("brak połączenia z kokpitem");
+  }
+  if (r.status === 204) return undefined as T;
+  const dane = await r.json().catch(() => null);
+  if (r.ok && dane !== null) return dane as T;
+  throw new Error(typeof dane?.detail === "string" ? dane.detail : `błąd ${r.status}`);
+}

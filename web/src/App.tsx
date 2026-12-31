@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { fetchZSesja, Konto, odswiezSesje, PanelKonta, ustawPowrotDoLogowania, ustawToken, wytnijTokenResetu } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
+import { Skille } from "./Skille";
 import { ListaRunow } from "./runy/ListaRunow";
 import { Powloka, useTrasa } from "./powloka/Powloka";
 import { useProjekt, WyborProjektu } from "./powloka/Projekt";
@@ -161,7 +162,13 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
         <PanelRunnerow />
       </div>
       {adres === "/projekty" && <NaglowekSekcji tytul="Projekty" />}
-      {adres === "/skille" && <NaglowekSekcji tytul="Skille" />}
+      {adres === "/skille" && (
+        <>
+          <NaglowekSekcji tytul="Skille" />
+          {/* key: zmiana projektu zamyka edytor, zeby zapis nie trafil do innego projektu. */}
+          <Skille key={projekt.projektId} projektId={projekt.projektId} />
+        </>
+      )}
       {adres === "/statystyki" && <NaglowekSekcji tytul="Statystyki" />}
       {adres === "/builder" && (
         <>
