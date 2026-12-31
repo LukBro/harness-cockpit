@@ -160,6 +160,9 @@ ZLE_PLIKI_GLOBALNE = {
     "liczba_bez_cyfr": "---\nid: x\nname: !!int 0b\nrole: author\n---\nB\n",
     "bez_frontmattera": "Sam tekst.\n",
     "bez_roli": "---\nid: x\nname: X\n---\nB\n",   # scisle: w katalogu kokpitu to blad, nie brak
+    # parser przyjmuje samotny surogat, ale odpowiedzi JSON nie da sie z nim zapisac
+    "samotny_surogat_w_produces": (
+        '---\nid: x\nname: X\nrole: author\nproduces: ["\\ud800"]\n---\nB\n'),
 }
 
 

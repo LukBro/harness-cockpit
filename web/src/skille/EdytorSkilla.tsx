@@ -28,11 +28,14 @@ export type Role = RolaZProfilem[] | "ladowanie" | { blad: string };
 type Wspolne = {
   projektId: string;
   role: Role;
-  skille: SkillNaLiscie[];
+  skille: SkillNaLiscie[] | null; // null: listy nie pobrano
   capabilities: Record<string, string> | null;
   onZamknij: () => void;
   onZmiana: () => void;
+  onKomunikat: (komunikat: string) => void;
 };
+// Trwajacy zapis blokuje zamkniecie: inaczej blad ginie, a spozniony sukces zamyka nowy edytor.
+type Blokada = { zajete: boolean; setZajete: (z: boolean) => void };
 type Pola = { nazwa: string; rola: string; consumes: string; produces: string; needs: string };
 // `baza` to zawartosc pliku, z ktorego powstaje zapis; `pola` i `brief` to stan poczatkowy formularza.
 type Wzor = { frontmatter: string; baza: Pola; pola: Pola; brief: string };
@@ -53,6 +56,8 @@ export function EdytorSkilla({ skillId, ...wspolne }: Wspolne & { skillId: strin
   const ref = useRef<HTMLDialogElement>(null);
   const idTytulu = useId();
   const [duplikat, setDuplikat] = useState<Wzor | null>(null);
+  const [zajete, setZajete] = useState(false);
+  const blokada = { zajete, setZajete };
   useEffect(() => {
     const d = ref.current!;
     if (!d.open) d.showModal();
@@ -62,18 +67,20 @@ export function EdytorSkilla({ skillId, ...wspolne }: Wspolne & { skillId: strin
     <dialog
       ref={ref}
       aria-labelledby={idTytulu}
-      onClose={wspolne.onZamknij}
+      // Sam `onCancel` nie wystarcza: powtorzony Escape zamyka dialog mimo preventDefault.
+      onCancel={(e) => zajete && e.preventDefault()}
+      onClose={() => (zajete ? ref.current!.showModal() : wspolne.onZamknij())}
       className="box-border w-[760px] max-w-[95vw] rounded-card border border-solid border-line bg-panel p-6 text-ink"
     >
       <h2 id={idTytulu} className="m-0 mb-4 text-[16px] font-semibold">
         {nowy ? "Nowy skill" : `Skill ${skillId}`}
       </h2>
       {nowy ? (
-        <Formularz key="nowy" {...wspolne} wzor={duplikat ?? PUSTY_WZOR} />
+        <Formularz key="nowy" {...wspolne} {...blokada} wzor={duplikat ?? PUSTY_WZOR} />
       ) : (
-        <Istniejacy {...wspolne} skillId={skillId} onDuplikuj={setDuplikat} />
+        <Istniejacy {...wspolne} {...blokada} skillId={skillId} onDuplikuj={setDuplikat} />
       )}
-      <Przycisk wariant="tekstowy" className="mt-4 -ml-2 px-2" onClick={wspolne.onZamknij}>
+      <Przycisk wariant="tekstowy" className="mt-4 -ml-2 px-2" disabled={zajete} onClick={wspolne.onZamknij}>
         Zamknij
       </Przycisk>
     </dialog>
@@ -83,7 +90,7 @@ export function EdytorSkilla({ skillId, ...wspolne }: Wspolne & { skillId: strin
 const adresSkilla = (id: string, projektId: string) => `/api/skills/${encodeURIComponent(id)}?project=${encodeURIComponent(projektId)}`;
 
 // Bez udanego odczytu nie ma formularza: pusty formularz nadpisalby plik.
-function Istniejacy({ skillId, onDuplikuj, ...wspolne }: Wspolne & { skillId: string; onDuplikuj: (w: Wzor) => void }) {
+function Istniejacy({ skillId, onDuplikuj, ...wspolne }: Wspolne & Blokada & { skillId: string; onDuplikuj: (w: Wzor) => void }) {
   const [proba, setProba] = useState(0);
   const [wynik, setWynik] = useState<SkillSzczegoly | { blad: string } | null>(null);
   useEffect(() => {
@@ -118,16 +125,18 @@ function Formularz({
   capabilities,
   onZamknij,
   onZmiana,
+  onKomunikat,
+  zajete,
+  setZajete,
   skill,
   wzor,
   onDuplikuj,
-}: Wspolne & { skill?: SkillSzczegoly; wzor: Wzor; onDuplikuj?: (w: Wzor) => void }) {
+}: Wspolne & Blokada & { skill?: SkillSzczegoly; wzor: Wzor; onDuplikuj?: (w: Wzor) => void }) {
   const [id, setId] = useState("");
   const [pola, setPola] = useState(wzor.pola);
   const [brief, setBrief] = useState(wzor.brief);
   const [brakProduces, setBrakProduces] = useState(false);
   const [blad, setBlad] = useState<string | null>(null);
-  const [zajete, setZajete] = useState(false);
   const [potwierdzenie, setPotwierdzenie] = useState<"usun" | "przywroc" | null>(null);
   const idPowodu = useId();
   const idUsuwania = useId();
@@ -155,18 +164,21 @@ function Formularz({
 
   const brakujace = capabilities === null ? [] : lista(pola.needs).filter((n) => !Object.hasOwn(capabilities, n));
 
-  async function wyslij(url: string, init: RequestInit) {
+  // `sprawdz` biegnie po udanym zapisie i sam obsluguje swoje bledy.
+  async function wyslij(url: string, init: RequestInit, sprawdz?: () => Promise<void>) {
     setZajete(true);
     setBlad(null);
     try {
       await odczytaj(url, init);
-      onZmiana();
-      onZamknij();
     } catch (e) {
       setBlad((e as Error).message);
       setPotwierdzenie(null);
       setZajete(false);
+      return;
     }
+    onZmiana();
+    await sprawdz?.();
+    onZamknij();
   }
 
   function zapisz(cel: "nadpisz" | "nowy" | "lokalny") {
@@ -204,7 +216,18 @@ function Formularz({
     }
   }
 
-  const usun = (scope: "project" | "global") => void wyslij(`${adresSkilla(skill!.id, projektId)}&scope=${scope}`, { method: "DELETE" });
+  const usun = (scope: "project" | "global", sprawdz?: () => Promise<void>) =>
+    void wyslij(`${adresSkilla(skill!.id, projektId)}&scope=${scope}`, { method: "DELETE" }, sprawdz);
+
+  // Po usunieciu lokalnego moze wygrac .claude/skills albo .agents/skills, nie globalny.
+  async function sprawdzPrzywrocenie() {
+    try {
+      const s = await odczytaj<SkillSzczegoly>(adresSkilla(skill!.id, projektId));
+      if (s.zakres !== "globalny") onKomunikat(`Lokalny skill ${s.id} usunięty, ale zamiast globalnej obowiązuje wersja z ${s.sciezka}.`);
+    } catch (e) {
+      onKomunikat(`Lokalny skill ${skill!.id} usunięty, ale nie sprawdzono, która wersja obowiązuje: ${(e as Error).message}`);
+    }
+  }
 
   return (
     <div className="flex flex-col gap-3">
@@ -293,7 +316,7 @@ function Formularz({
           skillId={skill.id}
           zajete={zajete}
           onAnuluj={() => setPotwierdzenie(null)}
-          onPrzywroc={() => usun("project")}
+          onPrzywroc={() => usun("project", sprawdzPrzywrocenie)}
         />
       )}
     </div>
@@ -439,16 +462,17 @@ function braki(kroki: KrokStruktury[], artefakty: (k: KrokStruktury) => Artefakt
   });
 }
 
-function OstrzezenieWorkflow({ workflowy, skille, skillId, przed, po }: { workflowy: Workflowy; skille: SkillNaLiscie[]; skillId: string; przed: Pola; po: Pola }) {
+function OstrzezenieWorkflow({ workflowy, skille, skillId, przed, po }: { workflowy: Workflowy; skille: SkillNaLiscie[] | null; skillId: string; przed: Pola; po: Pola }) {
   function tresc() {
     if (workflowy === "ladowanie") return <p className="m-0 text-muted">Sprawdzam wpływ na workflow…</p>;
     if (workflowy === "blad") return <RamkaOstrzezenia>{NIE_SPRAWDZONO}: nie udało się pobrać listy workflow.</RamkaOstrzezenia>;
-    const rejestr = new Map(skille.map((s) => [s.id, s]));
+    const rejestr = new Map(skille?.map((s) => [s.id, s]));
     const zepsute: string[] = [];
     const niesprawdzone: string[] = [];
     for (const { nazwa, struktura } of workflowy) {
-      const nieznany = (k: KrokStruktury) => !!k.skill && k.skill !== skillId && rejestr.get(k.skill)?.problem != null;
-      if (!struktura || struktura.niepoprawne.length > 0 || struktura.kroki.length === 0 || struktura.kroki.some(nieznany)) {
+      // Skill spoza rejestru albo z problemem: jego artefaktow nie znamy.
+      const nieznany = (k: KrokStruktury) => !!k.skill && k.skill !== skillId && (!rejestr.has(k.skill) || rejestr.get(k.skill)!.problem != null);
+      if (skille === null || !struktura || struktura.niepoprawne.length > 0 || struktura.kroki.length === 0 || struktura.kroki.some(nieznany)) {
         niesprawdzone.push(nazwa);
         continue;
       }

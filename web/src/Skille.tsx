@@ -4,6 +4,7 @@ import { odczytaj, type CapabilitiesProjektu, type ListaRol, type ListaSkilli } 
 import { EdytorSkilla, type Role } from "./skille/EdytorSkilla";
 import { KafelekSkilla } from "./skille/KafelekSkilla";
 import { Przycisk } from "./ui/Przycisk";
+import { RamkaOstrzezenia } from "./ui/RamkaOstrzezenia";
 import { Siatka } from "./ui/Siatka";
 import { StanBledu } from "./ui/StanBledu";
 
@@ -19,6 +20,9 @@ export function Skille({ projektId }: { projektId: string }) {
   // skillId null = nowy skill
   const [edytor, setEdytor] = useState<{ skillId: string | null } | null>(null);
   const [odswiezanie, setOdswiezanie] = useState<"nie" | "tak" | { blad: string }>("nie");
+
+  // Skutek akcji, ktora sie udala, ale nie tak, jak czlowiek mogl oczekiwac.
+  const [komunikat, setKomunikat] = useState<string | null>(null);
 
   useEffect(() => {
     if (projektId === "") return;
@@ -43,13 +47,38 @@ export function Skille({ projektId }: { projektId: string }) {
 
   async function odswiezKatalog() {
     setOdswiezanie("tak");
+    setKomunikat(null);
+    // Trasa pyta pierwszego runnera online w zespole: skutek dla tego projektu pokazuje tylko data.
+    const data = () =>
+      odczytaj<ListaSkilli>(`/api/skills?project=${encodeURIComponent(projektId)}`).then(
+        (l) => ({ at: l.odswiezono_at }),
+        (e: Error) => ({ blad: e.message }),
+      );
+    const przed = await data();
     try {
       await odczytaj("/api/katalog/odswiez", { method: "POST" });
-      setOdswiezanie("nie");
-      setProba((p) => p + 1);
     } catch (e) {
       setOdswiezanie({ blad: (e as Error).message });
+      return;
     }
+    setProba((p) => p + 1);
+    const po = await data();
+    if ("blad" in przed || "blad" in po) {
+      const powod = "blad" in po ? po.blad : "blad" in przed ? przed.blad : "";
+      setKomunikat(`Nie sprawdzono, czy odświeżono katalog tego projektu: ${powod}`);
+    } else if (po.at === przed.at) {
+      setKomunikat(
+        po.at === null
+          ? "Nie potwierdzono odświeżenia katalogu tego projektu: nie ma w nim skilli, które by to pokazały."
+          : "Katalogu tego projektu nie odświeżono: data katalogu się nie zmieniła. Odświeżenie mogło trafić na inny runner zespołu.",
+      );
+    }
+    setOdswiezanie("nie");
+  }
+
+  function otworz(skillId: string | null) {
+    setKomunikat(null);
+    setEdytor({ skillId });
   }
 
   if (projektId === "") return <p className="text-muted">Wybierz projekt, aby zobaczyć skille.</p>;
@@ -65,7 +94,7 @@ export function Skille({ projektId }: { projektId: string }) {
     return (
       <Siatka>
         {widoczne.map((s) => (
-          <KafelekSkilla key={s.id} skill={s} capabilities={capabilities} onEdytuj={(skillId) => setEdytor({ skillId })} />
+          <KafelekSkilla key={s.id} skill={s} capabilities={capabilities} onEdytuj={otworz} />
         ))}
       </Siatka>
     );
@@ -74,7 +103,7 @@ export function Skille({ projektId }: { projektId: string }) {
   return (
     <div className="max-w-[720px]">
       <div className="mb-4 flex flex-wrap items-center gap-3">
-        <Przycisk onClick={() => setEdytor({ skillId: null })}>Nowy skill</Przycisk>
+        <Przycisk onClick={() => otworz(null)}>Nowy skill</Przycisk>
         <Przycisk wariant="drugorzedny" disabled={odswiezanie === "tak"} onClick={() => void odswiezKatalog()}>
           {odswiezanie === "tak" ? "Odświeżam…" : "Odśwież katalog"}
         </Przycisk>
@@ -103,16 +132,18 @@ export function Skille({ projektId }: { projektId: string }) {
         </label>
       </div>
       {typeof odswiezanie === "object" && <StanBledu>Nie udało się odświeżyć katalogu: {odswiezanie.blad}</StanBledu>}
+      <div role="status">{komunikat !== null && <RamkaOstrzezenia>{komunikat}</RamkaOstrzezenia>}</div>
       <section aria-label="Biblioteka skilli">{biblioteka()}</section>
       {edytor && (
         <EdytorSkilla
           skillId={edytor.skillId}
           projektId={projektId}
           role={role}
-          skille={skille && "skille" in skille ? skille.skille : []}
+          skille={skille && "skille" in skille ? skille.skille : null}
           capabilities={capabilities}
           onZamknij={() => setEdytor(null)}
           onZmiana={() => setProba((p) => p + 1)}
+          onKomunikat={setKomunikat}
         />
       )}
     </div>

@@ -1389,7 +1389,7 @@ async def test_zapis_i_usuniecie_skilla_blokuja_wiersz_projektu_i_wiersz_runnera
     assert len(projekt) == 1, sql
     assert "FROM project" in projekt[0]
     assert "project.tenant_id =" in projekt[0].split("WHERE", 1)[1]
-    runner = [q for q in sql if q.rstrip().endswith("FOR UPDATE")]
+    runner = [q for q in sql if q.rstrip().endswith("FOR KEY SHARE")]
     assert len(runner) == 1, sql
     assert "FROM runner" in runner[0]
     warunki = runner[0].split("WHERE", 1)[1]
@@ -1670,7 +1670,7 @@ async def test_zapis_globalny_blokuje_wiersz_runnera_dodatkowo_przed_zapisem_a_l
 
     assert odp.status_code in (201, 204), odp.text
     sql = [str(z.compile(dialect=postgresql.dialect())) for z in _SesjaZeSzpiegiem.zapytania]
-    runner = [q for q in sql if q.rstrip().endswith("FOR UPDATE") and "FROM runner" in q]
+    runner = [q for q in sql if q.rstrip().endswith("FOR KEY SHARE") and "FROM runner" in q]
     assert len(runner) == blokad_runnera, sql
     for q in runner:
         assert "runner.id =" in q and "runner.tenant_id =" in q
@@ -1869,7 +1869,7 @@ async def test_zapis_globalny_blokuje_wiersz_runnera_przed_pytaniem_runnera_o_is
 
     assert odp.status_code == 201, odp.text
     sql = [str(z.compile(dialect=postgresql.dialect())) for z in _SesjaZeSzpiegiem.zapytania]
-    blokada = _indeks(sql, lambda q: "FROM runner" in q and q.rstrip().endswith("FOR UPDATE"))
+    blokada = _indeks(sql, lambda q: "FROM runner" in q and q.rstrip().endswith("FOR KEY SHARE"))
     pytanie = _indeks(sql, lambda q: "FROM runner" in q and "ORDER BY runner.id" in q)
     assert (blokada < pytanie) is lock_przed_pytaniem, sql
     # odczyt katalogu (ostatnie pytanie do runnera) zawsze pod blokada wiersza Runner: inaczej
@@ -1877,7 +1877,7 @@ async def test_zapis_globalny_blokuje_wiersz_runnera_przed_pytaniem_runnera_o_is
     ostatnie_pytanie = max(
         i for i, q in enumerate(sql) if "FROM runner" in q and "ORDER BY runner.id" in q)
     blokady = [i for i, q in enumerate(sql)
-               if "FROM runner" in q and q.rstrip().endswith("FOR UPDATE")]
+               if "FROM runner" in q and q.rstrip().endswith("FOR KEY SHARE")]
     assert min(blokady) < ostatnie_pytanie, sql
 
 

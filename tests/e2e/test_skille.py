@@ -28,6 +28,7 @@ from ruamel.yaml import YAML
 from test_wybor_ticketu import (
     NAZWA_PROJEKTU,
     WORKFLOW,
+    _poczekaj_na_zadanie,
     _repozytorium,
     _runner,
     _wstrzymaj,
@@ -44,6 +45,7 @@ BLAD_GLOBALNEJ = "Nie udało się odczytać wersji globalnej"
 PRZYWROC = "Usuń lokalny i przywróć globalny"
 ODCZYT_GLOBALNEJ = re.compile(r"/api/skills/ocen-plan\?[^#]*scope=global")
 WORKFLOWY = re.compile(r"/api/workflows[/?]")
+LISTA_SKILLI = re.compile(r"/api/skills\?project=[^&]*$")
 BRIEF_LOKALNY = "Oceń plan według reguł tego repozytorium.\n"
 BRIEF_GLOBALNY = "Oceń plan według reguł ogólnych.\n"
 
@@ -543,6 +545,105 @@ def test_odmowa_uprawnien_przy_zapisie_jest_widoczna_w_edytorze(kokpit):
     expect(_pole(dialog, "Nazwa")).to_have_value("Inna")    # wpisane dane nie gina
 
 
+@pytest.mark.parametrize("wiersze", [
+    "produces:\n  # opis\n  - zmiana.md\n",
+    "produces: [zmiana.md,  # opis\n  drugi.md]\n",
+], ids=["komentarz_w_bloku", "komentarz_w_pierwszej_linii_listy"])
+def test_zmiana_pola_ktora_zgubilaby_komentarz_jest_odmowa_i_plik_zostaje_nietkniety(
+    kokpit, wiersze,
+):
+    plik = _pisz(kokpit.repo, "implementuj",
+                 "---\nid: implementuj\nname: Implementuj\nrole: author\n" + wiersze
+                 + "---\nBrief.\n")
+    _odswiez_katalog(kokpit)
+    przed = plik.read_bytes()
+    _wejdz(kokpit)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+    zapisy = _zapisy(kokpit.page)
+
+    _pole(dialog, "Produkuje").fill("inna.md")
+    _przycisk(dialog, "Zapisz").click()
+
+    expect(dialog).to_contain_text(
+        "Nie potrafię bezpiecznie zmienić pola „produces”", timeout=LIMIT_MS)
+    kokpit.page.wait_for_timeout(500)    # czas na ewentualny, bledny zapis
+    assert zapisy == []
+    assert plik.read_bytes() == przed
+
+
+def test_zmiana_produces_zachowuje_komentarz_po_tej_samej_linii(kokpit):
+    plik, przed = _bogaty(kokpit)
+    _wejdz(kokpit)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+
+    _pole(dialog, "Produkuje").fill("inna.md")
+    _zapisz(kokpit.page, dialog, "PUT")
+
+    assert plik.read_bytes() == przed.replace(
+        b"produces: [zmiana.md]   # po linii\n", b"produces: [inna.md]   # po linii\n")
+
+
+def test_nadpisanego_skilla_nie_da_sie_usunac_bez_pokazania_roznicy_a_powod_jest_opisany(kokpit):
+    _wejdz(kokpit)
+    dialog = _edytor(kokpit, "ocen-plan", "Oceń plan repozytorium")
+
+    usun = _przycisk(dialog, "Usuń")
+    expect(usun).to_be_disabled()
+    expect(usun).to_have_accessible_description(re.compile("nadpisuje globalny"))
+    # to nie plik spoza .cockpit/skills blokuje usuwanie: przywrocenie jest dostepne
+    expect(_przycisk(dialog, "Przywróć globalny")).to_be_enabled()
+
+
+def test_w_trakcie_zapisu_edytora_nie_da_sie_zamknac_i_odmowa_zapisu_jest_widoczna(kokpit):
+    _wejdz(kokpit)
+    page = kokpit.page
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+    wstrzymane, _ = _wstrzymaj(page, re.compile(r"/api/skills/implementuj\?"))
+
+    _pole(dialog, "Nazwa").fill("Inna")
+    _przycisk(dialog, "Zapisz").click()
+    _poczekaj_na_zadanie(page, wstrzymane)
+
+    expect(_przycisk(dialog, "Zamknij")).to_be_disabled()
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")    # powtorzony Escape omija preventDefault z onCancel
+    page.wait_for_timeout(500)    # zdarzenie `close` przychodzi asynchronicznie
+    expect(dialog).to_be_visible()
+
+    wstrzymane[0].fulfill(status=403, json={"detail": "brak uprawnien do edycji definicji"})
+
+    expect(dialog).to_contain_text("brak uprawnien do edycji definicji", timeout=LIMIT_MS)
+    expect(_pole(dialog, "Nazwa")).to_have_value("Inna")
+    _przycisk(dialog, "Zamknij").click()
+    expect(dialog).to_have_count(0)
+
+
+# ------------------------------------------------------------------------- odswiez katalog
+
+def _komunikat(page, tekst: str):
+    return page.get_by_role("status").filter(has_text=tekst)
+
+
+def test_odswiezenie_ktore_nie_zmienilo_katalogu_projektu_jest_opisane_jako_nieodswiezone(kokpit):
+    _wejdz(kokpit)
+    page = kokpit.page
+    expect(_kafelek(page, "implementuj")).to_be_visible(timeout=LIMIT_MS)
+    nieodswiezone = _komunikat(page, "Katalogu tego projektu nie odświeżono")
+    # sukces trasy bez skutku w projekcie, jak przy odswiezeniu przez inny runner zespolu
+    page.route("**/api/katalog/odswiez", lambda route: route.fulfill(json={}))
+
+    _przycisk(page, "Odśwież katalog").click()
+    expect(nieodswiezone).to_be_visible(timeout=LIMIT_MS)
+
+    page.unroute("**/api/katalog/odswiez")
+    _pisz(kokpit.repo, "swiezy", _skill("swiezy", "Świeży", "author", produces=["x.md"]))
+    _przycisk(page, "Odśwież katalog").click()
+
+    expect(_kafelek(page, "swiezy")).to_be_visible(timeout=LIMIT_MS)
+    expect(_przycisk(page, "Odśwież katalog")).to_be_enabled(timeout=LIMIT_MS)
+    expect(nieodswiezone).to_have_count(0)
+
+
 # ------------------------------------------------------------------- ostrzezenie o workflow
 
 def _workflowy_z_hotfixem(kokpit) -> None:
@@ -627,6 +728,48 @@ def test_nieodczytany_jeden_workflow_to_nie_sprawdzono_z_jego_nazwa_a_nie_czysto
     expect(_ostrzezenie(dialog)).to_contain_text("Hotfix")
 
 
+def test_workflow_ze_skillem_spoza_listy_skilli_to_nie_sprawdzono_a_nie_czysto(kokpit):
+    _workflowy_z_hotfixem(kokpit)
+
+    def bez_konsumenta(route):
+        dane = route.fetch().json()
+        dane["skille"] = [s for s in dane["skille"] if s["id"] != "sprawdz-zmiane"]
+        route.fulfill(json=dane)
+
+    kokpit.page.route(LISTA_SKILLI, bez_konsumenta)
+    _wejdz(kokpit)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+
+    _pole(dialog, "Produkuje").fill("inna.md")
+
+    ostrzezenie = _ostrzezenie(dialog)
+    expect(ostrzezenie).to_contain_text(NIE_SPRAWDZONO, timeout=LIMIT_MS)
+    expect(ostrzezenie).to_contain_text("Hotfix")
+    expect(ostrzezenie).not_to_contain_text("Porzadki")    # tam jest tylko edytowany skill
+
+
+def test_gdy_listy_skilli_nie_udalo_sie_pobrac_zaden_workflow_nie_jest_uznany_za_sprawdzony(kokpit):
+    _workflowy_z_hotfixem(kokpit)
+    _wejdz(kokpit)
+    page = kokpit.page
+    expect(_kafelek(page, "implementuj")).to_be_visible(timeout=LIMIT_MS)
+    wstrzymane, pusc = _wstrzymaj(page, "**/api/katalog/odswiez")
+    _przycisk(page, "Odśwież katalog").click()
+    _poczekaj_na_zadanie(page, wstrzymane)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+    page.route(LISTA_SKILLI, lambda route: route.fulfill(status=500, json={"detail": "awaria"}))
+
+    pusc()
+    expect(page.get_by_text("Nie udało się pobrać skilli")).to_have_count(1, timeout=LIMIT_MS)
+    _pole(dialog, "Produkuje").fill("inna.md")
+
+    ostrzezenie = _ostrzezenie(dialog)
+    expect(ostrzezenie).to_contain_text(NIE_SPRAWDZONO, timeout=LIMIT_MS)
+    # `Porzadki` ma tylko edytowany skill: o nim decyduje wylacznie brak listy
+    expect(ostrzezenie).to_contain_text("Porzadki")
+    expect(ostrzezenie).to_contain_text("Hotfix")
+
+
 # ------------------------------------------------------------------------------------ usun
 
 @pytest.mark.parametrize(("skill_id", "nazwa", "w_domu"), [
@@ -685,6 +828,25 @@ def test_przywrocenie_globalnego_pokazuje_roznice_i_usuwa_tylko_plik_lokalny(kok
         timeout=LIMIT_MS)
     assert not lokalny.exists()
     assert globalny.read_bytes() == przed
+    expect(kokpit.page.get_by_role("dialog")).to_have_count(0)
+    expect(_komunikat(kokpit.page, "usunięty, ale")).to_have_count(0)
+
+
+def test_gdy_po_przywroceniu_wygrywa_inna_wersja_niz_globalna_komunikat_podaje_jej_plik(kokpit):
+    inny = _pisz(kokpit.repo, "ocen-plan", _skill(
+        "ocen-plan", "Oceń plan z .claude", "reviewer", produces=["ocena.md"]), ".claude/skills")
+    _odswiez_katalog(kokpit)
+    lokalny, globalny = _plik(kokpit.repo, "ocen-plan"), _plik(kokpit.dom, "ocen-plan")
+    przed = inny.read_bytes(), globalny.read_bytes()
+    _wejdz(kokpit)
+    potwierdzenie = _przywracanie(kokpit)
+
+    _przycisk(potwierdzenie, PRZYWROC).click(timeout=LIMIT_MS)
+
+    expect(_komunikat(kokpit.page, ".claude/skills/ocen-plan/SKILL.md")).to_be_visible(
+        timeout=LIMIT_MS)
+    assert not lokalny.exists()
+    assert (inny.read_bytes(), globalny.read_bytes()) == przed
 
 
 def test_przed_odczytem_wersji_globalnej_nie_da_sie_potwierdzic_przywrocenia(kokpit):
