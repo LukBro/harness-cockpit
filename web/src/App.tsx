@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Builder } from "./Builder";
 import { fetchZSesja, Konto, odswiezSesje, PanelKonta, ustawPowrotDoLogowania, ustawToken, wytnijTokenResetu } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
 import { Projekty } from "./Projekty";
@@ -146,19 +147,40 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
   const [wybrany, setWybrany] = useState<{ id: string }>();
   // Obiekt z tego samego powodu: ponowny klik tego samego kafelka.
   const [zKafelka, setZKafelka] = useState<{ nazwa: string }>();
+  // Workflow otwarty w Builderze; nalezy do projektu, w ktorym go otwarto.
+  const [wBuilderze, setWBuilderze] = useState<{ projekt: string; nazwa: string | null }>();
+  const niezapisaneWBuilderze = useRef(false);
+  // Licznik udanych odswiezen katalogu: Builder pobiera po nim skille i waliduje od nowa.
+  const [katalog, setKatalog] = useState(0);
+  // Zmiana projektu montuje Builder od nowa, wiec pyta tak jak kafelek.
+  const projektWBelce = {
+    ...projekt,
+    wybierz: (id: string) => {
+      if (niezapisaneWBuilderze.current && !window.confirm("Porzucić niezapisane zmiany?")) return;
+      projekt.wybierz(id);
+    },
+  };
+  function otworzWBuilderze(nazwa: string) {
+    const otwarty = wBuilderze?.projekt === projekt.projektId ? wBuilderze.nazwa : null;
+    if (otwarty !== nazwa) {
+      if (niezapisaneWBuilderze.current && !window.confirm("Porzucić niezapisane zmiany?")) return;
+      setWBuilderze({ projekt: projekt.projektId, nazwa });
+    }
+    idz("/builder");
+  }
   function otworz(id: string) {
     otworzRun(id);
     setWybrany({ id });
   }
   return (
-    <Powloka adres={adres} idz={idz} belka={<WyborProjektu projekt={projekt} />} konto={<PanelKonta email={email} />}>
+    <Powloka adres={adres} idz={idz} belka={<WyborProjektu projekt={projektWBelce} />} konto={<PanelKonta email={email} />}>
       {/* Run zostaje zamontowany (strumien zdarzen, formularz): ukrywamy stylem. */}
       <div style={{ display: adres === "/" ? "block" : "none" }}>
         <NaglowekSekcji tytul="Workflowy" zdanie="Automaty dla poszczególnych czynności. Każdy złożony ze skilli." />
         {stanRunnera === "offline" && <PasekTrybuOdczytu />}
-        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={() => idz("/builder")} />
+        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={otworzWBuilderze} />
         <WidokRunu zKafelka={zKafelka} poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
-        <Definicje stanRunnera={stanRunnera} />
+        <Definicje stanRunnera={stanRunnera} naOdswiezenie={() => setKatalog((n) => n + 1)} />
         <PanelRunnerow />
       </div>
       {adres === "/projekty" && (
@@ -174,6 +196,24 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
           <NaglowekSekcji tytul="Builder" className="max-md:hidden" />
           <p className="md:hidden">Ten ekran działa na komputerze</p>
         </>
+      )}
+      {/* Po otwarciu workflow Builder zostaje zamontowany: zmiana sekcji nie gubi niezapisanych zmian. */}
+      {(adres === "/builder" || wBuilderze?.nazwa) && (
+        <div style={{ display: adres === "/builder" ? "block" : "none" }}>
+          <div className="max-md:hidden">
+            <Builder
+              key={projekt.projektId}
+              widoczny={adres === "/builder"}
+              katalog={katalog}
+              niezapisaneRef={niezapisaneWBuilderze}
+              projekt={Array.isArray(projekt.projekty) ? (projekt.projekty.find((p) => p.id === projekt.projektId)?.name ?? "") : ""}
+              projektId={projekt.projektId}
+              offline={stanRunnera === "offline"}
+              nazwa={wBuilderze?.projekt === projekt.projektId ? wBuilderze.nazwa : null}
+              otworz={(nazwa) => setWBuilderze({ projekt: projekt.projektId, nazwa })}
+            />
+          </div>
+        </div>
       )}
       {adres === "/runy" && <ListaRunow onOtworz={otworz} />}
       {adres === "/ustawienia" && <Ustawienia rola={rola} />}
@@ -196,7 +236,7 @@ function PasekTrybuOdczytu() {
 }
 
 // Katalog z cache w bazie: czytelny bez runnera. Odswiezenie wymaga runnera, bo dysk jest po jego stronie.
-function Definicje({ stanRunnera }: { stanRunnera: StanRunnera }) {
+function Definicje({ stanRunnera, naOdswiezenie }: { stanRunnera: StanRunnera; naOdswiezenie: () => void }) {
   const offline = stanRunnera === "offline";
   const [katalog, setKatalog] = useState<Katalog | null>(null);
   const [blad, setBlad] = useState(false);
@@ -230,6 +270,7 @@ function Definicje({ stanRunnera }: { stanRunnera: StanRunnera }) {
       }
       const k: Katalog = await r.json();
       setKatalog(k);
+      naOdswiezenie();
     } catch {
       setBladOdswiezenia(true);
     } finally {

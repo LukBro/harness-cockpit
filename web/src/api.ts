@@ -41,11 +41,18 @@ export type RunNaLiscie = Schemat["RunNaLiscie"];
 export type KrokGrafu = Schemat["KrokGrafu"];
 export type Artefakt = Schemat["Artefakt"];
 export type RunAnulowany = Schemat["RunAnulowany"];
+export type KrokStruktury = Schemat["KrokStruktury"];
+export type Pozycja = Schemat["Pozycja"];
+export type ProblemKroku = Schemat["ProblemKroku"];
+export type StrukturaWorkflowu = Schemat["StrukturaWorkflowu"];
+export type OdpowiedzZapisuStruktury = Schemat["OdpowiedzZapisuStruktury"];
+export type ListaSkilli = Schemat["ListaSkilli"];
+export type SkillNaLiscie = Schemat["SkillNaLiscie"];
+export type CapabilitiesProjektu = Schemat["CapabilitiesProjektu"];
 export type DuplikatIn = Schemat["DuplikatIn"];
 export type ImportWorkflowuIn = Schemat["ImportWorkflowuIn"];
 export type EksportWorkflowu = Schemat["EksportWorkflowu"];
 export type BrakiImportu = Schemat["BrakiImportu"];
-export type CapabilitiesProjektu = Schemat["CapabilitiesProjektu"];
 export type ZmianaProjektu = Schemat["ZmianaProjektu"];
 export type WynikSprawdzenia = Schemat["WynikSprawdzenia"];
 export type Gotowosc = Schemat["Gotowosc"];
@@ -53,7 +60,6 @@ export type WarunekGotowosci = Schemat["WarunekGotowosci"];
 export type WyborKatalogu = Schemat["WyborKatalogu"];
 export type ProsbaOWyborKatalogu = Schemat["ProsbaOWyborKatalogu"];
 export type NowyProjekt = Schemat["NowyProjekt"];
-export type ListaSkilli = Schemat["ListaSkilli"];
 
 // JSON z kokpitu. Kazda porazka to Error z komunikatem do pokazania (`detail` doslownie).
 export async function pobierzJson<T>(url: string, metoda = "GET", cialo?: object): Promise<T> {

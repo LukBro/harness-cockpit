@@ -64,7 +64,7 @@ export function Workflowy({
   projektId: string;
   offline: boolean;
   uruchom: (nazwa: string) => void;
-  otworzBuilder: () => void;
+  otworzBuilder: (nazwa: string) => void;
 }) {
   const [proba, setProba] = useState(0);
   const [wynik, setWynik] = useState<{ projekt: string; lista: WorkflowNaLiscie[]; blad: string | null } | null>(null);
