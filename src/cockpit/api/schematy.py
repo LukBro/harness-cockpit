@@ -241,6 +241,12 @@ class Projekt(BaseModel):
     created_at: str
 
 
+class WyborKatalogu(BaseModel):
+    """Wynik okna wyboru katalogu na maszynie runnera (HAR-281); `sciezka` tylko dla `wybrano`."""
+    wynik: Literal["wybrano", "anulowano", "brak_sesji", "przekroczony_czas"]
+    sciezka: str | None
+
+
 MAX_NAZWA_CAPABILITY = 100
 MAX_KOMENDA_CAPABILITY = 1000
 

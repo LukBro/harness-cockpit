@@ -16,6 +16,8 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
 
+from cockpit.settings import settings
+
 # Gorny limit kolejki jednego subskrybenta strumienia runu (HAR-204); wolny odbiorca nie rosnie w pamieci.
 MAKS_ZDARZEN_W_KOLEJCE_SUBSKRYBENTA = 1000
 # Wartownik w kolejce subskrybenta: odlaczono go po przepelnieniu, strumien ma sie zakonczyc.
@@ -215,11 +217,12 @@ async def zapytaj(
     _oczekujace[req_id] = (runner_id, fut)
     try:
         # Pola protokolu na koncu: dane nie moga ich nadpisac. `nadano_o` (zegar kokpitu, epoch)
-        # i `wazne_s` (= czas czekania kokpitu) pozwalaja runnerowi odrzucic zapytanie, na ktore
-        # kokpit juz nie czeka, zamiast wykonac je po fakcie (HAR-201).
+        # i `wazne_s` pozwalaja runnerowi odrzucic zapytanie, na ktore kokpit juz nie czeka,
+        # zamiast wykonac je po fakcie (HAR-201). `wazne_s` to limit DORECZENIA: przy dlugim
+        # czekaniu (okno wyboru katalogu, HAR-281) konczy sie na zwyklym limicie zapytania.
         await send_to_runner(runner_id, {
             **dane, "type": typ, "req_id": req_id,
-            "nadano_o": time.time(), "wazne_s": timeout_s,
+            "nadano_o": time.time(), "wazne_s": min(timeout_s, settings.runner_zapytanie_timeout_s),
         })
         return await asyncio.wait_for(fut, timeout_s)
     finally:

@@ -57,9 +57,11 @@ async def zapytaj_runnera(
 
 async def _wyslij_i_sprawdz(
     runner_id: str, typ: str, dane: dict[str, Any], wyslij: Wyslij,
+    limit_czekania_s: float | None = None,
 ) -> Any:
     try:
-        cialo = await wyslij(runner_id, typ, dane, settings.runner_zapytanie_timeout_s)
+        cialo = await wyslij(
+            runner_id, typ, dane, limit_czekania_s or settings.runner_zapytanie_timeout_s)
     except TimeoutError:
         raise StanNiemozliwy("runner nie odpowiedzial w limicie czasu") from None
     if len(json.dumps(cialo).encode()) > settings.runner_odpowiedz_max_kb * 1024:
