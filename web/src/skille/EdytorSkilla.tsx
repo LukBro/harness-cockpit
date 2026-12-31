@@ -158,12 +158,17 @@ function Formularz({
   const lokalny = skill?.sciezka.startsWith(".cockpit/skills/") ?? false;
   const nadpisany = skill?.zakres === "nadpisany";
 
-  // Nowy skill i duplikat przeslaniaja wpis o tym samym id; bez listy nie wiadomo, czy taki jest.
+  // Nowy skill i duplikat przeslaniaja skill o tym samym id. Lista skilli pochodzi z cache, wiec
+  // brak id na niej nie wystarcza: pytamy tez workflowy czytane na zywo, a nieodczytany liczy sie jak uzycie.
   const idCelu = skill ? skill.id : id.trim();
+  const workflowy = useWorkflowy(projektId);
   const ostrzegac = skill
     ? pola.rola !== wzor.baza.rola || (["consumes", "produces", "needs"] as const).some((k) => pola[k] !== wzor.baza[k])
-    : idCelu !== "" && (skille === null || skille.some((s) => s.id === idCelu));
-  const workflowy = useWorkflowy(projektId);
+    : idCelu !== "" &&
+      (skille === null ||
+        skille.some((s) => s.id === idCelu) ||
+        !Array.isArray(workflowy) ||
+        workflowy.some(({ struktura }) => !czytelna(struktura) || struktura.kroki.some((k) => k.skill === idCelu)));
   const sprawdzam = ostrzegac && workflowy === "ladowanie";
 
   const brakujace = capabilities === null ? [] : lista(pola.needs).filter((n) => !Object.hasOwn(capabilities, n));
@@ -414,6 +419,9 @@ function Brief({ poczatek, onZmiana }: { poczatek: string; onZmiana: (v: string)
 type Workflow = { nazwa: string; struktura: StrukturaWorkflowu | null };
 type Workflowy = Workflow[] | "ladowanie" | "blad";
 
+// Bez krokow albo z niepoprawnym krokiem nie wiadomo, ktorych skilli workflow uzywa.
+const czytelna = (s: StrukturaWorkflowu | null): s is StrukturaWorkflowu => s !== null && s.niepoprawne.length === 0 && s.kroki.length > 0;
+
 // Pobierane przy otwarciu edytora, zeby wynik byl gotowy przed zapisem.
 function useWorkflowy(projektId: string): Workflowy {
   const [wynik, setWynik] = useState<Workflowy>("ladowanie");
@@ -489,7 +497,7 @@ function OstrzezenieWorkflow({ workflowy, skille, role, skillId, baza, po }: { w
     for (const { nazwa, struktura } of workflowy) {
       // Skill spoza rejestru albo z problemem: jego artefaktow nie znamy.
       const nieznany = (k: KrokStruktury) => !!k.skill && (!rejestr.has(k.skill) || rejestr.get(k.skill)!.problem != null);
-      if (skille === null || !struktura || struktura.niepoprawne.length > 0 || struktura.kroki.length === 0 || struktura.kroki.some(nieznany)) {
+      if (skille === null || !czytelna(struktura) || struktura.kroki.some(nieznany)) {
         niesprawdzone.push(nazwa);
         continue;
       }

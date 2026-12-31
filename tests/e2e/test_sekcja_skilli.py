@@ -1168,3 +1168,202 @@ def test_nieudany_odczyt_wersji_globalnej_to_blad_i_zablokowane_potwierdzenie(ko
     expect(potwierdzenie).not_to_contain_text("Brak różnic")
     expect(_przycisk(potwierdzenie, PRZYWROC)).to_be_disabled()
     assert _plik(kokpit.repo, "ocen-plan").is_file()
+
+
+# ------------------------------------------- id spoza listy skilli (katalog starszy niz dysk)
+
+NIKT_NIE_UZYWA = "nikt-nie-uzywa"
+
+
+def _workflow(kokpit, nazwa: str, kroki: str) -> None:
+    (kokpit.repo / ".cockpit" / "workflows" / f"{nazwa}.yaml").write_text(
+        f"name: {nazwa}\nsteps:\n{kroki}")
+
+
+def _struktura(kokpit, nazwa: str) -> dict:
+    return _api(kokpit, f"/api/workflows/{nazwa}?project={kokpit.projekt}")
+
+
+def _globalny_dopisany_bez_odswiezenia(kokpit) -> None:
+    """`Archiwum` uzywa globalnego `archiwizuj`, ktorego katalog kokpitu jeszcze nie zna."""
+    _pisz(kokpit.dom, "archiwizuj",
+          _skill("archiwizuj", "Archiwizuj", "gatherer", produces=["archiwum.md"]))
+    _workflow(kokpit, "Archiwum", "  a: {skill: archiwizuj}\n")
+    assert "archiwizuj" not in _lista_api(kokpit)
+    struktura = _struktura(kokpit, "Archiwum")
+    assert struktura["niepoprawne"] == [], struktura
+    assert [k["skill"] for k in struktura["kroki"]] == ["archiwizuj"], struktura
+
+
+def _wypelnij_nowy(dialog, skill_id: str) -> None:
+    _pole(dialog, "Identyfikator").fill(skill_id)
+    _pole(dialog, "Nazwa").fill("Po swojemu")
+    _rola(dialog).select_option(value="gatherer")
+    _pole(dialog, "Produkuje").fill("inne.md")
+    _pole(dialog, "Brief").fill("Brief.")
+
+
+def test_nowy_skill_o_identyfikatorze_spoza_katalogu_uzywanym_przez_workflow_to_nie_sprawdzono(
+    kokpit,
+):
+    _globalny_dopisany_bez_odswiezenia(kokpit)
+    _wejdz(kokpit)
+    zapisy = _zapisy(kokpit.page)
+    dialog = _nowy(kokpit)
+
+    _wypelnij_nowy(dialog, "archiwizuj")
+
+    _ma_ostrzezenie(dialog, NIE_SPRAWDZONO, "Archiwum")
+    assert zapisy == []
+    assert not _plik(kokpit.repo, "archiwizuj").exists()
+
+
+def test_duplikat_o_identyfikatorze_spoza_katalogu_uzywanym_przez_workflow_to_nie_sprawdzono(
+    kokpit,
+):
+    _globalny_dopisany_bez_odswiezenia(kokpit)
+    _wejdz(kokpit)
+    zapisy = _zapisy(kokpit.page)
+    _przycisk(_edytor(kokpit, "implementuj", "Implementuj"), "Duplikuj").click()
+    dialog = kokpit.page.get_by_role("dialog", name="Nowy skill", exact=True)
+
+    _pole(dialog, "Identyfikator").fill("archiwizuj")
+
+    _ma_ostrzezenie(dialog, NIE_SPRAWDZONO, "Archiwum")
+    assert zapisy == []
+    assert not _plik(kokpit.repo, "archiwizuj").exists()
+
+
+@pytest.fixture
+def kokpit_bez_katalogu(zalogowana_strona, adres_kokpitu, token_runnera, tmp_path):
+    """Projekt z globalnym `zbierz` uzytym w `Notatki`, ktorego katalogu nikt nie odswiezyl."""
+    repo = _repozytorium(tmp_path / "projekt", WORKFLOW)
+    dom = tmp_path / "runner" / "dom"
+    _pisz(dom, "zbierz", _skill("zbierz", "Zbierz notatki", "gatherer", produces=["notatki.md"]))
+    projekt = _zasiej_projekt(repo, NAZWA_PROJEKTU)
+    with _runner(adres_kokpitu, token_runnera, tmp_path / "runner", (repo,)):
+        k = SimpleNamespace(page=zalogowana_strona, adres=adres_kokpitu, projekt=projekt,
+                            repo=repo, dom=dom)
+        _workflow(k, "Notatki", "  a: {skill: zbierz}\n")
+        yield k
+
+
+def test_w_projekcie_z_nigdy_nieodswiezonym_katalogiem_nowy_skill_uzywany_przez_workflow_ostrzega(
+    kokpit_bez_katalogu,
+):
+    k = kokpit_bez_katalogu
+    katalog = _api(k, f"/api/skills?project={k.projekt}")
+    assert (katalog["odswiezono_at"], katalog["skille"]) == (None, []), katalog
+    _wejdz(k)
+    zapisy = _zapisy(k.page)
+    dialog = _nowy(k)
+
+    _wypelnij_nowy(dialog, "zbierz")
+
+    _ma_ostrzezenie(dialog, NIE_SPRAWDZONO, "Notatki")
+    assert zapisy == []
+    assert not _plik(k.repo, "zbierz").exists()
+
+
+def test_nowy_skill_ktorego_identyfikatora_nie_uzywa_zaden_workflow_nie_ma_ostrzezenia(kokpit):
+    # inny nieznany katalogowi skill w workflow: decyduje wylacznie wpisany identyfikator
+    _globalny_dopisany_bez_odswiezenia(kokpit)
+    assert NIKT_NIE_UZYWA not in _lista_api(kokpit)
+    for nazwa in (WORKFLOW, "Archiwum"):
+        struktura = _struktura(kokpit, nazwa)
+        assert struktura["niepoprawne"] == [], struktura
+        assert NIKT_NIE_UZYWA not in [k["skill"] for k in struktura["kroki"]], struktura
+    _wejdz(kokpit)
+    with kokpit.page.expect_response(re.compile(r"/api/workflows/Archiwum\?"), timeout=LIMIT_MS):
+        dialog = _nowy(kokpit)
+
+    _wypelnij_nowy(dialog, NIKT_NIE_UZYWA)
+
+    expect(_przycisk(dialog, "Zapisz")).to_be_enabled(timeout=LIMIT_MS)
+    expect(_ostrzezenie(dialog)).to_have_count(0)
+
+
+def test_nowego_skilla_spoza_listy_nie_da_sie_zapisac_dopoki_trwa_odczyt_workflow(kokpit):
+    _wejdz(kokpit)
+    page = kokpit.page
+    expect(_kafelek(page, "implementuj")).to_be_visible(timeout=LIMIT_MS)
+    wstrzymane, pusc = _wstrzymaj(page, WORKFLOWY)
+    dialog = _nowy(kokpit)
+    _poczekaj_na_zadanie(page, wstrzymane)
+
+    _wypelnij_nowy(dialog, NIKT_NIE_UZYWA)
+
+    expect(_przycisk(dialog, "Zapisz")).to_be_disabled(timeout=LIMIT_MS)
+    pusc()
+    expect(_przycisk(dialog, "Zapisz")).to_be_enabled(timeout=LIMIT_MS)
+
+
+def test_bez_listy_workflow_nowy_skill_spoza_katalogu_to_nie_sprawdzono(kokpit):
+    kokpit.page.route(WORKFLOWY, lambda route: route.fulfill(
+        status=500, json={"detail": "awaria"}))
+    _wejdz(kokpit)
+    dialog = _nowy(kokpit)
+
+    _wypelnij_nowy(dialog, NIKT_NIE_UZYWA)
+
+    expect(_ostrzezenie(dialog)).to_contain_text(NIE_SPRAWDZONO, timeout=LIMIT_MS)
+
+
+def test_nieodczytany_workflow_przy_nowym_skillu_spoza_katalogu_to_nie_sprawdzono_z_nazwa(kokpit):
+    _workflow(kokpit, "Notatki", "  a: {skill: zbierz}\n")
+    kokpit.page.route(re.compile(r"/api/workflows/Notatki\?"), lambda route: route.fulfill(
+        status=500, json={"detail": "awaria"}))
+    _wejdz(kokpit)
+    dialog = _nowy(kokpit)
+
+    _wypelnij_nowy(dialog, NIKT_NIE_UZYWA)
+
+    _ma_ostrzezenie(dialog, NIE_SPRAWDZONO, "Notatki")
+
+
+def test_workflow_z_niepoprawnym_krokiem_przy_nowym_skillu_spoza_katalogu_to_nie_sprawdzono(kokpit):
+    _workflow(kokpit, "Dziurawy", "  a: {skill: zbierz}\n  b: nie-mapa\n")
+    struktura = _struktura(kokpit, "Dziurawy")
+    assert struktura["niepoprawne"] == ["b"], struktura
+    _wejdz(kokpit)
+    dialog = _nowy(kokpit)
+
+    _wypelnij_nowy(dialog, NIKT_NIE_UZYWA)
+
+    _ma_ostrzezenie(dialog, NIE_SPRAWDZONO, "Dziurawy")
+
+
+def test_przy_nieudanym_odczycie_listy_skilli_nowy_skill_to_nie_sprawdzono(kokpit):
+    kokpit.page.route(LISTA_SKILLI, lambda route: route.fulfill(
+        status=500, json={"detail": "awaria"}))
+    _wejdz(kokpit)
+    expect(kokpit.page.get_by_text("Nie udało się pobrać skilli")).to_have_count(
+        1, timeout=LIMIT_MS)
+    dialog = _nowy(kokpit)
+
+    _wypelnij_nowy(dialog, NIKT_NIE_UZYWA)
+
+    _ma_ostrzezenie(dialog, NIE_SPRAWDZONO, WORKFLOW)
+
+
+def test_pole_wymaga_w_projekcie_bez_capabilities_mowi_ze_zadnych_nie_zdefiniowano(kokpit):
+    (kokpit.repo / ".cockpit" / "project.yaml").write_text("capabilities: {}\n")
+    assert _api(kokpit, f"/api/projects/{kokpit.projekt}")["capabilities"] == {}
+    _wejdz(kokpit)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+
+    expect(_pole(dialog, "Wymaga")).to_have_accessible_description(
+        "Projekt nie ma zdefiniowanych capabilities.", timeout=LIMIT_MS)
+
+
+def test_pole_wymaga_po_nieudanym_odczycie_projektu_mowi_ze_capabilities_nie_odczytano(kokpit):
+    projekt = re.compile(rf"/api/projects/{kokpit.projekt}$")
+    kokpit.page.route(projekt, lambda route: route.fulfill(
+        status=500, json={"detail": "awaria"}))
+    # przed odpowiedzia tekst jest ten sam: asercja dopiero po nieudanym odczycie
+    with kokpit.page.expect_response(projekt, timeout=LIMIT_MS):
+        _wejdz(kokpit)
+    dialog = _edytor(kokpit, "implementuj", "Implementuj")
+
+    expect(_pole(dialog, "Wymaga")).to_have_accessible_description(
+        "Capabilities po przecinku. Nie odczytano capabilities projektu.", timeout=LIMIT_MS)
