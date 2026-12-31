@@ -180,10 +180,18 @@ function WidokProjektu({ projektId }: { projektId: string }) {
   const [wersjaKomend, setWersjaKomend] = useState(0);
   const warunki = gotowosc?.wersja === wersjaKomend ? gotowosc.warunki : null;
   const zapisane = caps.dane?.capabilities ?? null;
+  // Komendy po zapisie o nieznanym skutku, jeszcze nie odczytane ponownie z pliku.
+  const [nieznane, setNieznane] = useState<string[]>([]);
+
+  function poNieznanymZapisie(nazwa: string) {
+    setWersjaKomend((v) => v + 1);
+    setNieznane((n) => [...n, nazwa]);
+  }
 
   // Jeden klucz z odpowiedzi: rownolegle zapisy innych wierszy sie nie nadpisuja.
   function poZapisie(nazwa: string, komenda: string | undefined) {
     setWersjaKomend((v) => v + 1);
+    setNieznane((n) => n.filter((x) => x !== nazwa));
     caps.setDane((d) => {
       if (!d) return d;
       const nowe = { ...d.capabilities };
@@ -197,7 +205,7 @@ function WidokProjektu({ projektId }: { projektId: string }) {
     <>
       <Sekcja nazwa="Capabilities">
         {zapisane !== null ? (
-          <TabelaCapability projektId={projektId} zapisane={zapisane} naZapis={poZapisie} />
+          <TabelaCapability projektId={projektId} zapisane={zapisane} nieznane={nieznane} naZapis={poZapisie} naNieznany={poNieznanymZapisie} />
         ) : caps.blad !== null ? (
           <StanBledu onPonow={caps.ponow}>{caps.blad}</StanBledu>
         ) : (
@@ -209,7 +217,7 @@ function WidokProjektu({ projektId }: { projektId: string }) {
           lista={skille.dane}
           blad={skille.blad}
           ponow={skille.ponow}
-          zapisane={zapisane}
+          zapisane={nieznane.length > 0 ? null : zapisane}
           ladowanie={zapisane === null && caps.blad === null}
         />
       </Sekcja>

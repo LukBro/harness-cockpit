@@ -43,6 +43,16 @@ ktorej dotyczyla akcja.
      (niezaliczona) albo "przekroczony limit czasu" (limit_czasu) - decyduje `stan`, nie kod;
      "kod wyjścia <n>" albo "brak kodu wyjścia" (null, nigdy 0); wyjscie doslownie; `powod`,
      ale tylko gdy rozni sie od napisu o kodzie (API daje powod "kod wyjścia 1" - nie dublowac).
+     Wynik widac tylko, gdy tekst w polu jest rowny zapisanej komendzie.
+   - zapis bez potwierdzenia (blad albo zerwane polaczenie): front czyta projekt ponownie,
+     zachowujac wpisany tekst i komunikat; do udanego odczytu "Sprawdź" wiersza jest wylaczony,
+     a wynik gotowosci jest nieaktualny jak po udanym zapisie. W trakcie odczytu w wierszu jest
+     "Odczytuję zapisaną komendę…"; po nieudanym: "Nie wiadomo, jaka komenda jest zapisana: <detail>"
+     i przycisk "Odczytaj ponownie <nazwa>".
+   - po udanym POST sprawdzenia front robi GET projektu i porownuje komende (runner uruchamia te
+     z pliku w chwili sprawdzenia). Inna niz zapamietana: role=alert w wierszu z tekstem
+     "zmieniła się w pliku", bez wyniku, pole pokazuje komende z pliku. Nieudany GET: stan jak po
+     zapisie bez potwierdzenia (bez wyniku, "Sprawdź" wylaczony).
    - GET /api/projects/{id} z bledem: role=alert i BRAK tabeli (nieznane to nie puste).
 5. region "Skille pomijane": z GET /api/skills?project= i zapisanych capabilities. Skill odpada,
    gdy brakuje ktoregokolwiek z `needs`.
@@ -908,3 +918,242 @@ def test_wynik_gotowosci_spozniony_po_zapisie_komendy_nie_pojawia_sie(projekt_do
     expect(page.get_by_text("Sprawdzam gotowość…")).to_have_count(0)
     expect(_przycisk(page, "Sprawdź gotowość projektu")).to_be_enabled()
     expect(_region(page, "Gotowość").get_by_text(NIEAKTUALNY)).to_be_visible()
+
+
+# ------------------------------------------------------- zapis o nieznanym wyniku i stare wyniki
+
+def _konflikt(route) -> None:
+    route.fulfill(status=409, json={"detail": "runner nie odpowiedzial w limicie czasu"})
+
+
+def _zerwane_polaczenie(route) -> None:
+    route.abort("connectionreset")
+
+
+ZGUBIONE_ODPOWIEDZI = {"argvalues": [_konflikt, _zerwane_polaczenie], "ids": ["limit_czasu_409", "zerwane_polaczenie"]}
+
+
+def _zapisz_bez_potwierdzenia(page, repo, odpowiedz, odczyt_tez_zawodzi: bool = False) -> list[str]:
+    """Zapis `lint` dochodzi do kokpitu i runnera, ale przegladarka nie dostaje potwierdzenia.
+    Zwraca liste ponownych odczytow projektu, ktorym celowo odmowiono."""
+    odmowione_odczyty: list[str] = []
+
+    def obsluz(route):
+        if route.request.method == "PATCH":
+            route.fetch(timeout=LIMIT_MS)
+            odpowiedz(route)
+        elif route.request.method == "GET" and odczyt_tez_zawodzi:
+            odmowione_odczyty.append(route.request.url)
+            route.fulfill(status=500, json={"detail": "awaria odczytu"})
+        else:
+            route.fallback()
+
+    page.route(PROJEKT, obsluz)
+    _start_zapisu(page)
+    expect(_wiersz(page, "lint").get_by_role("alert")).to_be_visible(timeout=LIMIT_MS)
+    assert "lint: git --exec-path" in _yaml(repo)
+    return odmowione_odczyty
+
+
+@pytest.mark.parametrize("odpowiedz", **ZGUBIONE_ODPOWIEDZI)
+def test_zapis_o_nieznanym_wyniku_uniewaznia_wczesniejszy_wynik_gotowosci(projekt_do_gotowosci, odpowiedz):
+    page, repo, _ = projekt_do_gotowosci
+    gotowosc = _region(page, "Gotowość")
+    integracje = _region(page, "Integracje")
+    _sprawdz_gotowosc(page)
+    expect(_tekst(_warunek(page, "Komenda test_narrow"), "tak")).to_be_visible(timeout=60_000)
+    expect(_tekst(integracje, "tak")).to_be_visible(timeout=LIMIT_MS)
+
+    _zapisz_bez_potwierdzenia(page, repo, odpowiedz)
+
+    expect(gotowosc.get_by_role("listitem")).to_have_count(0, timeout=LIMIT_MS)
+    expect(integracje.get_by_text("Integracja ticketowa")).to_have_count(0, timeout=LIMIT_MS)
+    expect(gotowosc.get_by_text(NIEAKTUALNY)).to_be_visible(timeout=LIMIT_MS)
+    expect(_komenda(page, "lint")).to_have_value("git --exec-path")
+    expect(_wiersz(page, "lint").get_by_role("alert")).to_be_visible()
+
+
+@pytest.mark.parametrize("odpowiedz", **ZGUBIONE_ODPOWIEDZI)
+def test_po_zapisie_o_nieznanym_wyniku_nie_da_sie_sprawdzic_nowej_komendy_pod_nazwa_starej(
+    projekt_do_gotowosci, odpowiedz
+):
+    page, repo, _ = projekt_do_gotowosci
+    sprawdzenia = []
+    page.on("request", lambda r: SPRAWDZENIE.search(r.url) and sprawdzenia.append(r.url))
+    _zapisz_bez_potwierdzenia(page, repo, odpowiedz)
+
+    _komenda(page, "lint").fill("sh pada.sh")   # tekst sprzed zapisu; w pliku jest juz inna komenda
+
+    expect(_przycisk(page, "Sprawdź lint")).to_be_disabled(timeout=LIMIT_MS)
+    expect(_tekst(_wiersz(page, "lint"), "działa")).to_have_count(0)
+    assert sprawdzenia == []
+    # kokpit zna juz komende z pliku, wiec te wlasnie mozna sprawdzic
+    _komenda(page, "lint").fill("git --exec-path")
+    expect(_przycisk(page, "Sprawdź lint")).to_be_enabled(timeout=LIMIT_MS)
+    _przycisk(page, "Sprawdź lint").click()
+    expect(_tekst(_wiersz(page, "lint"), "działa")).to_be_visible(timeout=LIMIT_MS)
+
+
+def test_gdy_po_nieudanym_zapisie_nie_da_sie_odczytac_komend_nie_mozna_sprawdzic_wiersza(projekt_do_gotowosci):
+    page, repo, _ = projekt_do_gotowosci
+    odczyty = _zapisz_bez_potwierdzenia(page, repo, _konflikt, odczyt_tez_zawodzi=True)
+
+    _komenda(page, "lint").fill("sh pada.sh")
+
+    expect(_przycisk(page, "Sprawdź lint")).to_be_disabled(timeout=LIMIT_MS)
+    page.wait_for_timeout(500)   # czas na dokonczenie nieudanego odczytu
+    assert odczyty
+    expect(_przycisk(page, "Sprawdź lint")).to_be_disabled()
+
+
+def test_w_trakcie_ponownego_odczytu_komendy_nie_mozna_zapisac_wiersza(projekt_do_gotowosci):
+    page, _, _ = projekt_do_gotowosci
+    odczyty = []
+
+    def obsluz(route):
+        if route.request.method == "PATCH":
+            _konflikt(route)
+        else:
+            odczyty.append(route)   # odczyt wstrzymany
+
+    page.route(PROJEKT, obsluz)
+    with page.expect_request(lambda r: r.method == "GET" and bool(PROJEKT.search(r.url)), timeout=LIMIT_MS):
+        _start_zapisu(page)
+    expect(_wiersz(page, "lint").get_by_text("Odczytuję zapisaną komendę…")).to_be_visible(timeout=LIMIT_MS)
+    expect(_przycisk(page, "Zapisz lint")).to_be_disabled()
+
+    odczyty[0].continue_()
+
+    expect(_przycisk(page, "Zapisz lint")).to_be_enabled(timeout=LIMIT_MS)
+    expect(_wiersz(page, "lint").get_by_text("Odczytuję zapisaną komendę…")).to_have_count(0)
+
+
+def test_po_nieudanym_odczycie_ponowny_odczyt_pozwala_znow_sprawdzic_komende_z_pliku(projekt_do_gotowosci):
+    page, repo, _ = projekt_do_gotowosci
+    _zapisz_bez_potwierdzenia(page, repo, _konflikt, odczyt_tez_zawodzi=True)
+    ponow = _przycisk(page, "Odczytaj ponownie lint")
+    expect(ponow).to_be_visible(timeout=LIMIT_MS)
+    page.unroute(PROJEKT)
+
+    ponow.click()
+
+    expect(_przycisk(page, "Sprawdź lint")).to_be_enabled(timeout=LIMIT_MS)
+    expect(_komenda(page, "lint")).to_have_value("git --exec-path")
+    expect(ponow).to_have_count(0)
+
+
+def test_wynik_sprawdzenia_nie_pojawia_sie_gdy_w_jego_trakcie_zapis_skonczyl_sie_niewiadoma(projekt_do_gotowosci):
+    page, repo, _ = projekt_do_gotowosci
+    wstrzymane = []
+    page.route(SPRAWDZENIE, lambda r: wstrzymane.append(r))
+    with page.expect_request(SPRAWDZENIE, timeout=LIMIT_MS):
+        _start_sprawdzenia(page)
+    _zapisz_bez_potwierdzenia(page, repo, _konflikt, odczyt_tez_zawodzi=True)
+    _komenda(page, "lint").fill("sh pada.sh")
+
+    wstrzymane[0].fulfill(json={"stan": "zaliczona", "kod_wyjscia": 0, "wyjscie": "ok", "powod": None})
+
+    expect(_wiersz(page, "lint").get_by_text("Sprawdzam…")).to_have_count(0, timeout=LIMIT_MS)
+    expect(_tekst(_wiersz(page, "lint"), "działa")).to_have_count(0)
+
+
+def test_po_zapisie_o_nieznanym_wyniku_nie_wiadomo_ktore_skille_odpadna(
+    zalogowana_strona, adres_kokpitu, uruchom_runnera, tmp_path
+):
+    page = zalogowana_strona
+    repo = _repo(tmp_path / "sklep", _ustawione_poza("e2e"), {"porzadki": ["lint"]})
+    _zasiej_projekt(repo, "sklep")
+    with uruchom_runnera(repo):
+        _odswiez_katalog(page, adres_kokpitu)
+        _otworz(page, adres_kokpitu)
+        obszar = _region(page, "Skille pomijane")
+        expect(obszar).to_contain_text("Żaden skill nie zostanie pominięty", timeout=LIMIT_MS)
+
+        _zapisz_bez_potwierdzenia(page, repo, _konflikt, odczyt_tez_zawodzi=True)
+
+        expect(obszar.get_by_text("Nie wiadomo, które skille zostaną pominięte")).to_be_visible(timeout=LIMIT_MS)
+        expect(obszar.get_by_text("Żaden skill")).to_have_count(0)
+
+
+def test_wpisanie_innej_komendy_bez_zapisu_usuwa_wynik_sprawdzenia_z_wiersza(projekt_z_komendami):
+    page, repo = projekt_z_komendami
+    wiersz = _wiersz(page, "test_narrow")
+    _przycisk(page, "Sprawdź test_narrow").click()
+    expect(_tekst(wiersz, "działa")).to_be_visible(timeout=LIMIT_MS)
+
+    _komenda(page, "test_narrow").fill("sh pada.sh")
+
+    expect(_tekst(wiersz, "działa")).to_have_count(0, timeout=LIMIT_MS)
+    expect(_tekst(wiersz, "kod wyjścia 0")).to_have_count(0)
+    assert "test_narrow: git --version" in _yaml(repo)
+
+
+# ------------------------------------------------------- komenda zmieniona w pliku poza kokpitem
+
+def _zmien_lint_w_pliku(repo: Path) -> None:
+    """Edycja `project.yaml` z pominieciem UI: przegladarka nadal pamieta `sh pada.sh`."""
+    plik = repo / ".cockpit" / "project.yaml"
+    plik.write_text(_yaml(repo).replace("lint: sh pada.sh", "lint: git --exec-path"))
+    assert "lint: git --exec-path" in _yaml(repo)
+
+
+def test_wynik_komendy_zmienionej_w_pliku_nie_jest_przypisany_komendzie_widocznej_wczesniej(projekt_do_gotowosci):
+    page, repo, _ = projekt_do_gotowosci
+    wiersz = _wiersz(page, "lint")
+    _zmien_lint_w_pliku(repo)
+
+    _przycisk(page, "Sprawdź lint").click()
+
+    expect(wiersz.get_by_role("alert")).to_contain_text("zmieniła się w pliku", timeout=LIMIT_MS)
+    expect(_tekst(wiersz, "działa")).to_have_count(0)
+    expect(_komenda(page, "lint")).to_have_value("git --exec-path")
+
+    _przycisk(page, "Sprawdź lint").click()
+
+    expect(_tekst(wiersz, "działa")).to_be_visible(timeout=LIMIT_MS)
+    expect(wiersz.get_by_text("zmieniła się w pliku")).to_have_count(0)
+
+
+def test_gdy_po_sprawdzeniu_nie_da_sie_odczytac_komendy_wynik_nie_jest_pokazany(projekt_do_gotowosci):
+    page, repo, _ = projekt_do_gotowosci
+    wiersz = _wiersz(page, "lint")
+    _zmien_lint_w_pliku(repo)   # sprawdzenie sie udaje, wiec bez odczytu pokazaloby "działa"
+    page.route(PROJEKT, lambda r: r.fulfill(status=500, json={"detail": "awaria odczytu"}))
+
+    with page.expect_response(SPRAWDZENIE, timeout=LIMIT_MS) as sprawdzenie:
+        _przycisk(page, "Sprawdź lint").click()
+    assert sprawdzenie.value.status == 200
+
+    expect(wiersz.get_by_text("Nie wiadomo, jaka komenda jest zapisana: awaria odczytu")).to_be_visible(
+        timeout=LIMIT_MS)
+    expect(_tekst(wiersz, "działa")).to_have_count(0)
+    expect(_przycisk(page, "Sprawdź lint")).to_be_disabled()
+
+    page.unroute(PROJEKT)
+    _przycisk(page, "Odczytaj ponownie lint").click()
+
+    expect(_przycisk(page, "Odczytaj ponownie lint")).to_have_count(0, timeout=LIMIT_MS)
+    expect(_komenda(page, "lint")).to_have_value("git --exec-path")
+    expect(_przycisk(page, "Zapisz lint")).to_be_disabled()
+
+
+def test_zapis_nowej_komendy_w_trakcie_sprawdzenia_nie_jest_zgloszony_jako_zmiana_w_pliku(projekt_do_gotowosci):
+    page, repo, _ = projekt_do_gotowosci
+    wiersz = _wiersz(page, "lint")
+    wstrzymane = []
+    page.route(SPRAWDZENIE, lambda r: wstrzymane.append(r))
+    with page.expect_request(SPRAWDZENIE, timeout=LIMIT_MS):
+        _start_sprawdzenia(page)
+    _start_zapisu(page)
+    expect(_tekst(wiersz, "Zapisano")).to_be_visible(timeout=LIMIT_MS)
+    assert "lint: git --exec-path" in _yaml(repo)
+
+    wstrzymane[0].fulfill(json={"stan": "zaliczona", "kod_wyjscia": 0, "wyjscie": "stary-wynik", "powod": None})
+
+    expect(wiersz.get_by_text("Sprawdzam…")).to_have_count(0, timeout=LIMIT_MS)
+    page.wait_for_timeout(1000)   # czas na ewentualny odczyt projektu po sprawdzeniu
+    expect(wiersz.get_by_text("Odczytuję zapisaną komendę…")).to_have_count(0, timeout=LIMIT_MS)
+    expect(_tekst(wiersz, "działa")).to_have_count(0)
+    expect(wiersz.get_by_text("stary-wynik")).to_have_count(0)
+    expect(_komenda(page, "lint")).to_have_value("git --exec-path")
+    expect(page.get_by_text("zmieniła się w pliku")).to_have_count(0)
