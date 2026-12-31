@@ -269,6 +269,11 @@ def domyslne_wyjatki() -> dict[type, str]:
         konta.ProsbaOReset: "email służy tylko do wyszukania konta",
         konta.PotwierdzenieResetu: "token i hasło nie są zapisywane jawnie",
         konta.ZmianaHasla: "hasła nie są zapisywane jawnie",
+        schematy.PrzyjmijZaproszenieIn: "token trafia tylko do sha256",
+        schematy.AktywnyZespolIn: (
+            "zespol_id trafia do Sesja.tenant_id dopiero po sprawdzeniu członkostwa; "
+            "kolumna FK bez String(n) w modelu"),
+        schematy.PrzeniesienieWlasnosciIn: "user_id służy tylko do wyszukania członkostwa",
     }
 
 
@@ -290,6 +295,8 @@ def domyslne_pary() -> list[tuple]:
         (konta.DaneRejestracji, models.Tenant, {"nazwa_zespolu": "name"}),
         (schematy.NowyTokenRunnera, models.Runner, {"nazwa": "name"}),
         (schematy.PominiecieIn, models.Event),
+        (schematy.ZaproszenieIn, models.Zaproszenie),
+        (schematy.ZmianaRoliIn, models.Membership),
     ]
     wyjatki = domyslne_wyjatki()
     przypisane = {para[0] for para in pary}

@@ -52,6 +52,22 @@ async def _rozstrzygnij_kontekst(
     request: Request, identyfikator: str, s: AsyncSession
 ) -> Kontekst:
     kontekst = await sesje.rozstrzygnij(s, identyfikator)
+    await _sprawdz_csrf_zapisu(request, identyfikator, s)
+    return kontekst
+
+
+async def kontekst_uzytkownika(
+    request: Request,
+    identyfikator: str = Depends(identyfikator_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> sesje.KontekstUzytkownika:
+    """Sesja i CSRF bez wymogu czlonkostwa: usuniety z aktywnego zespolu nie utyka (HAR-217)."""
+    kontekst = await sesje.uzytkownik_sesji(s, identyfikator)
+    await _sprawdz_csrf_zapisu(request, identyfikator, s)
+    return kontekst
+
+
+async def _sprawdz_csrf_zapisu(request: Request, identyfikator: str, s: AsyncSession) -> None:
     if request.method not in METODY_BEZPIECZNE:
         token = request.headers.get(NAGLOWEK_CSRF)
         if not token:
@@ -60,7 +76,6 @@ async def _rozstrzygnij_kontekst(
             await sesje.sprawdz_csrf(s, identyfikator, token)
         except BrakDostepu:
             raise Zabronione("nieprawidłowy token CSRF") from None
-    return kontekst
 
 
 async def runner_z_tokenu(
@@ -75,6 +90,7 @@ def trasa_publiczna() -> None:
     """Znacznik: ta trasa swiadomie dziala bez sesji i bez tokenu runnera.
 
     Nic nie robi w czasie zadania. Dzieki niemu kazda trasa /api/ ma jawnie
-    nazwane zabezpieczenie (`kontekst_sesji`, `runner_z_tokenu` albo ten znacznik),
+    nazwane zabezpieczenie (`kontekst_sesji`, `kontekst_uzytkownika`, `runner_z_tokenu`
+    albo ten znacznik),
     a brak zabezpieczenia da sie wykryc mechanicznie (HAR-110).
     """

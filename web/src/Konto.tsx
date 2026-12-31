@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
-import type { KonfiguracjaKonta, Profil, ResetPrzyjety } from "./api";
+import type { KonfiguracjaKonta, Profil, ResetPrzyjety, TokenCsrf } from "./api";
 
 export type Ja = Profil;
 
@@ -13,6 +13,7 @@ const stylPole: CSSProperties = { display: "block", marginBottom: 12 };
 // Token w pamieci modulu: po przeladowaniu strony zawsze bierzemy nowy z "ja".
 let tokenCsrf: string | null = null;
 let poWylogowaniu: () => void = () => {};
+let poUtracieCzlonkostwa: () => void = () => {};
 // Wspolna obietnica: rownolegle odswiezenia (start, 403, StrictMode) to jedno zadanie.
 let odswiezanie: Promise<Ja | null> | null = null;
 
@@ -24,9 +25,32 @@ export function ustawPowrotDoLogowania(cb: () => void) {
   poWylogowaniu = cb;
 }
 
+export function ustawPoUtracieCzlonkostwa(cb: () => void) {
+  poUtracieCzlonkostwa = cb;
+}
+
 function sesjaWygasla() {
   tokenCsrf = null;
   poWylogowaniu();
+}
+
+function brakCzlonkostwa(e: unknown): boolean {
+  return e instanceof Error && e.message === "ja: 403";
+}
+
+// false = sesja wygasla albo nie ma skad wziac tokenu.
+async function odnowToken(): Promise<boolean> {
+  try {
+    return (await odswiezSesje()) !== null;
+  } catch (e) {
+    if (!brakCzlonkostwa(e)) throw e;
+  }
+  // Bez czlonkostwa "ja" nie da tokenu, a wylogowanie i przyjecie zaproszenia maja dzialac.
+  const r = await fetch("/api/zespoly/token");
+  if (r.status === 401) sesjaWygasla();
+  if (!r.ok) return false;
+  tokenCsrf = ((await r.json()) as TokenCsrf).csrf;
+  return true;
 }
 
 // Zwraca null przy 401 (token czyszczony, callback wywolany); inne bledy to wyjatek.
@@ -71,10 +95,17 @@ export async function fetchZSesja(url: string, init: RequestInit = {}): Promise<
   let r = await wyslij();
   if (zmienia && (await bladCsrf(r))) {
     // Inna karta mogla uniewaznic token: jedno odswiezenie i jedna ponowna proba.
-    if ((await odswiezSesje()) === null) return r;
+    if (!(await odnowToken())) return r;
     r = await wyslij();
   }
   if (r.status === 401) sesjaWygasla();
+  // 403 na odczycie: zwykla odmowa albo utrata czlonkostwa - rozstrzyga "ja" (tam 403 = brak czlonkostwa).
+  // Inny blad "ja" pomijamy: nastepny polling sprawdzi ponownie.
+  if (!zmienia && r.status === 403) {
+    void odswiezSesje().catch((e: unknown) => {
+      if (brakCzlonkostwa(e)) poUtracieCzlonkostwa();
+    });
+  }
   return r;
 }
 

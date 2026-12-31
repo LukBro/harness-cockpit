@@ -40,7 +40,7 @@ from cockpit.services.dostep import Kontekst, Uprawnienie
 from cockpit.services.errors import BrakDostepu, NieZnaleziono
 from cockpit.settings import settings
 
-from . import bus, konta, runnery, ustawienia
+from . import bus, konta, runnery, ustawienia, zespol
 from .bledy import zarejestruj_obsluge_bledow
 from .schematy import (
     Artefakt,
@@ -399,7 +399,7 @@ async def ingest_event(
 
 
 @app.get("/api/runs/{run_id}", response_model=RunSzczegoly,
-         responses=odpowiedzi_bledow(401, 404, 422))
+         responses=odpowiedzi_bledow(401, 403, 404, 422))
 async def get_run(
     run_id: str,
     po_seq: int = Query(default=0, ge=0, le=2**31 - 1),   # tylko zdarzenia nowsze (HAR-202)
@@ -443,7 +443,7 @@ async def zaleznosci_runu(
 
 
 @app.get("/api/runs/{run_id}/diff", response_model=DiffRunu,
-         responses=odpowiedzi_bledow(401, 404, 409, 422))
+         responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
 async def diff_runu(
     run_id: str,
     k: Kontekst = Depends(kontekst_sesji),
@@ -484,7 +484,7 @@ async def commituj_run(
 
 
 @app.get("/api/runs/{run_id}/dowody", response_model=DowodyRunu,
-         responses=odpowiedzi_bledow(401, 404, 422))
+         responses=odpowiedzi_bledow(401, 403, 404, 422))
 async def dowody_runu(
     run_id: str,
     k: Kontekst = Depends(kontekst_sesji),
@@ -531,7 +531,7 @@ async def _zdarzenia_runu_bez_przerwania(run_ref: Any, po_seq: int | None) -> li
 
 
 @app.get("/api/runs/{run_id}/events", response_model=None,
-         responses=odpowiedzi_bledow(401, 404, 422))
+         responses=odpowiedzi_bledow(401, 403, 404, 422))
 async def run_stream(
     run_id: str,
     request: Request,
@@ -594,7 +594,10 @@ async def run_stream(
                     # sie najpozniej po oknie.
                     try:
                         async with db_session.SessionLocal() as s2:
-                            await sesje.rozstrzygnij(s2, identyfikator)
+                            obecny = await sesje.rozstrzygnij(s2, identyfikator)
+                        # przelaczony zespol: ten strumien nalezy do poprzedniego (HAR-217)
+                        if obecny.tenant_id != k.tenant_id:
+                            raise BrakDostepu(sesje.KOMUNIKAT_SESJI)
                     except BrakDostepu:
                         yield {
                             "event": "sesja_wygasla",
@@ -668,7 +671,7 @@ async def zapisz_plik(
 
 
 @app.get("/api/runners", response_model=list[RunnerZespolu],
-         responses=odpowiedzi_bledow(401))
+         responses=odpowiedzi_bledow(401, 403))
 async def odczytaj_runnery(
     k: Kontekst = Depends(kontekst_sesji),
     s: AsyncSession = Depends(get_session),
@@ -680,7 +683,7 @@ async def odczytaj_runnery(
 
 
 @app.get("/api/runs", response_model=list[RunNaLiscie],
-         responses=odpowiedzi_bledow(401, 422))
+         responses=odpowiedzi_bledow(401, 403, 422))
 async def lista_runow(
     project: str | None = Query(default=None, max_length=36),
     k: Kontekst = Depends(kontekst_sesji),
@@ -691,7 +694,7 @@ async def lista_runow(
 
 
 @app.get("/api/katalog", response_model=Katalog,
-         responses=odpowiedzi_bledow(401))
+         responses=odpowiedzi_bledow(401, 403))
 async def odczytaj_katalog(
     k: Kontekst = Depends(kontekst_sesji),
     s: AsyncSession = Depends(get_session),
@@ -716,7 +719,7 @@ class NowyProjekt(BaseModel):
 
 
 @app.get("/api/projects", response_model=list[Projekt],
-         responses=odpowiedzi_bledow(401))
+         responses=odpowiedzi_bledow(401, 403))
 async def lista_projektow(
     k: Kontekst = Depends(kontekst_sesji),
     s: AsyncSession = Depends(get_session),
@@ -752,7 +755,7 @@ async def zmien_projekt(
 
 
 @app.get("/api/skills", response_model=ListaSkilli,
-         responses=odpowiedzi_bledow(401, 404, 422))
+         responses=odpowiedzi_bledow(401, 403, 404, 422))
 async def lista_skilli(
     project: str = Query(max_length=36),
     k: Kontekst = Depends(kontekst_sesji),
@@ -932,6 +935,7 @@ def zamontuj_front(aplikacja: FastAPI, katalog: Path) -> bool:
 app.include_router(konta.router)
 app.include_router(ustawienia.router)
 app.include_router(runnery.router)
+app.include_router(zespol.router)
 
 # Na samym koncu: mount "/" po wszystkich trasach, wiec /api/* ma pierwszenstwo.
 zamontuj_front(app, STATIC)

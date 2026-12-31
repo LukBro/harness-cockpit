@@ -22,8 +22,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from cockpit.api import bus
 from cockpit.api.app import app
+from cockpit.api.zaleznosci import NAGLOWEK_CSRF
 from cockpit.db import session as db_session
-from cockpit.db.models import Base, Event, RolaWZespole, Run, RunStatus
+from cockpit.db.models import Base, Event, Membership, RolaWZespole, Run, RunStatus, Tenant
 from cockpit.services import runs as uslugi
 from cockpit.services import sesje
 from cockpit.settings import Settings, settings
@@ -623,6 +624,78 @@ def test_dokladnie_na_granicy_okna_kontrola_jest_nalezna_od_zaraz():
 
 def test_po_uplywie_okna_kontrola_jest_nalezna_od_zaraz_a_czas_oczekiwania_nie_jest_ujemny():
     assert _pozostalo(10.0, 20.0, 5.0) == 0.0
+
+
+# --- przełączenie zespołu przy otwartym strumieniu (HAR-217) ----------------------------------
+
+
+async def _przelacz_zespol(swiat, klient) -> None:
+    """Dokłada właścicielowi drugi zespół i przełącza na niego sesję `klient`."""
+    async with swiat.maker() as s:
+        drugi = Tenant(name="Piekarnia")
+        s.add(drugi)
+        await s.flush()
+        s.add(Membership(tenant_id=drugi.id, user_id=swiat.wlasciciel.id, rola=RolaWZespole.owner))
+        await s.commit()
+    odp = await klient.post("/api/zespoly/aktywny", json={"zespol_id": drugi.id})
+    assert odp.status_code == 204
+
+
+async def test_przelaczenie_zespolu_zamyka_strumien_runu_poprzedniego_zespolu(swiat, monkeypatch):
+    monkeypatch.setattr(settings, "sesja_kontrola_s", KROTKI_LIMIT_KONTROLI_S)
+    klient = await _zalogowany(swiat, swiat.wlasciciel)
+    druga_karta = swiat.nowy_klient()   # ta sama sesja: to samo ciasteczko i token CSRF
+    druga_karta.cookies.update(klient.cookies)
+    druga_karta.headers[NAGLOWEK_CSRF] = klient.headers[NAGLOWEK_CSRF]
+
+    async with klient.stream("GET", _sciezka(swiat)) as odp:
+        assert odp.status_code == 200
+        async with aclosing(_zdarzenia_sse(odp)) as strumien:
+            await _poczekaj_na_subskrypcje(swiat.run)
+            await _przelacz_zespol(swiat, druga_karta)
+            time.sleep(3 * KROTKI_LIMIT_KONTROLI_S)   # okno kontroli mija przed publikacją
+            await bus.publish_event(swiat.run, {"seq": 1, "kind": "log", "text": "po-przelaczeniu"})
+            zdarzenia = await _do_konca(strumien)
+
+    assert [nazwa for nazwa, _ in zdarzenia] == ["sesja_wygasla"]
+    await _poczekaj_na_brak_subskrypcji(swiat.run)
+
+
+async def test_usuniecie_czlonka_zamyka_jego_otwarty_strumien_runu(swiat, monkeypatch):
+    monkeypatch.setattr(settings, "sesja_kontrola_s", KROTKI_LIMIT_KONTROLI_S)
+    klient = await _zalogowany(swiat, swiat.czlonek)
+    wlasciciel = await _zalogowany(swiat, swiat.wlasciciel)
+
+    async with klient.stream("GET", _sciezka(swiat)) as odp:
+        assert odp.status_code == 200
+        async with aclosing(_zdarzenia_sse(odp)) as strumien:
+            await _poczekaj_na_subskrypcje(swiat.run)
+            usuniecie = await wlasciciel.delete(f"/api/zespol/czlonkowie/{swiat.czlonek.id}")
+            assert usuniecie.status_code == 204
+            time.sleep(3 * KROTKI_LIMIT_KONTROLI_S)   # okno kontroli mija przed publikacją
+            await bus.publish_event(swiat.run, {"seq": 1, "kind": "log", "text": "po-usunieciu"})
+            zdarzenia = await _do_konca(strumien)
+
+    assert [nazwa for nazwa, _ in zdarzenia] == ["sesja_wygasla"]
+    await _poczekaj_na_brak_subskrypcji(swiat.run)
+
+
+async def test_przelaczenie_zespolu_na_innym_urzadzeniu_nie_zamyka_strumienia(swiat, monkeypatch):
+    monkeypatch.setattr(settings, "sesja_kontrola_s", KROTKI_LIMIT_KONTROLI_S)
+    klient = await _zalogowany(swiat, swiat.wlasciciel)
+    inne_urzadzenie = await _zalogowany(swiat, swiat.wlasciciel)
+
+    async with klient.stream("GET", _sciezka(swiat)) as odp:
+        async with aclosing(_zdarzenia_sse(odp)) as strumien:
+            await _poczekaj_na_subskrypcje(swiat.run)
+            nastepne = asyncio.ensure_future(anext(strumien))
+            await _przelacz_zespol(swiat, inne_urzadzenie)
+            gotowe, _ = await asyncio.wait({nastepne}, timeout=10 * KROTKI_LIMIT_KONTROLI_S)
+            assert not gotowe, f"strumień zamknięty cudzym przełączeniem: {nastepne.result()!r}"
+            await bus.publish_event(swiat.run, {"seq": 1, "kind": "log", "text": "nadal-zyje"})
+            nazwa, _ = await asyncio.wait_for(nastepne, LIMIT_CZEKANIA_S)
+
+    assert nazwa == "run"
 
 
 # --- ustawienie limitu kontroli ---------------------------------------------------------------

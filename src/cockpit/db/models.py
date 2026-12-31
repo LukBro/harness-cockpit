@@ -268,6 +268,30 @@ class TokenResetu(Base):
     )
 
 
+class Zaproszenie(Base):
+    """Zaproszenie do zespolu (HAR-217): w bazie tylko sha256 tokenu, jawny token jest w linku."""
+    __tablename__ = "zaproszenie"
+    __table_args__ = (
+        UniqueConstraint("token_skrot", name="uq_zaproszenie_token_skrot"),
+        # jedno czynne zaproszenie adresu w zespole
+        Index(
+            "uq_zaproszenie_czynne", "tenant_id", "email", unique=True,
+            postgresql_where=text("przyjete_at IS NULL AND odwolane_at IS NULL"),
+            sqlite_where=text("przyjete_at IS NULL AND odwolane_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenant.id"), index=True)
+    email: Mapped[str] = mapped_column(String(320))        # znormalizowany jak User.email
+    rola: Mapped[RolaWZespole] = mapped_column(Enum(RolaWZespole))
+    token_skrot: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    wygasa_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    przyjete_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    odwolane_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
 class BlokadaLogowania(Base):
     """Licznik nieudanych logowan (HAR-46): klucz to sha256 pary (adres, IP) albo adresu.
 

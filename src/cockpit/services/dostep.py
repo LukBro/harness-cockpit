@@ -17,7 +17,7 @@ from types import MappingProxyType
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cockpit.db.models import Membership, RolaWZespole
+from cockpit.db.models import Membership, RolaWZespole, Tenant, User
 from cockpit.services.errors import NieZnaleziono, StanNiemozliwy, Zabronione
 
 
@@ -97,12 +97,34 @@ def wymagaj(kontekst: Kontekst, uprawnienie: Uprawnienie) -> None:
         raise Zabronione(f"rola {kontekst.rola.value} nie może {_CZYNNOSCI[uprawnienie]}")
 
 
+_PONIZEJ_ADMINA = frozenset({RolaWZespole.member, RolaWZespole.viewer})
+
+
+def zarzadzane_role(kontekst: Kontekst) -> frozenset[RolaWZespole]:
+    """Role, na ktore kontekst moze zapraszac: owner nigdy (wlasnosc tylko przez przeniesienie)."""
+    wymagaj(kontekst, Uprawnienie.zaproszenia_i_role)
+    if kontekst.rola == RolaWZespole.admin:
+        return _PONIZEJ_ADMINA
+    return _PONIZEJ_ADMINA | {RolaWZespole.admin}
+
+
+def wymagaj_zaproszenia(kontekst: Kontekst, rola: str) -> None:
+    if rola not in zarzadzane_role(kontekst):
+        raise Zabronione(f"rola {kontekst.rola.value} nie może zapraszać na rolę {RolaWZespole(rola).value}")
+
+
+def _wymagaj_ponizej(kontekst: Kontekst, *role: RolaWZespole) -> None:
+    # admin rusza tylko member/viewer i tylko takie role nadaje
+    if kontekst.rola == RolaWZespole.admin and not _PONIZEJ_ADMINA.issuperset(role):
+        raise Zabronione("administrator zarządza tylko członkami i obserwatorami")
+
+
 async def _cel(s: AsyncSession, kontekst: Kontekst, user_id: str) -> Membership:
     m = (
         await s.execute(
             select(Membership).where(
                 Membership.user_id == user_id, Membership.tenant_id == kontekst.tenant_id
-            )
+            ).with_for_update()   # rola celu nie zmieni sie miedzy sprawdzeniem a zapisem
         )
     ).scalar_one_or_none()
     if m is None:
@@ -132,7 +154,8 @@ async def _sprawdz_wlasnosc(
     if cel.rola == RolaWZespole.owner or nowa_rola == RolaWZespole.owner:
         wymagaj(kontekst, Uprawnienie.przeniesienie_wlasnosci)
     traci_wlasciciela = cel.rola == RolaWZespole.owner and nowa_rola != RolaWZespole.owner
-    if traci_wlasciciela and wlasciciele == 1:
+    # <= 1: po czekaniu na blokade PostgreSQL moze nie widziec nowo nadanego wlasciciela
+    if traci_wlasciciela and wlasciciele <= 1:
         raise StanNiemozliwy(OSTATNI_WLASCICIEL)
 
 
@@ -140,7 +163,9 @@ async def zmien_role(s: AsyncSession, kontekst: Kontekst, user_id: str, nowa_rol
     wymagaj(kontekst, Uprawnienie.zaproszenia_i_role)
     wlasciciele = await _zablokuj_wlascicieli(s, kontekst.tenant_id)
     cel = await _cel(s, kontekst, user_id)
+    nowa_rola = RolaWZespole(nowa_rola)
     await _sprawdz_wlasnosc(kontekst, cel, nowa_rola, wlasciciele)
+    _wymagaj_ponizej(kontekst, cel.rola, nowa_rola)
     cel.rola = nowa_rola
     await s.commit()
     return cel
@@ -151,5 +176,62 @@ async def usun_czlonka(s: AsyncSession, kontekst: Kontekst, user_id: str) -> Non
     wlasciciele = await _zablokuj_wlascicieli(s, kontekst.tenant_id)
     cel = await _cel(s, kontekst, user_id)
     await _sprawdz_wlasnosc(kontekst, cel, None, wlasciciele)
+    _wymagaj_ponizej(kontekst, cel.rola)
     await s.delete(cel)
     await s.commit()
+
+
+async def opusc(s: AsyncSession, kontekst: Kontekst) -> None:
+    wlasciciele = await _zablokuj_wlascicieli(s, kontekst.tenant_id)
+    ja = await _cel(s, kontekst, kontekst.user_id)
+    if ja.rola == RolaWZespole.owner and wlasciciele <= 1:
+        raise StanNiemozliwy(OSTATNI_WLASCICIEL)
+    await s.delete(ja)
+    await s.commit()
+
+
+async def przenies_wlasnosc(s: AsyncSession, kontekst: Kontekst, user_id: str) -> None:
+    wymagaj(kontekst, Uprawnienie.przeniesienie_wlasnosci)
+    if user_id == kontekst.user_id:
+        raise StanNiemozliwy("własności nie można przenieść na siebie")
+    await _zablokuj_wlascicieli(s, kontekst.tenant_id)
+    # rola z kontekstu pochodzi sprzed blokady: rownolegle przeniesienie mogla ja juz zabrac
+    ja = await _cel(s, kontekst, kontekst.user_id)
+    if ja.rola != RolaWZespole.owner:
+        raise Zabronione(f"rola {ja.rola.value} nie może {_CZYNNOSCI[_U.przeniesienie_wlasnosci]}")
+    cel = await _cel(s, kontekst, user_id)
+    cel.rola = RolaWZespole.owner
+    ja.rola = RolaWZespole.admin
+    await s.commit()
+
+
+async def lista_czlonkow(
+    s: AsyncSession, kontekst: Kontekst, user_id: str | None = None
+) -> list[dict]:
+    wymagaj(kontekst, Uprawnienie.podglad)
+    zapytanie = (
+        select(Membership.user_id, User.email, Membership.rola, Membership.created_at)
+        .join(User, User.id == Membership.user_id)
+        .where(Membership.tenant_id == kontekst.tenant_id)
+        .order_by(Membership.created_at, Membership.id)
+    )
+    if user_id is not None:
+        zapytanie = zapytanie.where(Membership.user_id == user_id)
+    return [
+        {"user_id": w.user_id, "email": w.email, "rola": w.rola.value, "dolaczyl_at": w.created_at}
+        for w in (await s.execute(zapytanie)).all()
+    ]
+
+
+async def lista_zespolow(s: AsyncSession, user_id: str, aktywny_tenant_id: str) -> list[dict]:
+    # swiadomie przez zespoly: zakres to czlonkostwa zalogowanej osoby, nie jeden tenant_id
+    wiersze = await s.execute(
+        select(Tenant.id, Tenant.name, Membership.rola)
+        .join(Membership, Membership.tenant_id == Tenant.id)
+        .where(Membership.user_id == user_id)
+        .order_by(Membership.created_at, Membership.id)
+    )
+    return [
+        {"id": w.id, "nazwa": w.name, "rola": w.rola.value, "aktywny": w.id == aktywny_tenant_id}
+        for w in wiersze.all()
+    ]

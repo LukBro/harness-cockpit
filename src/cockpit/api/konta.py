@@ -16,16 +16,17 @@ from cockpit.services.dostep import Kontekst
 from cockpit.settings import settings
 
 from .schematy import (
-    KonfiguracjaKonta, Profil, ResetPrzyjety, TokenCsrf, odpowiedzi_bledow,
+    MAX_TOKEN, KonfiguracjaKonta, Profil, ResetPrzyjety, TokenCsrf, odpowiedzi_bledow,
 )
-from .zaleznosci import CIASTECZKO_SESJI, identyfikator_sesji, kontekst_sesji, trasa_publiczna
+from .zaleznosci import (
+    CIASTECZKO_SESJI, identyfikator_sesji, kontekst_sesji, kontekst_uzytkownika, trasa_publiczna,
+)
 
 router = APIRouter(prefix="/api/konto")
 
 BRAK_ADRESU_KLIENTA = "nieznany"
 KOMUNIKAT_RESETU = "jeśli adres ma konto, wysłaliśmy na niego link do zmiany hasła"
 MAX_HASLO = 256   # argon2 hashuje wszystko; limit chroni przed ogromnym cialem zadania
-MAX_TOKEN = 200   # token resetu ma 43 znaki; limit chroni przed ogromnym cialem zadania
 
 
 class DaneRejestracji(BaseModel):
@@ -129,7 +130,7 @@ async def konfiguracja() -> KonfiguracjaKonta:
     return KonfiguracjaKonta(reset_hasla=reset_hasla.wlaczony())
 
 
-@router.get("/ja", response_model=Profil, responses=odpowiedzi_bledow(401))
+@router.get("/ja", response_model=Profil, responses=odpowiedzi_bledow(401, 403))
 async def ja(
     kontekst: Kontekst = Depends(kontekst_sesji),
     identyfikator: str = Depends(identyfikator_sesji),
@@ -143,7 +144,7 @@ async def ja(
 @router.post("/wyloguj", status_code=204, response_model=None,
              responses=odpowiedzi_bledow(401, 403))
 async def wyloguj(
-    _: Kontekst = Depends(kontekst_sesji),
+    _: sesje.KontekstUzytkownika = Depends(kontekst_uzytkownika),
     identyfikator: str = Depends(identyfikator_sesji),
     s: AsyncSession = Depends(get_session),
 ) -> Response:
@@ -156,9 +157,10 @@ async def wyloguj(
 @router.post("/wyloguj-wszedzie", status_code=204, response_model=None,
              responses=odpowiedzi_bledow(401, 403))
 async def wyloguj_wszedzie(
-    kontekst: Kontekst = Depends(kontekst_sesji), s: AsyncSession = Depends(get_session)
+    u: sesje.KontekstUzytkownika = Depends(kontekst_uzytkownika),
+    s: AsyncSession = Depends(get_session),
 ) -> Response:
-    await sesje.wyloguj_wszedzie(s, kontekst.user_id)
+    await sesje.wyloguj_wszedzie(s, u.user_id)
     odp = Response(status_code=204)
     _skasuj_ciasteczko(odp)
     return odp
