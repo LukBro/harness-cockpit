@@ -45,7 +45,8 @@ export function przejdzNaPierwszyZespol(): Promise<boolean> {
   return przejscie;
 }
 
-export function PrzelacznikZespolu() {
+// moznaPorzucic pyta przed zadaniem: przelaczenie przeladowuje strone i gubi niezapisane zmiany.
+export function PrzelacznikZespolu({ moznaPorzucic }: { moznaPorzucic: () => boolean }) {
   const [zespoly, setZespoly] = useState<ZespolUzytkownika[] | "ladowanie" | "blad">("ladowanie");
   const [bladPrzelaczenia, setBladPrzelaczenia] = useState(false);
   const [zajety, setZajety] = useState(false);
@@ -76,6 +77,7 @@ export function PrzelacznikZespolu() {
           value={zespoly.find((z) => z.aktywny)?.id ?? ""}
           disabled={zajety}
           onChange={(e) => {
+            if (!moznaPorzucic()) return;
             setZajety(true);
             setBladPrzelaczenia(false);
             przelacz(e.target.value).catch(() => {

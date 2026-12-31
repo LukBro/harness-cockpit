@@ -78,7 +78,7 @@ class NiespojneDane(BladDziedziny):
 
 class BledyWalidacjiWorkflow(NiespojneDane):
     """Workflow ma bledy walidacji, wiec run nie startuje (HAR-182). `problemy` to ta sama lista
-    `{poziom, krok, komunikat}` co w odpowiedzi walidacji, z ostrzezeniami."""
+    `{poziom, krok, komunikat, kod}` co w odpowiedzi walidacji, z ostrzezeniami."""
 
     def __init__(self, problemy: list[dict]) -> None:
         self.problemy = problemy
