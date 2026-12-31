@@ -790,9 +790,9 @@ async def test_bez_sesji_zmiana_capabilities_daje_401_a_runner_nie_jest_pytany(
 KOMUNIKAT_NIEPOPRAWNA_WARTOSC = "niepoprawny YAML: niepoprawna wartosc"
 KOMUNIKAT_ZA_GLEBOKO = "niepoprawny YAML: zbyt gleboko zagniezdzona struktura"
 KOMUNIKAT_ZLY_KSZTALT_TRESCI = "odpowiedz runnera ma zly ksztalt (pole tresc nie jest napisem)"
-
-
-_OGROMNY_KLUCZ = "  ? 0x" + "f" * 4000 + "\n  : x\n"   # ponad limit 4300 cyfr przy str()
+# parser czyta te liczbe, ale Python nie zamieni jej na napis (ponad 4300 cyfr dziesietnych)
+LICZBA_NIE_DO_ZAPISANIA = "0x" + "f" * 4000
+_OGROMNY_KLUCZ = f"  ? {LICZBA_NIE_DO_ZAPISANIA}\n  : x\n"
 
 # Wejscia, ktore wywracaja dopiero przetwarzanie sparsowanej tresci; wspolne dla PATCH i GET.
 ZLE_STRUKTURY = [
@@ -815,6 +815,10 @@ ZLE_STRUKTURY = [
         ("tag_logiczny", "wartosc: !!bool x\n"),
         ("tag_zbioru", "wartosc: !!set x\n"),
         ("tag_liczby", "wartosc: !!int 0b\n"),
+        # samotny surogat; `lint`, bo zmieniana komende `test` PATCH by nadpisal
+        ("surogat_w_komendzie", r'capabilities: {lint: "\ud800"}' + "\n"),
+        ("surogat_w_nazwie", r'capabilities: {"\ud800": ls}' + "\n"),
+        ("surogat_w_stosie", r'stack: ["\ud800"]' + "\n"),
     ]],
     *ZLE_STRUKTURY,
 ])
@@ -1311,6 +1315,30 @@ async def test_zmiana_pliku_ktorego_nie_da_sie_zapisac_to_422_z_prosba_o_reczna_
     assert _tekst(swiat.plik) == tresc
 
 
+async def test_zmiana_pliku_z_liczba_z_dodatnim_wykladnikiem_to_422_z_prosba_o_reczna_zmiane(swiat):
+    tresc = "stack: +0.e+1\ncapabilities:\n  test: pytest -q\n"
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _patch(swiat, klient, {"test": "pytest"})
+
+    assert (odp.status_code, odp.json()) == (422, {"detail": KOMUNIKAT_NIE_DA_SIE_ZAPISAC})
+    assert swiat.runner.typy() == ["read_file"]
+    assert _tekst(swiat.plik) == tresc
+
+
+async def test_usuniecie_komendy_wspoldzielonej_z_inna_sekcja_to_422_z_prosba_o_reczna_zmiane(swiat):
+    tresc = "capabilities: &c {test: ls}\nx: {<<: *c}\n"
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _patch(swiat, klient, {"test": ""})
+
+    assert (odp.status_code, odp.json()) == (422, {"detail": KOMUNIKAT_NIE_DA_SIE_ZAPISAC})
+    assert swiat.runner.typy() == ["read_file"]
+    assert _tekst(swiat.plik) == tresc
+
+
 async def test_odczyt_capabilities_przy_runnerze_projektu_offline_to_blad_offline_bez_pytania_innego(
     swiat, plik_projektu,
 ):
@@ -1430,3 +1458,18 @@ async def test_usuniecie_pliku_projektu_wysyla_runnerowi_projektu_delete_file_ze
 
     assert nagrywarka.wywolania == [(
         runner_id, "delete_file", {"sciezka": "/repo/.cockpit/skills/x/SKILL.md"})]
+
+
+# --- HAR-280: plik, ktory odwoluje sie sam do siebie -------------------------------------------
+
+async def test_plik_projektu_odwolujacy_sie_do_siebie_to_422_i_zostaje_bez_zmian(swiat):
+    tresc = "&r {capabilities: {test: ls}, tickets: {x: *r}}\n"
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _patch(swiat, klient, {"test": "pytest"})
+
+    assert odp.status_code == 422
+    assert odp.json() == {"detail": KOMUNIKAT_ZA_GLEBOKO}
+    assert swiat.runner.typy() == ["read_file"]
+    assert _tekst(swiat.plik) == tresc

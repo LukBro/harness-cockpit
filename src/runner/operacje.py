@@ -10,17 +10,24 @@ import asyncio
 import codecs
 import contextlib
 import fnmatch
+import json
 import math
 import os
 import re
+import shutil
 import stat
 import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from frontmatter.default_handlers import YAMLHandler
+
 from cockpit.services.errors import BlednySkill
+from cockpit.services.projekt import BRAK_PROJEKTU, wczytaj_projekt
 from cockpit.services.skills import NAZWA_PLIKU, ZRODLA, _podziel
+from runner.dowody import _uruchom, _Wyjscie, opcje_komendy, rozbij_komende
+from runner.maskowanie import maskuj_komende
 from runner.odbior import (
     SHA_PELNY,
     BladIntegracji,
@@ -47,6 +54,13 @@ DOMYSLNY_LIMIT_ODCZYTU_KB = 512
 # kokpitu (4096 KB) z zapasem na ramke odpowiedzi.
 LIMIT_ARTEFAKTU_B = 512 * 1024
 LIMIT_SONDY_S = 60.0   # domyslny limit czasu jednej komendy sondy (HAR-171)
+MAKS_LIMIT_CHECKU_S = 3600
+LIMIT_WYJSCIA_CHECKU = 4000            # znakow w wyniku `run_check`
+LIMIT_BUFORA_CHECKU_B = 64 * 1024      # bufor do maskowania przed przycieciem
+# shortcut: kawalek sekretu dluzszego niz margines moze przezyc na poczatku uciętego bufora
+MARGINES_BUFORA = 16 * 1024
+# z 5 s drenazu `_uruchom` miesci sie w czekaniu kokpitu (HAR-280)
+LIMIT_STANU_CLAUDE_S = 10.0
 _ZMIENNA_LIMITU = "COCKPIT_MAX_READ_KB"
 _CYFRY_ASCII = re.compile(r"[0-9]{1,12}")   # fullmatch: "$" przepuscilby "5\n"
 _TRYB_NOWEGO_PLIKU = 0o644
@@ -340,6 +354,39 @@ def _zapisz_plik(sciezka: str, dane: bytes, utworz_katalogi: bool = False) -> di
     return {"sciezka": str(cel), "rozmiar": len(dane)}
 
 
+def _utworz_plik(sciezka: str, dane: bytes, utworz_katalogi: bool = False) -> dict:
+    """Nowy plik, NIGDY nadpisanie (HAR-282): `os.link` z pliku tymczasowego jest atomowy
+    i odmawia, gdy nazwa jest zajeta."""
+    zajete = BladOperacji("istnieje", "plik o tej nazwie juz istnieje")
+    try:
+        cel = _rozwiaz(Zakres.z_konfiguracji(), sciezka, do_zapisu=True)
+    except PozaZakresem as e:
+        # dowiazanie to zajeta nazwa; ta odmowa pada dopiero po sprawdzeniu zakresu katalogu
+        if e.powod == "dowiazanie":
+            raise zajete from None
+        raise
+    try:
+        if utworz_katalogi:
+            os.makedirs(cel.parent, exist_ok=True)
+        fd, tymczasowy = tempfile.mkstemp(dir=cel.parent, prefix=f".{cel.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(dane)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tymczasowy, _TRYB_NOWEGO_PLIKU)
+            try:
+                os.link(tymczasowy, cel)
+            except FileExistsError:
+                raise zajete from None
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(tymczasowy)
+    except OSError as e:
+        raise _blad_dysku(e, brak_to_katalog=True) from None
+    return {"sciezka": str(cel), "rozmiar": len(dane)}
+
+
 def _usun_plik(sciezka: str) -> dict:
     """Usuwa sam plik (HAR-181): zakres jak przy zapisie, katalog i dowiazanie to odmowa."""
     cel = _rozwiaz(Zakres.z_konfiguracji(), sciezka, do_zapisu=True)
@@ -363,54 +410,74 @@ def _nazwy_podkatalogow(katalog: Path) -> list[str]:
         raise _blad_dysku(e) from None
 
 
-def _frontmatter_skilla(zakres: Zakres, plik: Path, limit: int) -> tuple[bool, str | None]:
-    """(jest_skillem, frontmatter). Tresc po frontmatterze nigdy nie wychodzi z tej funkcji;
-    plik nieczytelny, za duzy, nie-UTF-8 albo bez frontmattera daje (True, None)."""
+def _frontmatter_skilla(
+    zakres: Zakres, plik: Path, limit: int,
+) -> tuple[bool, str | None, bool]:
+    """(jest_skillem, frontmatter, nieczytelny). Tresc po frontmatterze nigdy nie wychodzi z tej
+    funkcji; plik bez naglowka to (True, None, False), a nieczytelny, za duzy, nie-UTF-8, z `\\0`
+    albo z niezamknietym naglowkiem to (True, None, True)."""
     try:
         cel = _rozwiaz(zakres, plik)
     except PozaZakresem:
-        return False, None   # sekret albo dowiazanie poza zakres: pomijamy bez bledu
+        return False, None, False   # sekret albo dowiazanie poza zakres: pomijamy bez bledu
     except BladOperacji:
-        return True, None
+        return True, None, True
     try:
         tryb = os.stat(cel).st_mode
     except (FileNotFoundError, NotADirectoryError):
-        return False, None
+        return False, None, False
     except OSError:
-        return True, None
+        return True, None, True
     if not stat.S_ISREG(tryb):   # katalog albo FIFO: open() moglby zawisnac
-        return False, None
+        return False, None, False
     try:
         with open(cel, "rb") as f:
             surowe = f.read(limit + 1)
     except OSError:
-        return True, None
+        return True, None, True
     if len(surowe) > limit:
-        return True, None
+        return True, None, True
     try:
         tekst = surowe.decode("utf-8")
     except UnicodeDecodeError:
-        return True, None
+        return True, None, True
     if "\0" in tekst:
-        return True, None
+        return True, None, True
     try:
         frontmatter, _ = _podziel(tekst, plik)
     except BlednySkill:
-        return True, None
-    return True, frontmatter
+        # naglowek jest otwarty, ale niezamkniety: to nie to samo co plik bez naglowka
+        return True, None, YAMLHandler().detect(tekst)
+    return True, frontmatter, False
 
 
 def _skille_ze_zrodla(zakres: Zakres, baza: Path, podkatalog: str, zrodlo: str,
-                      limit: int) -> list[dict]:
+                      limit: int) -> tuple[list[dict], list[str]]:
+    """(skille, nazwy katalogow pominietych, bo `SKILL.md` istnieje poza zakresem)."""
     wynik: list[dict] = []
+    pominiete: list[str] = []
     for nazwa in _nazwy_podkatalogow(baza / podkatalog):
         plik = baza / podkatalog / nazwa / NAZWA_PLIKU
-        jest_skillem, frontmatter = _frontmatter_skilla(zakres, plik, limit)
+        jest_skillem, frontmatter, nieczytelny = _frontmatter_skilla(zakres, plik, limit)
         if jest_skillem:
             wynik.append({
                 "zrodlo": zrodlo, "podkatalog": podkatalog, "katalog": nazwa,
-                "sciezka": f"{podkatalog}/{nazwa}/{NAZWA_PLIKU}", "frontmatter": frontmatter})
-    return wynik
+                "sciezka": f"{podkatalog}/{nazwa}/{NAZWA_PLIKU}", "frontmatter": frontmatter,
+                "nieczytelny": nieczytelny})
+        elif not _w_zakresie(zakres, plik) and _moze_istniec(plik):
+            pominiete.append(nazwa)
+    return wynik, pominiete
+
+
+def _moze_istniec(plik: Path) -> bool:
+    """False tylko gdy na pewno nie ma pliku; blad inny niz brak to nie dowod braku."""
+    try:
+        os.stat(plik)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
+    return True
 
 
 def _workflow_projektu(zakres: Zakres, projekt: Path) -> list[dict]:
@@ -454,17 +521,21 @@ def _katalog_definicji() -> dict:
     projekty: list[dict] = []
     for projekt in zakres.projekty:
         skille: list[dict] = []
+        pominiete: set[str] = set()
         for zrodlo, podkatalog, _ in ZRODLA:
             if zrodlo == "repo":
-                skille += _skille_ze_zrodla(zakres, projekt, podkatalog, zrodlo, limit)
+                znalezione, poza = _skille_ze_zrodla(zakres, projekt, podkatalog, zrodlo, limit)
             else:
-                skille += next(s for z, p, s in z_domu if (z, p) == (zrodlo, podkatalog))
+                znalezione, poza = next(w for z, p, w in z_domu if (z, p) == (zrodlo, podkatalog))
+            skille += znalezione
+            pominiete.update(poza)
         workflow = _workflow_projektu(zakres, projekt)
         razem += len(skille) + len(workflow)
         if razem > LIMIT_DEFINICJI:   # nigdy obciety katalog podany jako pelny
             raise BladOperacji(
                 "za_duzo", f"za duzo skilli i workflow w projektach (limit {LIMIT_DEFINICJI})")
-        projekty.append({"projekt": str(projekt), "skille": skille, "workflow": workflow})
+        projekty.append({"projekt": str(projekt), "skille": skille, "workflow": workflow,
+                         "pominiete_skille": sorted(pominiete)})
     # `dom` (HAR-181): kokpit nie zna katalogu domowego uzytkownika, a walidator workflow go potrzebuje
     return {"projekty": projekty, "dom": str(dom)}
 
@@ -492,7 +563,7 @@ async def list_files(dane: dict) -> dict:
     return await asyncio.to_thread(_listuj_pliki, sciezka, wzorzec)
 
 
-async def write_file(dane: dict) -> dict:
+def _dane_zapisu(dane: dict) -> tuple[str, bytes, bool]:
     sciezka = _tekst(dane, "sciezka")
     tresc = _tekst(dane, "tresc")
     try:
@@ -502,7 +573,15 @@ async def write_file(dane: dict) -> dict:
     utworz_katalogi = dane.get("utworz_katalogi", False)
     if not isinstance(utworz_katalogi, bool):   # 1 i "tak" nie sa zgoda na tworzenie katalogow
         raise BladOperacji("zle_dane", "pole utworz_katalogi musi byc wartoscia logiczna")
-    return await asyncio.to_thread(_zapisz_plik, sciezka, surowe, utworz_katalogi)
+    return sciezka, surowe, utworz_katalogi
+
+
+async def write_file(dane: dict) -> dict:
+    return await asyncio.to_thread(_zapisz_plik, *_dane_zapisu(dane))
+
+
+async def create_file(dane: dict) -> dict:
+    return await asyncio.to_thread(_utworz_plik, *_dane_zapisu(dane))
 
 
 async def delete_file(dane: dict) -> dict:
@@ -523,7 +602,10 @@ def _limit_sondy(dane: dict) -> float:
     """Brak pola to domyslny limit; obecne musi byc liczba skonczona > 0 (bool to nie liczba)."""
     if "limit_s" not in dane:
         return LIMIT_SONDY_S
-    limit = dane["limit_s"]
+    return _liczba_limitu(dane["limit_s"])
+
+
+def _liczba_limitu(limit: Any) -> float:
     zly = BladOperacji("zle_dane", "pole limit_s musi byc liczba wieksza od zera")
     if isinstance(limit, bool) or not isinstance(limit, (int, float)):
         raise zly
@@ -544,6 +626,101 @@ async def probe(dane: dict) -> dict:
     limit = _limit_sondy(dane)
     wykryty = await asyncio.to_thread(_wykryj_stos, sciezka)
     return await sonda.zaproponuj(Path(wykryty["sciezka"]), limit, wykryty["stack"])
+
+
+def _komenda_projektu(sciezka: str, capability: str) -> tuple[Path, str]:
+    """(korzen, komenda) z `project.yaml` w zakresie runnera; komunikaty stale, bez sciezek."""
+    korzen = _rozwiaz(Zakres.z_konfiguracji(), sciezka)
+    zly_plik = BladOperacji(
+        "zla_konfiguracja", ".cockpit/project.yaml nie istnieje albo nie daje sie odczytac")
+    projekt, problemy = wczytaj_projekt(korzen)
+    if projekt is None or any(p.kod == BRAK_PROJEKTU for p in problemy):
+        raise zly_plik
+    komenda = projekt.capabilities.get(capability)
+    if komenda is None:
+        # blad innego pola (np. `stack`) nie zmienia odpowiedzi o nieznanej nazwie
+        if any(p.krok in (capability, "capabilities") for p in problemy):
+            raise BladOperacji("zla_konfiguracja", ".cockpit/project.yaml ma bledna capability")
+        raise BladOperacji("nie_znaleziono", "komendy nie ma w capabilities projektu")
+    return korzen, komenda
+
+
+def _oczysc_wyjscie(surowe: bytes) -> str:
+    """Maskowanie PRZED przycieciem: sekret przeciety granica nie pasuje do maski. Gdy bufor
+    byl pelny, z poczatku (mozliwy kawalek sekretu) odpada to, co zamaskowany margines ma wspolne
+    z zamaskowana caloscia: maskowanie zmienia dlugosc, wiec ciecie o stala liczbe znakow mogloby
+    skasowac cale wyjscie. Gdy po odcieciu nic nie zostaje, wynikiem jest `***`."""
+    tekst = maskuj_komende(surowe.decode("utf-8", errors="replace"))
+    if len(surowe) >= LIMIT_BUFORA_CHECKU_B:
+        # urwany na koncu marginesu znak UTF-8 (U+FFFD) tylko skraca wspolny prefiks o ten znak
+        poczatek = maskuj_komende(surowe[:MARGINES_BUFORA].decode("utf-8", errors="replace"))
+        tekst = tekst[len(os.path.commonprefix([poczatek, tekst])):] or "***"
+    return tekst[-LIMIT_WYJSCIA_CHECKU:]
+
+
+async def run_check(dane: dict) -> dict:
+    """Uruchamia komende capability z `project.yaml` w korzeniu projektu (HAR-280); tresci komendy
+    od kokpitu runner nie bierze."""
+    sciezka = _tekst(dane, "sciezka")
+    capability = _tekst(dane, "capability")
+    limit = _liczba_limitu(dane.get("limit_s"))
+    if limit > MAKS_LIMIT_CHECKU_S:
+        raise BladOperacji("zle_dane", f"pole limit_s nie moze przekraczac {MAKS_LIMIT_CHECKU_S}")
+    korzen, komenda = await asyncio.to_thread(_komenda_projektu, sciezka, capability)
+
+    def wynik(stan: str, kod: int | None, wyjscie: str, powod: str | None) -> dict:
+        return {"stan": stan, "kod_wyjscia": kod, "wyjscie": wyjscie, "powod": powod}
+
+    argv = rozbij_komende(komenda)
+    if not argv:
+        return wynik("niezaliczona", None, "", "komenda nieczytelna")
+    try:
+        proc = await asyncio.create_subprocess_exec(*argv, **opcje_komendy(korzen))
+    except (OSError, ValueError) as e:
+        return wynik("niezaliczona", None, "", f"nie uruchomiono komendy ({type(e).__name__})")
+    wyjscie = _Wyjscie(limit_ogona=LIMIT_BUFORA_CHECKU_B)
+    przekroczony = await _uruchom(proc, wyjscie, limit)
+    tekst = await asyncio.to_thread(_oczysc_wyjscie, wyjscie.ogon)
+    if przekroczony:
+        return wynik("limit_czasu", None, tekst, f"przekroczony limit czasu {limit:g} s")
+    if proc.returncode != 0:
+        return wynik("niezaliczona", proc.returncode, tekst, f"kod wyjścia {proc.returncode}")
+    if not wyjscie.ma_tresc:
+        return wynik("niezaliczona", 0, tekst, "puste wyjście")
+    return wynik("zaliczona", 0, tekst, None)
+
+
+def _zalogowanie_z_json(surowe: bytes) -> bool | None:
+    try:
+        status = json.loads(surowe)
+    except (ValueError, RecursionError):
+        return None
+    zalogowany = status.get("loggedIn") if isinstance(status, dict) else None
+    return zalogowany if isinstance(zalogowany, bool) else None
+
+
+async def stan_claude(dane: dict) -> dict:
+    """Czy `claude` jest w PATH i zalogowany (`claude auth status --json`, bez wywolania modelu).
+    Oddaje wylacznie dwie wartosci logiczne: bez e-maila, organizacji i sciezek."""
+    program = shutil.which("claude")
+    if program is None:
+        return {"zainstalowany": False, "zalogowany": None}
+    nieznany = {"zainstalowany": True, "zalogowany": None}
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            program, "auth", "status", "--json", start_new_session=True,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)   # ostrzezenie na stderr nie psuje JSON
+    except (OSError, ValueError):
+        return nieznany
+    wyjscie = _Wyjscie(pelne=bytearray())
+    if await _uruchom(proc, wyjscie, LIMIT_STANU_CLAUDE_S) or wyjscie.przepelnione:
+        return nieznany
+    zalogowany = _zalogowanie_z_json(bytes(wyjscie.pelne))
+    # kod 1 to rzeczywisty wynik niezalogowanego, ale `true` wymaga kodu 0
+    if zalogowany and proc.returncode != 0:
+        return nieznany
+    return {"zainstalowany": True, "zalogowany": zalogowany}
 
 
 async def wybierz_katalog(dane: dict) -> dict:
@@ -644,10 +821,13 @@ OPERACJE: dict[str, Callable[[dict], Awaitable[Any]]] = {
     "read_artifact": read_artifact,
     "list_files": list_files,
     "write_file": write_file,
+    "create_file": create_file,
     "delete_file": delete_file,
     "katalog_definicji": katalog_definicji,
     "detect_stack": detect_stack,
     "probe": probe,
+    "run_check": run_check,
+    "stan_claude": stan_claude,
     "wybierz_katalog": wybierz_katalog,
     "collect": collect,
     "integrate": integrate,

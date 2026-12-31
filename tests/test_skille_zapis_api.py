@@ -1473,11 +1473,13 @@ async def test_skill_z_samotnym_surogatem_to_blad_skilla_zanim_serwis_dotknie_ba
 # 9. Runda 4: zle tagi YAML, blokada runnera przy zapisie globalnym, pelne komunikaty
 # =================================================================================
 
-KOMUNIKAT_NIEPOPRAWNY_FRONTMATTER = "niepoprawny frontmatter: nieprawidlowa wartosc"
+KOMUNIKAT_NIEPOPRAWNY_FRONTMATTER = "niepoprawny frontmatter w 'x': nieprawidlowa wartosc"
 FRONTMATTERY_ZE_ZLYM_TAGIEM = {
     "tag_bool_z_napisem": "id: x\nname: !!bool x\nrole: author\n",        # KeyError
     "tag_zbioru_z_napisem": "id: x\nname: !!set x\nrole: author\n",       # AttributeError
     "liczba_bez_cyfr": "id: x\nname: !!int 0b\nrole: author\n",           # IndexError
+    "lista_uporzadkowana_z_powtorzonym_kluczem":                           # AssertionError
+        "id: x\nname: x\nrole: author\nopis: !!omap [{a: 1}, {a: 2}]\n",
 }
 
 
@@ -1519,13 +1521,12 @@ async def test_zapis_skilla_ze_zlym_tagiem_we_frontmatterze_to_422_a_stary_plik_
 @pytest.mark.parametrize("rodzaj", ["put", "post"])
 @pytest.mark.parametrize("zly_frontmatter", FRONTMATTERY_ZE_ZLYM_TAGIEM.values(),
                          ids=FRONTMATTERY_ZE_ZLYM_TAGIEM.keys())
-async def test_udany_zapis_skilla_przy_innym_skillu_ze_zlym_tagiem_w_katalogu_runnera_zostaje_na_dysku_a_cache_czeka(
+async def test_udany_zapis_skilla_przy_innym_skillu_ze_zlym_tagiem_odswieza_liste_a_zly_skill_ma_w_niej_problem(
     swiat, caplog, rodzaj, zly_frontmatter,
 ):
     _skill(swiat.korzen, PODKATALOG, "x", name="Przed")
     klient = await _klient_z_katalogiem(swiat)
     _bajty(swiat.korzen, PODKATALOG, "zly", _tekst_pliku(zly_frontmatter.replace("id: x", "id: zly"), "B\n"))
-    przed = (await _lista(klient, swiat.projekt_a)).json()
 
     with caplog.at_level(logging.WARNING, logger="cockpit.services.skille_api"):
         if rodzaj == "put":
@@ -1539,11 +1540,15 @@ async def test_udany_zapis_skilla_przy_innym_skillu_ze_zlym_tagiem_w_katalogu_ru
     assert _plik(swiat.korzen, zapisany).is_file()
     if rodzaj == "put":
         assert b"name: Po" in _bajty_pliku(_plik(swiat.korzen, "x"))
-    assert (await _lista(klient, swiat.projekt_a)).json() == przed   # cache nieodswiezony
-    wpisy = [r for r in caplog.records if r.name == "cockpit.services.skille_api"]
-    assert [r.getMessage() for r in wpisy] == [KOMUNIKAT_NIEUDANEGO_ODSWIEZENIA]
-    # przyczyna w logu: katalog runnera ma plik z zlym tagiem, a nie np. brak runnera
-    assert str(wpisy[0].exc_info[1]) == "katalog runnera zawiera plik z niepoprawnym YAML"
+    lista = _wpisy(await _lista(klient, swiat.projekt_a))
+    # `zly` powstal po pierwszym odswiezeniu, wiec jego obecnosc dowodzi nowego odswiezenia
+    assert (lista["zly"]["name"], lista["zly"]["role"]) == ("zly", None)
+    assert "niepoprawny frontmatter" in lista["zly"]["problem"]
+    assert lista[zapisany]["problem"] is None
+    if rodzaj == "put":
+        assert lista["x"]["name"] == "Po"
+    assert [r.getMessage() for r in caplog.records
+            if r.name == "cockpit.services.skille_api"] == []
 
 
 @pytest.mark.parametrize("rodzaj", ["put", "post"])
@@ -2035,19 +2040,19 @@ async def test_brak_globalnego_pliku_skilla_nie_zostawia_ostrzezenia_o_nieczytel
 
 
 NIEPOPRAWNE_DOMOWE_SKILLE = {
-    "brak_frontmattera": ("Sam brief bez frontmattera\n", True),
-    "brak_pola_role": ("---\nid: x\nname: X\n---\nB\n", True),
-    "zly_tag_yaml": ("---\nid: x\nname: !!bool x\nrole: author\n---\nB\n", False),
+    "brak_frontmattera": "Sam brief bez frontmattera\n",
+    "brak_pola_role": "---\nid: x\nname: X\n---\nB\n",
+    "zly_tag_yaml": "---\nid: x\nname: !!bool x\nrole: author\n---\nB\n",
 }
 
 
 @pytest.mark.parametrize("rodzaj", ["put", "post"])
-@pytest.mark.parametrize(("tresc", "katalog_sie_odswiezy"), NIEPOPRAWNE_DOMOWE_SKILLE.values(),
+@pytest.mark.parametrize("tresc", NIEPOPRAWNE_DOMOWE_SKILLE.values(),
                          ids=NIEPOPRAWNE_DOMOWE_SKILLE.keys())
 @pytest.mark.parametrize("wymuszony_blad_odswiezenia", [False, True],
                          ids=["katalog_wg_pliku", "katalog_nieodswiezony"])
 async def test_niepoprawny_plik_domowy_o_tym_id_nie_czyni_zapisu_lokalnego_nadpisanym_zgodnie_z_lista_i_get(
-    swiat, caplog, rodzaj, tresc, katalog_sie_odswiezy, wymuszony_blad_odswiezenia,
+    swiat, caplog, rodzaj, tresc, wymuszony_blad_odswiezenia,
 ):
     if rodzaj == "put":
         _skill(swiat.korzen, PODKATALOG, "x", name="Z repo")
@@ -2055,7 +2060,6 @@ async def test_niepoprawny_plik_domowy_o_tym_id_nie_czyni_zapisu_lokalnego_nadpi
     _bajty(swiat.dom, PODKATALOG, "x", tresc)
     if wymuszony_blad_odswiezenia:   # zakres w odpowiedzi rozstrzyga wtedy odczyt pliku domowego
         swiat.runner.wymuszone["katalog_definicji"] = BLAD_DYSKU_RUNNERA
-        katalog_sie_odswiezy = False
 
     with caplog.at_level(logging.WARNING, logger="cockpit.services.skille_api"):
         odp = await (_put(klient, "x", swiat.projekt_a, frontmatter="id: x\nname: Po\nrole: author\n")
@@ -2070,7 +2074,7 @@ async def test_niepoprawny_plik_domowy_o_tym_id_nie_czyni_zapisu_lokalnego_nadpi
     assert niepoprawne[0].startswith(przedrostek)
     powod = niepoprawne[0][len(przedrostek):]
     assert powod and powod != "None"
-    if katalog_sie_odswiezy or rodzaj == "put":
+    if not wymuszony_blad_odswiezenia or rodzaj == "put":
         wpis = _wpisy(await _lista(klient, swiat.projekt_a))["x"]
         szczegoly = (await _szczegoly(klient, "x", swiat.projekt_a)).json()
         assert wpis["zakres"] == szczegoly["zakres"] == odp.json()["zakres"] == "lokalny"

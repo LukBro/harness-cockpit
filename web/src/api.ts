@@ -64,3 +64,7 @@ export async function odczytaj<T>(url: string, init?: RequestInit): Promise<T> {
   if (r.ok && dane !== null) return dane as T;
   throw new Error(typeof dane?.detail === "string" ? dane.detail : `błąd ${r.status}`);
 }
+export type DuplikatIn = Schemat["DuplikatIn"];
+export type ImportWorkflowuIn = Schemat["ImportWorkflowuIn"];
+export type EksportWorkflowu = Schemat["EksportWorkflowu"];
+export type BrakiImportu = Schemat["BrakiImportu"];

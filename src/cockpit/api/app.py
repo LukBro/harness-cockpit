@@ -32,8 +32,8 @@ from sse_starlette.sse import EventSourceResponse
 from cockpit.db import session as db_session
 from cockpit.db.session import get_session
 from cockpit.services import (
-    artefakty, decyzje, dostep, graf_runu, katalog, kroki, odbior, odbior_dowody, pliki_runnera,
-    projekty, sesje, skille_api, tickety, workflowy_api,
+    artefakty, decyzje, dostep, gotowosc_projektu, graf_runu, katalog, kroki, odbior,
+    odbior_dowody, pliki_runnera, projekty, sesje, skille_api, tickety, workflowy_api,
 )
 from cockpit.services import runs as uslugi
 from cockpit.services.dostep import Kontekst, Uprawnienie
@@ -44,6 +44,7 @@ from . import bus, konta, runnery, ustawienia
 from .bledy import zarejestruj_obsluge_bledow
 from .schematy import (
     Artefakt,
+    BrakiImportu,
     CapabilitiesProjektu,
     DecyzjaIn,
     DecyzjaOdbioru,
@@ -51,7 +52,11 @@ from .schematy import (
     DecyzjaPrzyjeta,
     DiffRunu,
     DowodyRunu,
+    DuplikatIn,
+    EksportWorkflowu,
     EventIn,
+    Gotowosc,
+    ImportWorkflowuIn,
     Katalog,
     KatalogOdswiezony,
     KrokGrafu,
@@ -59,6 +64,7 @@ from .schematy import (
     ListaPlikow,
     ListaRol,
     ListaSkilli,
+    NazwaWorkflowu,
     NowySkill,
     OdpowiedzWalidacji,
     OdpowiedzZapisuStruktury,
@@ -80,6 +86,7 @@ from .schematy import (
     TicketPobrany,
     WalidacjaStruktury,
     WorkflowNaLiscie,
+    WynikSprawdzenia,
     WyborKatalogu,
     Zacommitowano,
     ZakresZapisuSkilla,
@@ -743,6 +750,32 @@ async def podlacz_projekt(
         s, k.tenant_id, body.runner_id, body.path, bus.connected_runner_ids(), bus.zapytaj)
 
 
+@app.post("/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie",
+          response_model=WynikSprawdzenia,
+          responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def sprawdz_komende_projektu(
+    project_id: Annotated[str, SciezkaUrl(max_length=36)],
+    nazwa: str,
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.uruchamianie)   # przed zapytaniem runnera
+    return await gotowosc_projektu.sprawdz_komende(
+        s, k.tenant_id, project_id, nazwa, bus.connected_runner_ids(), bus.zapytaj)
+
+
+@app.post("/api/projects/{project_id}/gotowosc", response_model=Gotowosc,
+          responses=odpowiedzi_bledow(401, 403, 404, 422))
+async def gotowosc_projektu_lista(
+    project_id: Annotated[str, SciezkaUrl(max_length=36)],
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.uruchamianie)   # uruchamia komendy projektu
+    return await gotowosc_projektu.gotowosc(
+        s, k.tenant_id, project_id, bus.connected_runner_ids(), bus.zapytaj)
+
+
 @app.get("/api/projects/{project_id}", response_model=CapabilitiesProjektu,
          responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
 async def capabilities_projektu(
@@ -948,6 +981,80 @@ async def zapisz_strukture_workflow(
     return await workflowy_api.zapisz_strukture(
         s, k.tenant_id, project, name, dane["kroki"], dane["pozycje"], dane["wersja"],
         bus.connected_runner_ids(), bus.zapytaj)
+
+
+async def usun_workflow(
+    name: str,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Response:
+    dostep.wymagaj(k, Uprawnienie.edycja_definicji)
+    await workflowy_api.usun(
+        s, k.tenant_id, project, name, bus.connected_runner_ids(), bus.zapytaj)
+    return Response(status_code=204)
+
+
+# `add_api_route` jak przy skillach (check_layers)
+app.add_api_route(
+    "/api/workflows/{name}", usun_workflow, methods=["DELETE"], status_code=204,
+    response_model=None, responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+
+
+@app.post("/api/workflows/{name}/duplicate", response_model=NazwaWorkflowu, status_code=201,
+          responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def duplikuj_workflow(
+    name: str,
+    body: DuplikatIn,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.edycja_definicji)
+    return NazwaWorkflowu(name=await workflowy_api.duplikuj(
+        s, k.tenant_id, project, name, body.new_name,
+        bus.connected_runner_ids(), bus.zapytaj))
+
+
+@app.get("/api/workflows/{name}/export", response_model=EksportWorkflowu,
+         responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def eksportuj_workflow(
+    name: str,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.podglad)
+    return await workflowy_api.eksportuj(
+        s, k.tenant_id, project, name, bus.connected_runner_ids(), bus.zapytaj)
+
+
+@app.post("/api/workflow-import/check", response_model=BrakiImportu,
+          responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def sprawdz_import_workflow(
+    body: ImportWorkflowuIn,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.edycja_definicji)
+    return await workflowy_api.braki_importu(
+        s, k.tenant_id, project, body.name, body.tresc,
+        [x.model_dump() for x in body.skille], bus.connected_runner_ids(), bus.zapytaj)
+
+
+@app.post("/api/workflow-import", response_model=NazwaWorkflowu, status_code=201,
+          responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def importuj_workflow(
+    body: ImportWorkflowuIn,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.edycja_definicji)
+    return NazwaWorkflowu(name=await workflowy_api.importuj(
+        s, k.tenant_id, project, body.name, body.tresc,
+        bus.connected_runner_ids(), bus.zapytaj))
 
 
 @app.post("/api/workflows/{name}/run", response_model=RunUtworzony,
