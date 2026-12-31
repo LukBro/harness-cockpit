@@ -747,6 +747,18 @@ async def podlacz_projekt(
         s, k.tenant_id, body.runner_id, body.path, bus.connected_runner_ids(), bus.zapytaj)
 
 
+@app.get("/api/projects/{project_id}", response_model=CapabilitiesProjektu,
+         responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def capabilities_projektu(
+    project_id: Annotated[str, SciezkaUrl(max_length=36)],
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.podglad)
+    return await projekty.capabilities_projektu(
+        s, k.tenant_id, project_id, bus.connected_runner_ids(), bus.zapytaj)
+
+
 class ProsbaOWyborKatalogu(BaseModel):
     runner_id: str = Field(min_length=1, max_length=36)
 

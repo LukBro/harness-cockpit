@@ -35,6 +35,8 @@ BLAD_POLA = "blad_pola"
 BLEDNA_CAPABILITY = "bledna_capability"
 
 _ZA_GLEBOKO = "niepoprawny YAML: zbyt gleboko zagniezdzona struktura"
+# co ruamel rzuca poza YAMLError przy wartosciach, ktorych nie umie zbudowac albo zapisac
+_BLEDY_WARTOSCI = (ValueError, TypeError, OverflowError, KeyError, AttributeError, IndexError, AssertionError)
 
 
 class BlednyProjekt(BladDziedziny):
@@ -131,14 +133,8 @@ def _yaml_zapisu() -> YAML:
     return y
 
 
-def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, dict[str, str]]:
-    """(nowy tekst project.yaml, capabilities po zmianie) - funkcja czysta, tylko ruamel round-trip.
-
-    Niepusta komenda dodaje albo zmienia capability; pusta (`""`, `None`) usuwa ja, a brak
-    capability do usuniecia to nie blad. Reszta pliku (komentarze, kolejnosc kluczy) zostaje.
-    Zly plik to BlednyProjekt (teksty jak w `wczytaj_projekt`); capabilities nie sa tu walidowane
-    co do dlugosci - to wejscie API."""
-    y = _yaml_zapisu()
+def _wczytaj_mape(y: YAML, tekst: str) -> CommentedMap:
+    """Mapa z tekstu project.yaml; zly plik to BlednyProjekt (teksty jak w `wczytaj_projekt`)."""
     try:
         mapa = y.load(tekst)
     except RecursionError:
@@ -147,24 +143,66 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
         raise BlednyProjekt(f"zduplikowany klucz{_lokalizacja(exc)}") from None
     except YAMLError as exc:
         raise BlednyProjekt(f"niepoprawny YAML{_lokalizacja(exc)}") from None
-    except (ValueError, TypeError, OverflowError):
-        # konstrukcja wartosci (np. data 2024-02-30), nie skladnia
+    except _BLEDY_WARTOSCI:
+        # konstrukcja wartosci (np. data 2024-02-30, `!!bool x`), nie skladnia
         raise BlednyProjekt("niepoprawny YAML: niepoprawna wartosc") from None
     if not isinstance(mapa, CommentedMap):
         raise BlednyProjekt("project.yaml musi byc mapa")
-    if "capabilities" not in mapa and any(zmiany.values()):
-        mapa["capabilities"] = CommentedMap()
+    return mapa
+
+
+def _sekcja_capabilities(mapa: CommentedMap) -> CommentedMap:
+    """Sekcja `capabilities`; brak sekcji to pusta mapa, inny ksztalt (takze null) to blad."""
     capabilities = mapa.get("capabilities", CommentedMap())
     if not isinstance(capabilities, CommentedMap):
         raise BlednyProjekt("capabilities musi byc mapa nazwa: komenda")
+    return capabilities
+
+
+def _poprawne_capabilities(mapa: CommentedMap) -> dict[str, str]:
+    try:
+        return _zbuduj(mapa)[0].capabilities
+    except RecursionError:
+        raise BlednyProjekt(_ZA_GLEBOKO) from None
+    except ValueError:
+        # samotny surogat (pydantic ValidationError) i limit cyfr przy str() ogromnego klucza
+        raise BlednyProjekt("niepoprawny YAML: niepoprawna wartosc") from None
+
+
+def odczytaj_capabilities(tekst: str) -> dict[str, str]:
+    """Capabilities z tekstu project.yaml, bez serializacji - funkcja czysta (HAR-278)."""
+    mapa = _wczytaj_mape(_yaml_zapisu(), tekst)
+    _sekcja_capabilities(mapa)
+    return _poprawne_capabilities(mapa)
+
+
+def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, dict[str, str]]:
+    """(nowy tekst project.yaml, capabilities po zmianie) - funkcja czysta, tylko ruamel round-trip.
+
+    Niepusta komenda dodaje albo zmienia capability; pusta (`""`, `None`) usuwa ja, a brak
+    capability do usuniecia to nie blad. Reszta pliku (komentarze, kolejnosc kluczy) zostaje.
+    Zly plik to BlednyProjekt (teksty jak w `wczytaj_projekt`); capabilities nie sa tu walidowane
+    co do dlugosci - to wejscie API."""
+    y = _yaml_zapisu()
+    mapa = _wczytaj_mape(y, tekst)
+    if "capabilities" not in mapa and any(zmiany.values()):
+        mapa["capabilities"] = CommentedMap()
+    capabilities = _sekcja_capabilities(mapa)
     for nazwa, komenda in zmiany.items():
         if komenda:
             capabilities[nazwa] = komenda
         else:
             capabilities.pop(nazwa, None)
+    po_zmianie = _poprawne_capabilities(mapa)
     wyjscie = io.StringIO()
-    y.dump(mapa, wyjscie)
-    return wyjscie.getvalue(), _zbuduj(mapa)[0].capabilities
+    try:
+        y.dump(mapa, wyjscie)
+    except RecursionError:
+        raise BlednyProjekt(_ZA_GLEBOKO) from None
+    except (YAMLError, *_BLEDY_WARTOSCI):
+        # ruamel wczytuje, ale nie umie zapisac (np. `+0.e1`, `-0e3`)
+        raise BlednyProjekt("nie da sie zapisac pliku projektu: zmien go recznie") from None
+    return wyjscie.getvalue(), po_zmianie
 
 
 @dataclass(frozen=True)
