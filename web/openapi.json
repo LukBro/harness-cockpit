@@ -1712,6 +1712,21 @@
         "title": "ProsbaOReset",
         "type": "object"
       },
+      "ProsbaOWyborKatalogu": {
+        "properties": {
+          "runner_id": {
+            "maxLength": 36,
+            "minLength": 1,
+            "title": "Runner Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runner_id"
+        ],
+        "title": "ProsbaOWyborKatalogu",
+        "type": "object"
+      },
       "ResetPrzyjety": {
         "properties": {
           "komunikat": {
@@ -2751,6 +2766,38 @@
           "katalog"
         ],
         "title": "WpisPliku",
+        "type": "object"
+      },
+      "WyborKatalogu": {
+        "description": "Wynik okna wyboru katalogu na maszynie runnera (HAR-281); `sciezka` tylko dla `wybrano`.",
+        "properties": {
+          "sciezka": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sciezka"
+          },
+          "wynik": {
+            "enum": [
+              "wybrano",
+              "anulowano",
+              "brak_sesji",
+              "przekroczony_czas"
+            ],
+            "title": "Wynik",
+            "type": "string"
+          }
+        },
+        "required": [
+          "wynik",
+          "sciezka"
+        ],
+        "title": "WyborKatalogu",
         "type": "object"
       },
       "Zacommitowano": {
@@ -4056,6 +4103,94 @@
           }
         },
         "summary": "Podlacz Projekt"
+      }
+    },
+    "/api/projects/wybor-katalogu": {
+      "post": {
+        "operationId": "wybor_katalogu_api_projects_wybor_katalogu_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProsbaOWyborKatalogu"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WyborKatalogu"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Wybor Katalogu"
       }
     },
     "/api/projects/{project_id}": {

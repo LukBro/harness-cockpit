@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cockpit.db.models import Project, Runner
+from cockpit.settings import settings
 
 from . import zapytania_runnera
 from .errors import NieZnaleziono, RunnerOffline, StanNiemozliwy
@@ -26,6 +27,8 @@ _MAX_SCIEZKA = 4096   # dlugosci kolumn `project`
 _MAX_NAZWA = 200
 KOMUNIKAT_OFFLINE = "runner offline - uruchom runnera na swojej maszynie (cockpit-runner)"
 KOMUNIKAT_BRAK_PLIKU = "sciezka nie istnieje"   # stala tresc odmowy runnera (nie_istnieje)
+_ZAPAS_OKNA_S = 10
+_BEZ_SCIEZKI = ("anulowano", "brak_sesji", "przekroczony_czas")
 
 
 def _zly_ksztalt(powod: str) -> StanNiemozliwy:
@@ -75,11 +78,10 @@ def _duplikat() -> StanNiemozliwy:
     return StanNiemozliwy("ten katalog jest juz projektem zespolu na tym runnerze")
 
 
-async def podlacz_projekt(
-    s: AsyncSession, tenant_id: str, runner_id: str, path: str,
-    polaczone: frozenset[str], wyslij: Wyslij,
-) -> dict:
-    """Prosi wskazanego runnera o `detect_stack` i zapisuje projekt zespolu."""
+async def _sprawdz_runnera(
+    s: AsyncSession, tenant_id: str, runner_id: str, polaczone: frozenset[str],
+) -> None:
+    """Runner zespolu i online; obcy albo nieznany to NieZnaleziono."""
     runner = (await s.execute(
         select(Runner).where(Runner.id == runner_id, Runner.tenant_id == tenant_id)
     )).scalar_one_or_none()
@@ -87,6 +89,41 @@ async def podlacz_projekt(
         raise NieZnaleziono("runner nie istnieje")
     if not runner_online(runner, polaczone):
         raise RunnerOffline(KOMUNIKAT_OFFLINE)
+
+
+async def wybierz_katalog(
+    s: AsyncSession, tenant_id: str, runner_id: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Prosi runnera o natywne okno wyboru katalogu (HAR-281); niczego nie zapisuje."""
+    await _sprawdz_runnera(s, tenant_id, runner_id, polaczone)
+    await s.commit()   # okno wisi minutami: polaczenie z baza wraca do puli przed czekaniem
+    limit_s = settings.runner_wybor_katalogu_timeout_s
+    # zwykly limit na doreczenie, limit okna i zapas na odeslanie odpowiedzi
+    czekanie = settings.runner_zapytanie_timeout_s + limit_s + _ZAPAS_OKNA_S
+    wynik = await zapytania_runnera._wyslij_i_sprawdz(
+        runner_id, "wybierz_katalog", {"limit_s": limit_s}, wyslij, czekanie)
+    return _sprawdz_wybor(wynik)
+
+
+def _sprawdz_wybor(wynik: Any) -> dict:
+    """{wynik, sciezka}: lista wynikow zamknieta, sciezka tylko przy `wybrano`."""
+    if not isinstance(wynik, dict) or "sciezka" not in wynik:
+        raise _zly_ksztalt("wynik wyboru katalogu nie ma pola sciezka")
+    rodzaj = wynik.get("wynik")
+    if rodzaj == "wybrano":
+        return {"wynik": rodzaj, "sciezka": _niepusty_napis(wynik, "sciezka", _MAX_SCIEZKA)}
+    if rodzaj not in _BEZ_SCIEZKI or wynik["sciezka"] is not None:
+        raise _zly_ksztalt("nieznany wynik wyboru katalogu albo sciezka bez wyboru")
+    return {"wynik": rodzaj, "sciezka": None}
+
+
+async def podlacz_projekt(
+    s: AsyncSession, tenant_id: str, runner_id: str, path: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Prosi wskazanego runnera o `detect_stack` i zapisuje projekt zespolu."""
+    await _sprawdz_runnera(s, tenant_id, runner_id, polaczone)
     _, wynik = await zapytania_runnera.zapytaj_runnera_online(
         s, tenant_id, "detect_stack", {"sciezka": path}, polaczone, wyslij, runner_id=runner_id)
     sciezka, nazwa, stos = _sprawdz_ksztalt(wynik)
