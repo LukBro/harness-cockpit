@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     # Zapytania kokpitu do runnera (HAR-49; env COCKPIT_RUNNER_ZAPYTANIE_TIMEOUT_S,
     # COCKPIT_RUNNER_ODPOWIEDZ_MAX_KB). gt/ge: 0 czekaloby bez sensu albo odrzucalo wszystko.
     runner_zapytanie_timeout_s: float = Field(default=15, gt=0)
+    # HAR-281: ile runner trzyma otwarte okno wyboru katalogu (czlowiek klika w nim po dysku).
+    runner_wybor_katalogu_timeout_s: float = Field(default=120, gt=0)
     # 4096 KB (HAR-55): json.dumps rozdyma znak sterujacy do 6 bajtow (\u0001), a runner oddaje
     # plik do 512 KB; 6 x 512 = 3072 KB tresci plus opakowanie odpowiedzi - 4096 daje zapas.
     runner_odpowiedz_max_kb: int = Field(default=4096, ge=1)
