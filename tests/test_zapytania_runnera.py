@@ -180,8 +180,10 @@ async def test_polecenie_zapytania_niesie_typ_req_id_czas_nadania_limit_waznosci
 
 @pytest.mark.parametrize("timeout_s", [0.5, 15.0, 40.0])
 async def test_polecenie_zapytania_jest_wazne_dokladnie_tyle_ile_kokpit_czeka_na_odpowiedz(
-    zapytania_w_tle, timeout_s,
+    zapytania_w_tle, timeout_s, monkeypatch,
 ):
+    # HAR-281: waznosc doreczenia konczy sie na zwyklym limicie, wiec tu limit = najdluzsze czekanie.
+    monkeypatch.setattr(settings, "runner_zapytanie_timeout_s", 40.0)
     _, polecenie = await zapytania_w_tle.start(B1, "ping", timeout_s=timeout_s)
 
     assert polecenie["wazne_s"] == timeout_s
