@@ -163,7 +163,7 @@ def _sprawdz_odsylalnosc(odpowiedz: dict) -> None:
 def _odpowiedz(problemy: list[Problem]) -> dict:
     return {
         "problemy": [
-            {"poziom": p.poziom.value, "krok": p.krok, "komunikat": p.komunikat}
+            {"poziom": p.poziom.value, "krok": p.krok, "komunikat": p.komunikat, "kod": p.kod}
             for p in problemy],
         "run_startuje_ze": RUN_STARTUJE_ZE,
         "stan": STAN_PLIKU,
