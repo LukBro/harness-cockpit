@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
+from playwright.sync_api import Error as BladPlaywrighta
 from playwright.sync_api import expect
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -27,6 +28,23 @@ KROK_BRAMKI = "wdrozenie"
 # baner bramki od poczatku napisu: tekst zdarzenia step_waiting w dzienniku i powod kroku
 # w tabeli ("czeka na decyzję człowieka (approval)") zawieraja tylko podnapis "czeka na decyzję"
 BANER_BRAMKI = re.compile(r"^czeka na decyzję: krok ")
+
+_WSTRZYMANE_TRASY: list = []
+
+
+@pytest.fixture(autouse=True)
+def _zwolnij_wstrzymane_trasy(page):
+    """Po tescie, przy zywej stronie, przerywa trasy wstrzymane i nigdy nie obsluzone.
+
+    Trasa bez odpowiedzi zakleszczala nastepny test w CI (HAR-121). Trasa juz obsluzona
+    rzuca przy `abort` blad Playwrighta - to oczekiwane i pomijane."""
+    yield
+    while _WSTRZYMANE_TRASY:
+        trasa = _WSTRZYMANE_TRASY.pop()
+        try:
+            trasa.abort()
+        except BladPlaywrighta:
+            pass
 
 
 def _w_bazie(zapytanie: str, parametry: dict | None = None, *, zapis: bool = False):
@@ -100,9 +118,9 @@ def _wstrzymaj_strumien(page) -> None:
 
     Front pobiera run przy wejsciu, po otwarciu strumienia (`onopen`), po zdarzeniach krokow ze
     strumienia i po decyzji. Bez strumienia zostaja tylko wejscie i decyzja, wiec zaden spozniony
-    GET nie pokaze bocznej zmiany stanu przed kliknieciem (HAR-273). Nie `abort()`: ten wola
-    `onerror`, a przegladarka laczy sie ponownie."""
-    page.route("**/api/runs/*/events", lambda r: None)
+    GET nie pokaze bocznej zmiany stanu przed kliknieciem (HAR-273). Nie `abort()` w trakcie
+    testu: ten wola `onerror`, a przegladarka laczy sie ponownie; przerywa dopiero fixture."""
+    page.route("**/api/runs/*/events", lambda r: _WSTRZYMANE_TRASY.append(r))
 
 
 def _zmien_stan_runu_bocznie(run_id: str, status: str) -> None:
@@ -316,6 +334,7 @@ def test_odrzucenie_runu_ktory_juz_nie_czeka_pokazuje_komunikat_i_nie_zmienia_st
         "Decyzja nieprzyjęta: run nie czeka na decyzje czlowieka", timeout=LIMIT_WYNIKU_MS)
     assert _status(run_id) == "running"
     assert _powod(run_id) is None
+    assert _liczba_decyzji(run_id) == 0
 
 
 # =====================================================================================
@@ -568,6 +587,8 @@ def _przejdz_na_run_b(page, run_b: str) -> None:
         pobrania.append(r)
         if len(pobrania) == 1:
             r.fulfill(json=_szczegoly_waiting(run_b))
+        else:
+            _WSTRZYMANE_TRASY.append(r)
 
     page.route(f"**/api/runs/{run_b}", szczegoly_b)
     przycisk = page.get_by_role("button", name="Uruchom", exact=True)
