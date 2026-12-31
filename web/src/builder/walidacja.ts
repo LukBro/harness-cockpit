@@ -4,6 +4,8 @@ import type { KrokStruktury, OdpowiedzWalidacji, Pozycja, ProblemKroku } from ".
 import { fetchZSesja } from "../Konto";
 
 const ZWLOKA_MS = 300;
+export const BRAK_POLACZENIA = "brak połączenia z kokpitem";
+export const NIECZYTELNA_ODPOWIEDZ = "nieczytelna odpowiedź kokpitu";
 
 export type Dokument = { kroki: KrokStruktury[]; pozycje: Record<string, Pozycja> };
 
@@ -69,19 +71,21 @@ export function useWalidacja(url: string, dokument: Dokument, offline: boolean, 
     let anulowano = false;
     const timer = setTimeout(async () => {
       let nowy: Wynik;
+      let powod = BRAK_POLACZENIA;
       try {
         const r = await fetchZSesja(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ kroki, pozycje: pozycje.current }),
         });
+        powod = NIECZYTELNA_ODPOWIEDZ;
         if (r.ok) {
           const dane: OdpowiedzWalidacji = await r.json();
           nowy = { kroki, odswiezenie, problemy: dane.problemy, blad: null };
         } else nowy = { kroki, odswiezenie, problemy: ostatni.current.problemy, blad: await szczegolBledu(r) };
       } catch {
         // Ostatnie znane problemy zostaja: nieudane sprawdzenie nie moze wygasic czerwonych portow.
-        nowy = { kroki, odswiezenie, problemy: ostatni.current.problemy, blad: "brak połączenia z kokpitem" };
+        nowy = { kroki, odswiezenie, problemy: ostatni.current.problemy, blad: powod };
       }
       if (!anulowano) setWynik(nowy);
     }, ZWLOKA_MS);

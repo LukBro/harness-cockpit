@@ -23,14 +23,16 @@ import type {
 } from "./api";
 import { Paleta, TYP_PRZECIAGANIA } from "./builder/Paleta";
 import { PanelWlasciwosci } from "./builder/PanelWlasciwosci";
-import { brakujaceArtefakty, przodkowie, szczegolBledu, useWalidacja, zamykaCykl, type Dokument } from "./builder/walidacja";
+import { BRAK_POLACZENIA, brakujaceArtefakty, NIECZYTELNA_ODPOWIEDZ, przodkowie, szczegolBledu, useWalidacja, zamykaCykl, type Dokument } from "./builder/walidacja";
 import { WezelKroku, type Wezel } from "./builder/WezelKroku";
 import { fetchZSesja } from "./Konto";
 import { Przycisk } from "./ui/Przycisk";
 
 // Stala tresc odmowy odczytu brakujacego pliku (KOMUNIKAT_BRAK_PLIKU w services/projekty.py).
 const BRAK_PLIKU = "sciezka nie istnieje";
-const BRAK_POLACZENIA = "brak połączenia z kokpitem";
+// 409 po limicie czasu (services/zapytania_runnera.py) nie mowi, czy runner zdazyl zapisac.
+const LIMIT_CZASU_RUNNERA = "runner nie odpowiedzial w limicie czasu";
+const NIEZNANY_WYNIK = "Nie wiadomo, czy plik zapisano. Wczytaj workflow ponownie.";
 // Poza komponentem: nowy obiekt przy kazdym renderze przemontowalby wezly.
 const TYPY_WEZLOW = { krok: WezelKroku };
 const KLAWISZE_USUWANIA = ["Backspace", "Delete"];
@@ -134,11 +136,13 @@ function WyborWorkflow({ projektId, offline, otworz }: { projektId: string; offl
     setLista("ladowanie");
     (async () => {
       let wynik: WorkflowNaLiscie[] | { blad: string };
+      let powod = BRAK_POLACZENIA;
       try {
         const r = await fetchZSesja(`/api/workflows?project=${encodeURIComponent(projektId)}`);
+        powod = NIECZYTELNA_ODPOWIEDZ;
         wynik = r.ok ? await r.json() : { blad: await szczegolBledu(r) };
       } catch {
-        wynik = { blad: BRAK_POLACZENIA };
+        wynik = { blad: powod };
       }
       if (!anulowano) setLista(wynik);
     })();
@@ -208,8 +212,10 @@ function Wczytanie(props: PropsEdytora) {
     let anulowano = false;
     (async () => {
       let wynik: Wczytane | { blad: string };
+      let powod = BRAK_POLACZENIA;
       try {
         const r = await fetchZSesja(adresWorkflow(nazwa, projektId));
+        powod = NIECZYTELNA_ODPOWIEDZ;
         if (r.ok) {
           const w: StrukturaWorkflowu = await r.json();
           wynik = {
@@ -227,7 +233,7 @@ function Wczytanie(props: PropsEdytora) {
               : { blad };
         }
       } catch {
-        wynik = { blad: BRAK_POLACZENIA };
+        wynik = { blad: powod };
       }
       if (!anulowano) setStan(wynik);
     })();
@@ -457,6 +463,11 @@ function Edytor({ widoczny, katalog, niezapisaneRef, projekt, projektId, nazwa, 
     setZapisuje(true);
     setBladZapisu(null);
     const dokument = teraz;
+    const nieznany = () => {
+      setBladZapisu(NIEZNANY_WYNIK);
+      // Kopia nie jest zadnym wpisem historii: plik moze sie roznic od kazdego, wiec wyjscie pyta.
+      setZapisany({ ...dokument });
+    };
     try {
       const r = await fetchZSesja(adresWorkflow(nazwa, projektId, "/structure"), {
         method: "PUT",
@@ -470,10 +481,12 @@ function Edytor({ widoczny, katalog, niezapisaneRef, projekt, projektId, nazwa, 
         walidacja.przyjmij(dokument.kroki, w.problemy);
       } else {
         // Wersji nie odswiezamy: kolejny klik nie moze po cichu nadpisac cudzej zmiany.
-        setBladZapisu(await szczegolBledu(r));
+        const blad = await szczegolBledu(r);
+        if (r.status >= 500 || blad === LIMIT_CZASU_RUNNERA) nieznany();
+        else setBladZapisu(`Nie zapisano: ${blad}`);
       }
     } catch {
-      setBladZapisu(BRAK_POLACZENIA);
+      nieznany();
     } finally {
       setZapisuje(false);
     }
@@ -524,7 +537,7 @@ function Edytor({ widoczny, katalog, niezapisaneRef, projekt, projektId, nazwa, 
         <Przycisk onClick={() => void zapisz()} disabled={offline || zapisuje || teraz.kroki.length === 0}>Zapisz</Przycisk>
       </div>
       {offline && <p className="m-0 px-3 py-1 text-muted">Runner jest offline: zapis i walidacja są niedostępne.</p>}
-      {bladZapisu && <p role="alert" className="m-0 px-3 py-1 text-fail">Nie zapisano: {bladZapisu}</p>}
+      {bladZapisu && <p role="alert" className="m-0 px-3 py-1 text-fail">{bladZapisu}</p>}
       {!offline && walidacja.blad && <p className="m-0 px-3 py-1 text-muted">Nie sprawdzono: {walidacja.blad}</p>}
       {ogolne.map((p, i) => (
         <p key={i} className="m-0 px-3 py-1 text-fail">{p.komunikat}</p>

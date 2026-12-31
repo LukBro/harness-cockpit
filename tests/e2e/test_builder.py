@@ -36,6 +36,7 @@ LIMIT_KLATKI_MS = 100      # p95 odstepu klatek przy przeciaganiu; 10 kl./s, zap
 MIN_PROBEK_KLATEK = 20
 TOLERANCJA_PX = 0.5        # "co do piksela": tylko zaokraglenia zapisu transform w CSS
 KOLOR_BLEDU = "rgb(165, 32, 26)"   # --fail
+NIEZNANY_WYNIK = re.compile("Nie wiadomo, czy plik zapisano")
 
 # id skilla -> (rola, consumes, produces, needs)
 SKILLE = {
@@ -402,6 +403,9 @@ def test_zapis_po_zmianie_pliku_poza_kokpitem_dostaje_odmowe_i_nie_nadpisuje_go(
         assert _zapisz_z_odpowiedzia(page).status == 409
         assert plik.read_bytes() == cudza
     expect(page.get_by_text("Zapisano", exact=True)).to_have_count(0)
+    # jawna odmowa serwera: wynik zapisu jest znany
+    expect(page.get_by_text(re.compile("^Nie zapisano"))).to_be_visible()
+    expect(page.get_by_text(NIEZNANY_WYNIK)).to_have_count(0)
 
 
 # ------------------------------------------------------- niezapisane zmiany i poprawki frontu
@@ -619,3 +623,218 @@ def test_ostrzezenie_o_zepsutej_sekcji_pozycji_znika_po_usunieciu_wszystkich_kro
         expect(_wezel(page, krok)).to_have_count(0, timeout=LIMIT_MS)
 
     expect(komunikat).to_have_count(0, timeout=LIMIT_MS)
+
+
+# ------------------------------------------------------------------ nieznany wynik zapisu
+
+# jak gubi sie odpowiedz na zapis, ktory serwer juz wykonal
+ZGUBIONE_ODPOWIEDZI = {
+    "urwana-odpowiedz-200": lambda trasa: trasa.fulfill(
+        status=200, content_type="application/json", body='{"wersja": "'),
+    "zerwane-polaczenie": lambda trasa: trasa.abort(),
+    "blad-serwera-502": lambda trasa: trasa.fulfill(status=502, body="Bad Gateway"),
+    "limit-czasu-runnera-409": lambda trasa: trasa.fulfill(
+        status=409, content_type="application/json", body='{"detail": "runner nie odpowiedzial w limicie czasu"}'),
+}
+
+
+@pytest.mark.parametrize("zgub", ZGUBIONE_ODPOWIEDZI.values(), ids=ZGUBIONE_ODPOWIEDZI.keys())
+def test_gdy_wynik_zapisu_jest_nieznany_builder_nie_twierdzi_ze_nie_zapisal(builder, zgub):
+    plik = _para(builder, "nieznany")
+    page = builder.page
+    _otworz_pare(builder, "nieznany")
+    _ustaw_fanout(page, "plan", 3)
+    statusy = []
+
+    def przepusc_i_zgub(trasa):
+        statusy.append(trasa.fetch().status)   # serwer naprawde zapisuje plik
+        zgub(trasa)
+
+    page.route(re.compile(r"/structure\?"), lambda trasa: przepusc_i_zgub(trasa))
+    _przycisk_zapisz(page).click()
+
+    expect(page.get_by_role("alert")).to_be_visible(timeout=LIMIT_MS)
+    assert statusy == [200]
+    assert _kroki_z_pliku(plik)["plan"]["fanout"] == 3
+    pytania = _odpowiedz_na_pytanie(page, przyjmij=False)
+    page.get_by_role("button", name="Inny workflow", exact=True).click()
+    assert pytania == ["Porzucić niezapisane zmiany?"]
+    komunikat = page.get_by_text(NIEZNANY_WYNIK)
+    expect(komunikat).to_be_visible(timeout=LIMIT_MS)
+    expect(komunikat).to_contain_text(re.compile(r"wczyta[jć].{0,40}ponownie", re.I))
+    expect(page.get_by_text("Nie zapisano")).to_have_count(0)
+    expect(page.get_by_text("Zapisano", exact=True)).to_have_count(0)
+    # Po cofnieciu dokument jest rowny wczytanemu, a plik nie: pyta juz tylko dzieki oznaczeniu "niezapisane".
+    page.get_by_role("button", name="Cofnij", exact=True).click()
+    pytania_po_cofnieciu = _odpowiedz_na_pytanie(page, przyjmij=False)
+    page.get_by_role("button", name="Inny workflow", exact=True).click()
+    assert pytania_po_cofnieciu == ["Porzucić niezapisane zmiany?"]
+
+
+# ------------------------------------------------------------ ochrona recznie pisanych krokow
+
+def test_skill_z_palety_nie_przejmuje_id_kroku_czekajacego_na_reczna_poprawke(builder):
+    plik = _para(builder, "zajete-id", '  zbieracz: {skill: zbieracz, fanout: "3"}\n')
+    zepsuty = _kroki_z_pliku(plik)["zbieracz"]
+    page = builder.page
+    _otworz_pare(builder, "zajete-id")
+
+    page.get_by_test_id("paleta-skill-zbieracz").drag_to(
+        page.get_by_test_id("kanwa"), target_position={"x": 640, "y": 300})
+    expect(page.get_by_role("button", name="Cofnij", exact=True)).to_be_enabled(timeout=LIMIT_MS)
+    _zapisz(page)
+
+    kroki = _kroki_z_pliku(plik)
+    assert kroki["zbieracz"] == zepsuty
+    assert kroki["zbieracz-2"]["skill"] == "zbieracz"
+
+
+def test_klawisz_usuwania_na_kroku_do_recznej_poprawki_nie_rusza_zaleznosci_od_niego(builder):
+    plik = _plik(builder.repo, "pelny")
+    plik.write_text(WORKFLOW_Z_POLAMI_SPOZA_PANELU, encoding="utf-8")
+    oczekiwane = _kroki_z_pliku(plik)
+    oczekiwane["plan"]["fanout"] = 2
+    page = builder.page
+    _otworz(builder, "pelny")
+    page.get_by_test_id("wezel-popsuty").click()
+    expect(_wezel(page, "popsuty")).to_have_class(re.compile(r"\bselected\b"))
+
+    page.keyboard.press("Backspace")
+    _ustaw_fanout(page, "plan", 2)
+    _zapisz(page)
+
+    assert _kroki_z_pliku(plik) == oczekiwane
+
+
+def test_cofniecie_po_zapisie_jest_niezapisana_zmiana_o_ktora_builder_pyta(builder):
+    plik = _para(builder, "po-zapisie")
+    page = builder.page
+    _otworz_pare(builder, "po-zapisie")
+    _ustaw_fanout(page, "plan", 3)
+    _zapisz(page)
+    assert _kroki_z_pliku(plik)["plan"]["fanout"] == 3
+    page.get_by_role("button", name="Cofnij", exact=True).click()
+
+    pytania = _odpowiedz_na_pytanie(page, przyjmij=False)
+    page.get_by_role("button", name="Inny workflow", exact=True).click()
+
+    assert pytania == ["Porzucić niezapisane zmiany?"]
+    _zapisz(page)
+    assert _kroki_z_pliku(plik)["plan"].get("fanout", 1) == 1
+
+
+# ------------------------------------------------------------------------- zakres ticketu
+
+def test_cofniecie_i_ponowienie_zmiany_rownoleglosci_trafiaja_do_pliku(builder):
+    plik = _para(builder, "historia")
+    page = builder.page
+    _otworz_pare(builder, "historia")
+    _ustaw_fanout(page, "plan", 3)
+
+    page.get_by_role("button", name="Cofnij", exact=True).click()
+    _zapisz(page)
+    assert _kroki_z_pliku(plik)["plan"].get("fanout", 1) == 1
+
+    page.get_by_role("button", name="Ponów", exact=True).click()
+    _zapisz(page)
+    assert _kroki_z_pliku(plik)["plan"]["fanout"] == 3
+
+
+def test_krawedzie_cyklu_zapisanego_w_pliku_sa_wyroznione_a_pozostale_nie(builder):
+    _plik(builder.repo, "cykl").write_text(
+        "name: cykl\nsteps:\n  zbierz: {skill: zbieracz}\n"
+        "  plan: {skill: planista, needs: [zbierz, kod]}\n"
+        "  kod: {skill: programista, needs: [plan]}\n", encoding="utf-8")
+    page = builder.page
+    _otworz_pare(builder, "cykl")
+    cykl = re.compile(r"\bkrawedz-cyklu\b")
+
+    expect(_krawedz(page, "kod", "plan")).to_have_class(cykl, timeout=LIMIT_MS)
+    expect(_krawedz(page, "plan", "kod")).to_have_class(cykl)
+    expect(_krawedz(page, "zbierz", "plan")).to_have_count(1)
+    expect(_krawedz(page, "zbierz", "plan")).not_to_have_class(cykl)
+
+
+def test_consensus_wiekszy_niz_rownoleglosc_zaznacza_blad_na_wezle_tego_kroku(builder):
+    _para(builder, "consensus")
+    page = builder.page
+    _otworz_pare(builder, "consensus")
+    wezel = page.get_by_test_id("wezel-plan")
+    _ustaw_fanout(page, "plan", 2)
+    stan = page.get_by_test_id("stan-walidacji")
+    expect(stan).to_contain_text("bez błędów", timeout=LIMIT_MS)
+    expect(wezel).not_to_have_css("border-top-color", KOLOR_BLEDU)
+
+    pole = page.get_by_role("spinbutton", name="Consensus")
+    pole.fill("3")
+    pole.press("Tab")
+
+    expect(stan).to_contain_text("błędy: 1", timeout=LIMIT_MS)
+    expect(wezel).to_have_css("border-top-color", KOLOR_BLEDU)
+    expect(page.get_by_test_id("wezel-zbierz")).not_to_have_css("border-top-color", KOLOR_BLEDU)
+
+
+def test_zaznaczone_w_panelu_zatwierdzenie_kroku_zapisuje_sie_w_pliku(builder):
+    plik = _para(builder, "zatwierdzenie")
+    page = builder.page
+    _otworz_pare(builder, "zatwierdzenie")
+    page.get_by_test_id("wezel-plan").click()
+
+    page.get_by_label("Wymaga zatwierdzenia").check()
+    _zapisz(page)
+
+    assert _kroki_z_pliku(plik)["plan"]["approval"] is True
+
+
+# ---------------------------------------------------- brak sprawdzenia to nie brak bledow
+
+def _zepsuj_mozliwosci(b) -> None:
+    b.page.route(re.compile(rf"/api/projects/{b.projekt}$"),
+                 lambda trasa: trasa.fulfill(status=500, body="{}"))
+
+
+def test_nieudane_sprawdzenie_struktury_nie_pokazuje_ze_nie_ma_bledow(builder):
+    _para(builder, "walidacja-pada")
+    page = builder.page
+    _otworz_pare(builder, "walidacja-pada")
+    stan = page.get_by_test_id("stan-walidacji")
+    expect(stan).to_have_text("bez błędów", timeout=LIMIT_MS)
+    page.route(re.compile(r"/validate\?"), lambda trasa: trasa.fulfill(status=500, body="{}"))
+
+    _ustaw_fanout(page, "plan", 3)
+
+    expect(page.get_by_text("Nie sprawdzono: błąd 500")).to_be_visible(timeout=LIMIT_MS)
+    expect(stan).to_have_text("nie sprawdzono")
+
+
+def test_bez_odczytu_mozliwosci_projektu_builder_nie_twierdzi_ze_nie_ma_bledow(builder):
+    _para(builder, "bez-mozliwosci")
+    _zepsuj_mozliwosci(builder)
+    page = builder.page
+
+    with page.expect_response(re.compile(rf"/api/projects/{builder.projekt}$"),
+                              timeout=LIMIT_MS * 2) as odpowiedz:
+        _otworz_pare(builder, "bez-mozliwosci")
+    assert odpowiedz.value.status == 500
+    expect(page.get_by_test_id("wezel-plan")).to_contain_text("Skill planista", timeout=LIMIT_MS)
+    page.wait_for_timeout(500)   # napis bywa tez stanem przejsciowym: czekamy, az sie ustali
+
+    expect(page.get_by_test_id("stan-walidacji")).to_have_text("nie sprawdzono")
+
+
+def test_nieudany_ponowny_odczyt_mozliwosci_projektu_uniewaznia_wynik_bez_bledow(builder):
+    _para(builder, "ponowny-odczyt")
+    page = builder.page
+    _otworz_pare(builder, "ponowny-odczyt")
+    stan = page.get_by_test_id("stan-walidacji")
+    expect(stan).to_have_text("bez błędów", timeout=LIMIT_MS)
+    _przejdz(page, "Workflowy")
+    _zepsuj_mozliwosci(builder)
+
+    # powrot do Buildera sprawdza od nowa: struktura przechodzi, mozliwosci juz nie
+    with page.expect_response(re.compile(r"/validate\?"), timeout=LIMIT_MS) as walidacja:
+        _przejdz(page, "Builder")
+    assert walidacja.value.status == 200
+    page.wait_for_timeout(500)
+
+    expect(stan).to_have_text("nie sprawdzono")
