@@ -233,6 +233,7 @@ class Profil:
     email: str
     zespol: str
     rola: str
+    zespol_id: str
 
 
 async def profil(s: AsyncSession, kontekst: Kontekst) -> Profil:
@@ -243,7 +244,8 @@ async def profil(s: AsyncSession, kontekst: Kontekst) -> Profil:
     ).scalar_one_or_none()
     if user is None or nazwa is None:
         raise BrakDostepu(sesje.KOMUNIKAT_SESJI)
-    return Profil(email=user.email, zespol=nazwa, rola=rola_tekstem(kontekst))
+    return Profil(email=user.email, zespol=nazwa, rola=rola_tekstem(kontekst),
+                  zespol_id=kontekst.tenant_id)
 
 
 async def zmien_haslo_uzytkownika(

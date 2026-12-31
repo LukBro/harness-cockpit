@@ -59,6 +59,11 @@ BEZ_TRESCI_204 = {
     ("POST", "/api/konto/haslo"),
     ("POST", "/api/konto/reset/potwierdz"),   # HAR-105: zmiana hasla tokenem z listu
     ("DELETE", "/api/skills/{skill_id}"),   # HAR-181: usuniecie skilla
+    ("POST", "/api/zespoly/aktywny"),                    # HAR-217
+    ("DELETE", "/api/zespol/czlonkowie/{user_id}"),
+    ("POST", "/api/zespol/opusc"),
+    ("POST", "/api/zespol/wlasnosc"),
+    ("DELETE", "/api/zespol/zaproszenia/{id}"),
     ("DELETE", "/api/workflows/{name}"),    # HAR-282: usuniecie workflow
 }
 STRUMIENIE_SSE = {
@@ -201,6 +206,11 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("GET", "/api/ustawienia/poczta"), ("POST", "/api/ustawienia/poczta/test"),   # HAR-91
         ("POST", "/api/runnery"), ("GET", "/api/runnery"),                            # HAR-119
         ("DELETE", "/api/runnery/{runner_id}"),                                       # HAR-119
+        ("GET", "/api/zespoly"), ("POST", "/api/zaproszenia/przyjmij"),               # HAR-217
+        ("GET", "/api/zespoly/token"),
+        ("GET", "/api/zespol/czlonkowie"), ("PATCH", "/api/zespol/czlonkowie/{user_id}"),
+        ("GET", "/api/zespol/zaproszenia"), ("POST", "/api/zespol/zaproszenia"),
+        ("POST", "/api/zespol/zaproszenia/{id}/ponow"),
         ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),      # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"),                              # HAR-280
         ("POST", "/api/projects/wybor-katalogu"),                                     # HAR-281
@@ -298,6 +308,14 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("GET", "/api/konto/konfiguracja"): ("KonfiguracjaKonta", False),           # HAR-105
         ("GET", "/api/ustawienia/poczta"): ("UstawieniaPoczty", False),             # HAR-91
         ("POST", "/api/ustawienia/poczta/test"): ("PocztaTestowaWyslana", False),   # HAR-91
+        ("GET", "/api/zespoly"): ("ZespolUzytkownika", True),                        # HAR-217
+        ("GET", "/api/zespoly/token"): ("TokenCsrf", False),
+        ("POST", "/api/zaproszenia/przyjmij"): ("PrzyjeteZaproszenie", False),
+        ("GET", "/api/zespol/czlonkowie"): ("CzlonekZespolu", True),
+        ("PATCH", "/api/zespol/czlonkowie/{user_id}"): ("CzlonekZespolu", False),
+        ("GET", "/api/zespol/zaproszenia"): ("ZaproszenieOczekujace", True),
+        ("POST", "/api/zespol/zaproszenia"): ("ZaproszenieWystawione", False),
+        ("POST", "/api/zespol/zaproszenia/{id}/ponow"): ("ZaproszenieWystawione", False),
         ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"):
             ("WynikSprawdzenia", False),                                            # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"): ("Gotowosc", False),       # HAR-280
@@ -398,14 +416,30 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/konto/reset/potwierdz"), {"401", "409", "422", "500"}),       # HAR-105
     (("GET", "/api/konto/konfiguracja"), {"500"}),                                # HAR-105
     (("GET", "/api/ustawienia/poczta"), {"401", "500"}),                        # HAR-91
-    (("POST", "/api/ustawienia/poczta/test"), {"401", "403", "500", "502"}),      # HAR-91
-    (("POST", "/api/runnery"), {"401", "403", "422", "500"}),                     # HAR-119
+    (("POST", "/api/ustawienia/poczta/test"), {"401", "403", "409", "500", "502"}),   # HAR-91
+    (("POST", "/api/runnery"), {"401", "403", "409", "422", "500"}),              # HAR-119
     (("GET", "/api/runnery"), {"401", "500"}),                                    # HAR-119
-    (("DELETE", "/api/runnery/{runner_id}"), {"401", "403", "404", "422", "500"}),   # HAR-119
+    (("DELETE", "/api/runnery/{runner_id}"), {"401", "403", "404", "409", "422", "500"}),   # HAR-119
+    # HAR-217
+    (("GET", "/api/zespoly"), {"401", "500"}),
+    (("GET", "/api/zespoly/token"), {"401", "500"}),
+    (("POST", "/api/zespoly/aktywny"), {"401", "403", "404", "422", "500"}),
+    (("POST", "/api/zaproszenia/przyjmij"), {"401", "403", "404", "422", "500"}),
+    (("GET", "/api/zespol/czlonkowie"), {"401", "403", "500"}),
+    (("PATCH", "/api/zespol/czlonkowie/{user_id}"), {"401", "403", "404", "409", "422", "500"}),
+    (("DELETE", "/api/zespol/czlonkowie/{user_id}"), {"401", "403", "404", "409", "422", "500"}),
+    (("POST", "/api/zespol/opusc"), {"401", "403", "409", "500"}),
+    (("POST", "/api/zespol/wlasnosc"), {"401", "403", "404", "409", "422", "500"}),
+    (("GET", "/api/zespol/zaproszenia"), {"401", "403", "500"}),
+    (("POST", "/api/zespol/zaproszenia"), {"401", "403", "409", "422", "500"}),
+    (("POST", "/api/zespol/zaproszenia/{id}/ponow"), {"401", "403", "404", "409", "422", "500"}),
+    (("DELETE", "/api/zespol/zaproszenia/{id}"), {"401", "403", "404", "409", "422", "500"}),
     (("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),
      {"401", "403", "404", "409", "422", "500"}),                              # HAR-280
-    # HAR-280: bez 409 - runner offline i blad jednego warunku daja 200 ze stanem warunku
-    (("POST", "/api/projects/{project_id}/gotowosc"), {"401", "403", "404", "422", "500"}),
+    # HAR-280: runner offline i blad jednego warunku daja 200 ze stanem warunku;
+    # 409 tylko z HAR-217 (naglowek innego zespolu)
+    (("POST", "/api/projects/{project_id}/gotowosc"),
+     {"401", "403", "404", "409", "422", "500"}),
 ],ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else "kody")
 def test_trasa_opisuje_kody_bledow_ktore_faktycznie_moze_zwrocic(schemat, klucz, oczekiwane):
     assert oczekiwane <= _kody_bledow(schemat, klucz)
@@ -418,12 +452,13 @@ def test_rejestracja_nie_obiecuje_limitu_prob_bo_ten_ma_tylko_logowanie(schemat)
 
 def test_lista_projektow_bez_parametrow_nie_obiecuje_bledu_walidacji_422(schemat):
     # trasa bez wejścia nie ma czego walidować: dokładny zbiór, nie podzbiór
-    assert _kody_bledow(schemat, ("GET", "/api/projects")) == {"401", "500"}
+    # 403: sesja usuniętego z aktywnego zespołu (HAR-217)
+    assert _kody_bledow(schemat, ("GET", "/api/projects")) == {"401", "403", "500"}
 
 
-def test_lista_skilli_czyta_tylko_cache_wiec_nie_obiecuje_403_ani_409(schemat):
-    # lista nie pyta runnera i nie ma kontroli uprawnień: dokładny zbiór, nie podzbiór
-    assert _kody_bledow(schemat, ("GET", "/api/skills")) == {"401", "404", "422", "500"}
+def test_lista_skilli_czyta_tylko_cache_wiec_nie_obiecuje_konfliktu_409(schemat):
+    # lista nie pyta runnera: dokładny zbiór, nie podzbiór; 403 to brak członkostwa (HAR-217)
+    assert _kody_bledow(schemat, ("GET", "/api/skills")) == {"401", "403", "404", "422", "500"}
 
 
 def test_lista_runow_opisuje_blad_walidacji_422_wlasnym_opisem_i_modelem_blad(schemat):
@@ -554,7 +589,7 @@ POLA_MODELI = {
     "Katalog": {"odswiezono_at": {S, N}, "definicje": {"array"}},
     "KatalogOdswiezony": {"odswiezono_at": {S, N}, "definicje": {"array"}, "pominiete": {INT}},
     "TokenCsrf": {"csrf": {S}},
-    "Profil": {"email": {S}, "zespol": {S}, "rola": {S}, "csrf": {S}},
+    "Profil": {"email": {S}, "zespol": {S}, "zespol_id": {S}, "rola": {S}, "csrf": {S}},
     # HAR-170: ekran dowodow odbioru; brak danych to null, nigdy zero ani pusty napis
     "TwierdzenieRunu": {"step_id": {S}, "artefakt": {S}},
     "DowodKroku": {"step_id": {S}, "capability": {S}, "source": {S}, "exit_code": {INT, N},
@@ -574,6 +609,12 @@ POLA_MODELI = {
     # HAR-91: poczta; brak powodu to null (poczta skonfigurowana), nigdy pusty napis
     "UstawieniaPoczty": {"skonfigurowana": {B}, "powod": {S, N}},
     "PocztaTestowaWyslana": {"do": {S}},
+    # HAR-217: zespół, członkowie, zaproszenia
+    "ZespolUzytkownika": {"id": {S}, "nazwa": {S}, "rola": {S}, "aktywny": {B}},
+    "PrzyjeteZaproszenie": {"zespol_id": {S}},
+    "CzlonekZespolu": {"user_id": {S}, "email": {S}, "rola": {S}, "dolaczyl_at": {S}},
+    "ZaproszenieOczekujace": {"id": {S}, "email": {S}, "rola": {S}, "wygasa_at": {S}},
+    "ZaproszenieWystawione": {"id": {S}, "link": {S}, "wyslano": {B}},
     # HAR-280: brak kodu wyjscia (limit, brak startu) i brak powodu (zaliczona, tak) to null
     "WynikSprawdzenia": {"stan": {S}, "kod_wyjscia": {INT, N}, "wyjscie": {S}, "powod": {S, N}},
     "Gotowosc": {"warunki": {"array"}},
@@ -589,6 +630,21 @@ def test_model_odpowiedzi_ma_dokladnie_pola_z_kodu_i_wszystkie_sa_wymagane(schem
     assert set(definicja.get("required", [])) == set(oczekiwane)
     for pole, typy in oczekiwane.items():
         assert _typy(schemat, definicja["properties"][pole]) == typy, f"{model}.{pole}"
+
+
+@pytest.mark.parametrize("klucz", [
+    ("POST", "/api/zespol/zaproszenia"), ("PATCH", "/api/zespol/czlonkowie/{user_id}"),
+], ids=lambda k: f"{k[0]} {k[1]}")
+def test_rola_na_wejsciu_zespolu_to_zamknieta_lista_czterech_rol(schemat, klucz):
+    wejscie = _rozwin(schemat, _tresc_json(_operacja(schemat, klucz)["requestBody"]))
+    assert set(_rozwin(schemat, wejscie["properties"]["rola"])["enum"]) == {
+        "owner", "admin", "member", "viewer"}
+
+
+def test_adres_zapraszanej_osoby_ma_limit_kolumny_w_bazie(schemat):
+    op = _operacja(schemat, ("POST", "/api/zespol/zaproszenia"))
+    wejscie = _rozwin(schemat, _tresc_json(op["requestBody"]))
+    assert wejscie["properties"]["email"]["maxLength"] == 320
 
 
 def test_status_runu_w_schemacie_to_zamknieta_lista_stanow_runu(schemat):
@@ -1157,7 +1213,7 @@ async def test_ostrzezenie_walidacji_od_runnera_trafia_do_historii_i_nie_zmienia
 async def test_profil_i_logowanie_zwracaja_ksztalt_z_tokenem_csrf(swiat):
     profil = await swiat.klient.get("/api/konto/ja")
     assert profil.status_code == 200
-    assert set(profil.json()) == {"email", "zespol", "rola", "csrf"}
+    assert set(profil.json()) == {"email", "zespol", "zespol_id", "rola", "csrf"}
     assert profil.json()["email"] == swiat.email
     assert profil.json()["zespol"] == "Browarek"
     assert profil.json()["rola"] == "owner"

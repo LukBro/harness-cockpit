@@ -1,21 +1,11 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import type { NowyTokenRunnera, PocztaTestowaWyslana, TokenRunnera, TokenRunneraWydany, UstawieniaPoczty } from "./api";
 import { fetchZSesja } from "./Konto";
+import { detail, SekcjaZespolu } from "./Zespol";
 
 const KOMUNIKAT_SIEC = "Brak połączenia z kokpitem.";
-const KOMUNIKAT_OGOLNY = "Nie udało się. Spróbuj ponownie.";
 const stylBlad: CSSProperties = { color: "var(--fail)" };
 const stylSzary: CSSProperties = { color: "var(--muted)" };
-
-async function detail(r: Response): Promise<string> {
-  try {
-    const d = (await r.json()).detail;
-    if (typeof d === "string" && d) return d;
-  } catch {
-    // brak ciala JSON: komunikat ogolny
-  }
-  return KOMUNIKAT_OGOLNY;
-}
 
 function SekcjaPoczty({ rola }: { rola: string }) {
   const [poczta, setPoczta] = useState<UstawieniaPoczty | null>(null);
@@ -242,11 +232,12 @@ function SekcjaRunnerow({ rola }: { rola: string }) {
   );
 }
 
-export function Ustawienia({ rola }: { rola: string }) {
+export function Ustawienia({ rola, email, moznaPorzucic }: { rola: string; email: string; moznaPorzucic: () => boolean }) {
   return (
     <div style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto" }}>
       <SekcjaPoczty rola={rola} />
       <SekcjaRunnerow rola={rola} />
+      <SekcjaZespolu rola={rola} email={email} moznaPorzucic={moznaPorzucic} />
     </div>
   );
 }

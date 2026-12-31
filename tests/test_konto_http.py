@@ -326,14 +326,17 @@ async def test_blokada_jednego_adresu_nie_blokuje_innego(klient, nowy_klient):
 # --- profil /ja ----------------------------------------------------------------------------------
 
 
-async def test_profil_zwraca_adres_zespol_role_i_nowy_token_csrf(klient):
+async def test_profil_zwraca_adres_zespol_role_i_nowy_token_csrf(klient, maker):
     _, csrf = await _zaloz_sesje(klient, JAN, HASLO, "Zespół Jana")
     odp = await klient.get("/api/konto/ja")
     assert odp.status_code == 200
     dane = odp.json()
-    assert set(dane) == {"email", "zespol", "rola", "csrf"}
+    assert set(dane) == {"email", "zespol", "zespol_id", "rola", "csrf"}
     assert dane["email"] == JAN
     assert dane["zespol"] == "Zespół Jana"
+    async with maker() as s:
+        assert dane["zespol_id"] == (await s.execute(
+            select(Tenant.id).where(Tenant.name == "Zespół Jana"))).scalar_one()
     assert dane["rola"] == "owner"
     assert dane["csrf"] and dane["csrf"] != csrf
 

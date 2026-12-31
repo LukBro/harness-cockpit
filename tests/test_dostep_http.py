@@ -22,6 +22,7 @@ from cockpit.api.zaleznosci import (
     NAGLOWEK_CSRF,
     kontekst_sesji,
     kontekst_sesji_strumienia,
+    kontekst_uzytkownika,
     runner_z_tokenu,
     trasa_publiczna,
 )
@@ -999,6 +1000,7 @@ ZNACZNIKI = {
     "kontekst_sesji_strumienia": kontekst_sesji_strumienia,
     "runner_z_tokenu": runner_z_tokenu,
     "trasa_publiczna": trasa_publiczna,
+    "kontekst_uzytkownika": kontekst_uzytkownika,   # HAR-217: sesja bez wymogu członkostwa
 }
 
 
@@ -1108,14 +1110,28 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("POST", "/api/workflow-import"): {"kontekst_sesji"},
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"): {"kontekst_sesji"},   # HAR-182
         ("GET", "/api/runs/{run_id}/graf"): {"kontekst_sesji"},                  # HAR-213
-        ("POST", "/api/konto/wyloguj"): {"kontekst_sesji"},
-        ("POST", "/api/konto/wyloguj-wszedzie"): {"kontekst_sesji"},
+        ("POST", "/api/konto/wyloguj"): {"kontekst_uzytkownika"},           # HAR-217
+        ("POST", "/api/konto/wyloguj-wszedzie"): {"kontekst_uzytkownika"},  # HAR-217
         ("POST", "/api/konto/haslo"): {"kontekst_sesji"},
         ("GET", "/api/ustawienia/poczta"): {"kontekst_sesji"},         # HAR-91
         ("POST", "/api/ustawienia/poczta/test"): {"kontekst_sesji"},   # HAR-91
         ("POST", "/api/runnery"): {"kontekst_sesji"},                  # HAR-119
         ("GET", "/api/runnery"): {"kontekst_sesji"},                   # HAR-119
         ("DELETE", "/api/runnery/{runner_id}"): {"kontekst_sesji"},    # HAR-119
+        # HAR-217
+        ("GET", "/api/zespoly"): {"kontekst_uzytkownika"},
+        ("GET", "/api/zespoly/token"): {"kontekst_uzytkownika"},
+        ("POST", "/api/zespoly/aktywny"): {"kontekst_uzytkownika"},
+        ("POST", "/api/zaproszenia/przyjmij"): {"kontekst_uzytkownika"},
+        ("GET", "/api/zespol/czlonkowie"): {"kontekst_sesji"},
+        ("PATCH", "/api/zespol/czlonkowie/{user_id}"): {"kontekst_sesji"},
+        ("DELETE", "/api/zespol/czlonkowie/{user_id}"): {"kontekst_sesji"},
+        ("POST", "/api/zespol/opusc"): {"kontekst_sesji"},
+        ("POST", "/api/zespol/wlasnosc"): {"kontekst_sesji"},
+        ("GET", "/api/zespol/zaproszenia"): {"kontekst_sesji"},
+        ("POST", "/api/zespol/zaproszenia"): {"kontekst_sesji"},
+        ("POST", "/api/zespol/zaproszenia/{id}/ponow"): {"kontekst_sesji"},
+        ("DELETE", "/api/zespol/zaproszenia/{id}"): {"kontekst_sesji"},
         ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"):
             {"kontekst_sesji"},                                        # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"): {"kontekst_sesji"},   # HAR-280
@@ -1189,6 +1205,19 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("POST", "/api/runnery"),                 # HAR-119
         ("GET", "/api/runnery"),                  # HAR-119
         ("DELETE", "/api/runnery/{runner_id}"),   # HAR-119
+        ("GET", "/api/zespoly"),                              # HAR-217
+        ("GET", "/api/zespoly/token"),
+        ("POST", "/api/zespoly/aktywny"),
+        ("POST", "/api/zaproszenia/przyjmij"),
+        ("GET", "/api/zespol/czlonkowie"),
+        ("PATCH", "/api/zespol/czlonkowie/{user_id}"),
+        ("DELETE", "/api/zespol/czlonkowie/{user_id}"),
+        ("POST", "/api/zespol/opusc"),
+        ("POST", "/api/zespol/wlasnosc"),
+        ("GET", "/api/zespol/zaproszenia"),
+        ("POST", "/api/zespol/zaproszenia"),
+        ("POST", "/api/zespol/zaproszenia/{id}/ponow"),
+        ("DELETE", "/api/zespol/zaproszenia/{id}"),
         ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),   # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"),                           # HAR-280
     }

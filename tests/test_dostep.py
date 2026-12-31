@@ -603,14 +603,15 @@ LIMIT_S = 15
 
 
 class SesjaZBramka(AsyncSession):
-    """Po zapytaniu o wlascicieli zglasza to i czeka, az test zwolni sesje."""
+    """Po zapytaniu o wlascicieli (albo innym wskazanym) zglasza to i czeka, az test zwolni sesje."""
 
     po_zapytaniu: asyncio.Event
     zwolnij: asyncio.Event
+    znacznik: str
 
     async def execute(self, statement, *args, **kwargs):
         wynik = await super().execute(statement, *args, **kwargs)
-        if "membership.rola =" in str(statement):
+        if self.znacznik in str(statement):
             self.po_zapytaniu.set()
             await asyncio.wait_for(self.zwolnij.wait(), LIMIT_S)
         return wynik
@@ -654,13 +655,14 @@ async def _czeka_na_blokade_wiersza(maker) -> bool:
         )
 
 
-async def _przeplot(maker_pg, operacja_a, operacja_b) -> list:
-    """A staje po zapytaniu o wlascicieli (trzyma blokade), B startuje; potem A jest zwalniana.
+async def _przeplot(maker_pg, operacja_a, operacja_b, znacznik="membership.rola =") -> list:
+    """A staje po zapytaniu ze `znacznik` (trzyma blokady), B startuje; potem A jest zwalniana.
 
     Zwraca wyniki [A, B] (wyjatki jako wartosci). Kazde czekanie ma limit czasu.
     """
     sesja_a = SesjaZBramka(bind=maker_pg.kw["bind"], expire_on_commit=False)
     sesja_a.po_zapytaniu, sesja_a.zwolnij = asyncio.Event(), asyncio.Event()
+    sesja_a.znacznik = znacznik
 
     async def wykonaj_a():
         async with sesja_a:

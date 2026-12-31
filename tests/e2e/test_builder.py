@@ -15,13 +15,30 @@ Kontrakt z frontem:
 from __future__ import annotations
 
 import re
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from playwright.sync_api import expect
 from ruamel.yaml import YAML
+from sqlalchemy import select
 
+from cockpit.db.models import Membership, RolaWZespole, Run, RunStatus, User
+from test_zespol import (
+    DANE_A,
+    DANE_B,
+    NAZWA_A,
+    NAZWA_B,
+    _aktywny_w_przelaczniku,
+    _druga_karta_przelacza_na,
+    _dwa_zespoly,
+    _przelacz_na,
+    _przelacznik,
+    _rola,
+    _w_bazie,
+    _zespoly_sesji,
+)
 from test_wybor_ticketu import (
     NAZWA_PROJEKTU,
     _repozytorium,
@@ -500,6 +517,284 @@ def test_zmiana_projektu_porzuca_niezapisane_zmiany_tylko_za_zgoda(builder, tmp_
         expect(wybor).to_have_value(builder.projekt)
         _zapisz(page)
         assert _kroki_z_pliku(plik)["plan"]["fanout"] == 3
+
+
+@pytest.mark.parametrize("przyjmij", [False, True], ids=["odmowa", "zgoda"])
+def test_zmiana_zespolu_porzuca_niezapisane_zmiany_tylko_za_zgoda(
+    builder, czysta_baza, dane_wlasciciela, przyjmij
+):
+    plik = _para(builder, "pierwszy")
+    przed = plik.read_bytes()
+    email, _ = dane_wlasciciela
+    zespol_a, zespol_b = _dwa_zespoly(czysta_baza, email)
+    page = builder.page
+    # zespol ma teraz dwa projekty: zaden nie wybiera sie sam
+    page.goto(f"{builder.adres}/builder")
+    page.get_by_label("Projekt").select_option(builder.projekt)
+    page.get_by_label("Nazwa workflow").fill("pierwszy")
+    page.get_by_role("button", name="Otwórz", exact=True).click()
+    expect(_wezel(page, "plan")).to_be_visible(timeout=LIMIT_MS)
+    _ustaw_fanout(page, "plan", 3)
+
+    pytania = _odpowiedz_na_pytanie(page, przyjmij=przyjmij)
+    if przyjmij:
+        _przelacz_na(page, NAZWA_B)
+        assert _zespoly_sesji(czysta_baza, email) == {zespol_b}
+        assert plik.read_bytes() == przed
+    else:
+        _przelacznik(page).select_option(label=NAZWA_B)
+        _aktywny_w_przelaczniku(page, NAZWA_A)
+        _zapisz(page)
+        assert _kroki_z_pliku(plik)["plan"]["fanout"] == 3
+        assert _zespoly_sesji(czysta_baza, email) == {zespol_a}
+    assert pytania == ["Porzucić niezapisane zmiany?"]
+
+
+# ------------------------------------ niezapisane zmiany a zmiana zespolu poza przelacznikiem (HAR-217)
+
+PYTANIE_O_PORZUCENIE = "Porzucić niezapisane zmiany?"
+# akcja w Ustawieniach -> poczatek jej wlasnego pytania
+AKCJE_W_ZESPOLE = {
+    "zmiana-wlasnej-roli": "Zmienić swoją rolę",
+    "opuszczenie-zespolu": "Opuścić zespół?",
+    "przekazanie-wlasnosci": "Przekazać własność",
+}
+
+
+def _dosiej_osobe(url: str, tenant_id: str, rola: RolaWZespole) -> str:
+    """Drugi czlonek zespolu: bez niego serwer sam odmowilby ostatniemu wlascicielowi."""
+    email = f"osoba-{uuid.uuid4().hex[:10]}@example.com"
+
+    async def op(maker):
+        async with maker() as s:
+            osoba = User(email=email, haslo_skrot="nieuzywany")
+            s.add(osoba)
+            await s.flush()
+            s.add(Membership(tenant_id=tenant_id, user_id=osoba.id, rola=rola))
+            await s.commit()
+
+    _w_bazie(url, op)
+    return email
+
+
+@pytest.mark.parametrize("akcja", AKCJE_W_ZESPOLE)
+def test_odmowa_porzucenia_zmian_wstrzymuje_akcje_w_zespole_i_zostawia_zmiane(
+    builder, czysta_baza, dane_wlasciciela, akcja
+):
+    plik = _para(builder, "pierwszy")
+    email, _ = dane_wlasciciela
+    (zespol,) = _zespoly_sesji(czysta_baza, email)
+    rola_drugiej = RolaWZespole.member if akcja == "przekazanie-wlasnosci" else RolaWZespole.owner
+    druga_osoba = _dosiej_osobe(czysta_baza, zespol, rola_drugiej)
+    page = builder.page
+    _otworz_pare(builder, "pierwszy")
+    _ustaw_fanout(page, "plan", 3)
+    page.get_by_role("button", name="Ustawienia", exact=True).click()
+    sekcja = page.get_by_role("region", name="Zespół", exact=True)
+    pytania: list[str] = []
+    zadania: list[str] = []
+
+    def obsluz(dialog):
+        pytania.append(dialog.message)
+        dialog.dismiss() if dialog.message == PYTANIE_O_PORZUCENIE else dialog.accept()
+
+    page.on("dialog", obsluz)
+    page.on("request", lambda z: zadania.append(f"{z.method} {z.url}")
+            if z.method != "GET" and "/api/zespol/" in z.url else None)
+
+    if akcja == "zmiana-wlasnej-roli":
+        sekcja.get_by_label(f"Rola: {email}").select_option(label="członek", timeout=LIMIT_MS)
+    elif akcja == "opuszczenie-zespolu":
+        sekcja.get_by_role("button", name="Opuść zespół", exact=True).click(timeout=LIMIT_MS)
+    else:
+        sekcja.get_by_role("row").filter(has_text=druga_osoba).get_by_role(
+            "button", name="Przekaż własność", exact=True).click(timeout=LIMIT_MS)
+    page.wait_for_timeout(1500)   # bledne zadanie i przeladowanie maja czas sie wydarzyc
+
+    assert _rola(czysta_baza, email, zespol) == RolaWZespole.owner, "rola zmieniona mimo odmowy"
+    assert _rola(czysta_baza, druga_osoba, zespol) == rola_drugiej
+    assert zadania == []
+    assert len(pytania) == 2, pytania
+    assert pytania[0].startswith(AKCJE_W_ZESPOLE[akcja]), pytania
+    assert pytania[1] == PYTANIE_O_PORZUCENIE
+    _przejdz(page, "Builder")
+    expect(page.get_by_test_id("wezel-plan")).to_contain_text("×3", timeout=LIMIT_MS)
+    _zapisz(page)
+    assert _kroki_z_pliku(plik)["plan"]["fanout"] == 3
+
+
+def _dwa_zespoly_i_otwarta_para(b, url: str, email: str, przed_otwarciem=None) -> tuple[str, str]:
+    """Zespol A dostaje drugi projekt, wiec projekt Buildera trzeba wybrac."""
+    zespoly = _dwa_zespoly(url, email)
+    page = b.page
+    page.goto(b.adres)
+    _aktywny_w_przelaczniku(page, NAZWA_A)
+    page.get_by_label("Projekt").select_option(b.projekt, timeout=LIMIT_MS)
+    if przed_otwarciem:
+        przed_otwarciem()
+    _przejdz(page, "Builder")
+    page.get_by_label("Nazwa workflow").fill("pierwszy")
+    page.get_by_role("button", name="Otwórz", exact=True).click()
+    expect(_wezel(page, "plan")).to_be_visible(timeout=LIMIT_MS)
+    expect(page.get_by_test_id("stan-walidacji")).to_have_text("bez błędów", timeout=LIMIT_MS * 2)
+    return zespoly
+
+
+def _zamroz_runnery(b) -> None:
+    """Zespol B ma runnera offline: bez tego polling wylaczylby zapis, zanim padnie 409."""
+    lista = b.page.request.get(f"{b.adres}/api/runners").json()
+    assert any(r["online"] for r in lista), lista
+    b.page.route("**/api/runners", lambda trasa: trasa.fulfill(json=lista))
+
+
+def _zmien_niezapisana_i_poczekaj(page) -> None:
+    _ustaw_fanout(page, "plan", 3)
+    expect(page.get_by_test_id("stan-walidacji")).to_have_text("bez błędów", timeout=LIMIT_MS * 2)
+
+
+def _komunikat_o_zmianie_zespolu(page):
+    return page.get_by_role("alert").filter(has_text="innej karcie")
+
+
+def test_po_zmianie_zespolu_w_drugiej_karcie_niezapisana_zmiana_zostaje_az_czlowiek_przeladuje(
+    builder, czysta_baza, dane_wlasciciela
+):
+    plik = _para(builder, "pierwszy")
+    przed = plik.read_bytes()
+    email, _ = dane_wlasciciela
+    _, zespol_b = _dwa_zespoly_i_otwarta_para(builder, czysta_baza, email)
+    page = builder.page
+    _zmien_niezapisana_i_poczekaj(page)
+    _zamroz_runnery(builder)
+    dialogi: list[str] = []
+    page.on("dialog", lambda d: (dialogi.append(d.message), d.dismiss()))
+    _druga_karta_przelacza_na(page, builder.adres, NAZWA_B)
+
+    with page.expect_response(
+        lambda o: "/validate?" in o.url and o.status == 409, timeout=LIMIT_MS * 2
+    ):
+        pole = page.get_by_label("Równolegle (fan-out)")
+        pole.fill("4")
+        pole.press("Tab")
+
+    komunikat = _komunikat_o_zmianie_zespolu(page)
+    expect(komunikat).to_be_visible(timeout=LIMIT_MS)
+    expect(komunikat).to_contain_text("zesp")
+    expect(page.get_by_test_id("wezel-plan")).to_contain_text("×4")
+    # zapis z tej karty nadal dostaje odmowe i nie rusza pliku
+    assert _zapisz_z_odpowiedzia(page).status == 409
+    assert plik.read_bytes() == przed
+    page.wait_for_timeout(1000)
+    expect(page.get_by_test_id("wezel-plan")).to_contain_text("×4")
+    expect(komunikat).to_have_count(1)
+    assert dialogi == []
+
+    page.unroute("**/api/runners")
+    with page.expect_navigation(timeout=LIMIT_MS * 2):
+        page.get_by_role("button", name=re.compile("Przeładuj")).click(timeout=LIMIT_MS)
+
+    _aktywny_w_przelaczniku(page, NAZWA_B)
+    expect(page).to_have_url(f"{builder.adres}/", timeout=LIMIT_MS)
+    assert _zespoly_sesji(czysta_baza, email) == {zespol_b}
+    assert plik.read_bytes() == przed
+
+
+def test_po_zmianie_zespolu_w_drugiej_karcie_bez_niezapisanych_zmian_strona_przeladowuje_sie_sama(
+    builder, czysta_baza, dane_wlasciciela
+):
+    _para(builder, "pierwszy")
+    email, _ = dane_wlasciciela
+    _dwa_zespoly_i_otwarta_para(builder, czysta_baza, email)
+    page = builder.page
+    _przejdz(page, "Workflowy")
+    _zamroz_runnery(builder)
+    _druga_karta_przelacza_na(page, builder.adres, NAZWA_B)
+
+    with page.expect_navigation(timeout=LIMIT_MS * 2):
+        page.get_by_role("region", name="Definicje").get_by_role(
+            "button", name="Odśwież", exact=True).click(timeout=LIMIT_MS)
+
+    _aktywny_w_przelaczniku(page, NAZWA_B)
+    expect(page).to_have_url(f"{builder.adres}/", timeout=LIMIT_MS)
+    expect(_komunikat_o_zmianie_zespolu(page)).to_have_count(0)
+
+
+@pytest.mark.parametrize("dodatkowe_env_kokpitu", [{"COCKPIT_SESJA_KONTROLA_S": "1"}])
+def test_zamkniety_strumien_runu_po_zmianie_zespolu_w_drugiej_karcie_nie_gubi_niezapisanej_zmiany(
+    builder, czysta_baza, dane_wlasciciela
+):
+    plik = _para(builder, "pierwszy")
+    przed = plik.read_bytes()
+    email, _ = dane_wlasciciela
+    page = builder.page
+
+    def otworz_run_w_toku():
+        async def w_toku(maker):
+            async with maker() as s:
+                run = (await s.execute(
+                    select(Run).where(Run.ticket_id == DANE_A["ticket"]))).scalar_one()
+                run.status = RunStatus.running
+                await s.commit()
+
+        _w_bazie(czysta_baza, w_toku)
+        _przejdz(page, "Runy")
+        with page.expect_response(lambda o: o.url.endswith("/events"), timeout=LIMIT_MS) as strumien:
+            page.get_by_role("region", name="Lista runów", exact=True).get_by_text(
+                DANE_A["ticket"]).click(timeout=LIMIT_MS)
+        assert strumien.value.status == 200, "widok runu nie otworzyl strumienia"
+
+    _dwa_zespoly_i_otwarta_para(builder, czysta_baza, email, otworz_run_w_toku)
+    _zmien_niezapisana_i_poczekaj(page)
+    _zamroz_runnery(builder)
+
+    # "ja" pyta tylko obsluga zamknietego strumienia: karta nic tu sama nie zapisuje
+    with page.expect_response("**/api/konto/ja", timeout=LIMIT_MS * 3):
+        _druga_karta_przelacza_na(page, builder.adres, NAZWA_B)
+
+    expect(_komunikat_o_zmianie_zespolu(page)).to_be_visible(timeout=LIMIT_MS)
+    expect(page.get_by_test_id("wezel-plan")).to_contain_text("×3")
+    strumienie: list[str] = []
+    page.on("request", lambda z: strumienie.append(z.url) if z.url.endswith("/events") else None)
+    page.wait_for_timeout(4000)   # domyslne ponowienie EventSource to ok. 3 s
+    assert strumienie == [], "strumien laczy sie w kolko"
+    expect(page.get_by_test_id("wezel-plan")).to_contain_text("×3")
+    expect(page.get_by_role("button", name="Zaloguj", exact=True)).to_have_count(0)
+    assert plik.read_bytes() == przed
+
+
+def test_ponowne_pobranie_projektow_z_jednym_innym_nie_zmienia_wybranego_i_nie_gubi_zmiany(
+    builder, czysta_baza, dane_wlasciciela
+):
+    plik = _para(builder, "pierwszy")
+    email, _ = dane_wlasciciela
+    _dwa_zespoly_i_otwarta_para(builder, czysta_baza, email)
+    page = builder.page
+    _zmien_niezapisana_i_poczekaj(page)
+    wybor = page.get_by_label("Projekt")
+
+    # runner zespolu B jest offline: zmiana stanu ponawia pobranie projektow
+    with page.expect_response(re.compile(r"/api/projects$"), timeout=LIMIT_MS * 3) as odpowiedz:
+        _druga_karta_przelacza_na(page, builder.adres, NAZWA_B)
+
+    lista = odpowiedz.value.json()
+    assert [p["name"] for p in lista] == [DANE_B["projekt"]], lista
+    expect(wybor.locator("option", has_text=DANE_B["projekt"])).to_have_count(1, timeout=LIMIT_MS)
+    page.wait_for_timeout(500)
+    expect(page.get_by_test_id("wezel-plan")).to_contain_text("×3")
+    expect(wybor).not_to_have_value(lista[0]["id"])
+
+    # po powrocie na zespol A ta sama karta zapisuje te sama zmiane
+    _przelacz_na(page.context.pages[-1], NAZWA_A)
+    expect(wybor).to_have_value(builder.projekt, timeout=LIMIT_MS * 3)
+    expect(page.get_by_test_id("stan-walidacji")).to_have_text("bez błędów", timeout=LIMIT_MS * 3)
+    # druga karta obrocila token CSRF: pierwszy PUT dostaje 403, front odnawia token i ponawia
+    with page.expect_response(
+        lambda o: o.request.method == "PUT" and "/structure" in o.url and o.status == 200,
+        timeout=LIMIT_MS * 3,
+    ):
+        _przycisk_zapisz(page).click()
+    expect(page.get_by_text("Zapisano", exact=True)).to_be_visible(timeout=LIMIT_MS)
+    assert _kroki_z_pliku(plik)["plan"]["fanout"] == 3
 
 
 def test_klawisz_usuwania_w_innej_sekcji_i_powrot_nie_gubia_kroku_ani_zmiany(builder):

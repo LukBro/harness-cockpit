@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { Builder } from "./Builder";
-import { fetchZSesja, Konto, odswiezSesje, PanelKonta, ustawPowrotDoLogowania, ustawToken, wytnijTokenResetu } from "./Konto";
+import { fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, ustawPoUtracieCzlonkostwa, ustawPoZmianieZespolu, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, type Ja } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
+import { PrzyjecieZaproszenia, zaproszenieZAdresu } from "./Zespol";
+import { PrzelacznikZespolu, przejdzNaPierwszyZespol } from "./powloka/PrzelacznikZespolu";
 import { Projekty } from "./Projekty";
 import { ListaRunow } from "./runy/ListaRunow";
 import { Powloka, useTrasa } from "./powloka/Powloka";
@@ -22,6 +24,8 @@ const KOMUNIKAT_BRAK_RUNNEROW = "Brak runnerów. Zainstaluj i uruchom cockpit-ru
 const KOMUNIKAT_BLAD_RUNNEROW = "Nie udało się odświeżyć listy runnerów. Ponawiam; pokazana lista może być nieaktualna.";
 
 const KOMUNIKAT_SESJA_WYGASLA = "Sesja wygasła, zaloguj się";
+const KOMUNIKAT_BEZ_ZESPOLU = "Twoje konto nie należy do żadnego zespołu.";
+const KOMUNIKAT_ZAPROSZENIE = "Zaloguj się albo załóż konto na adres, na który przyszło zaproszenie.";
 // UTC zamiast strefy przegladarki: ten sam stan katalogu pokazuje ten sam napis wszystkim.
 function dataStanu(iso: string): string {
   const d = new Date(iso);
@@ -66,20 +70,22 @@ function useStanRunnera(): StanRunnera {
 // Bramka: bez sesji ekran logowania, z sesja dotychczasowy widok runu.
 // Stan "ladowanie" nie pokazuje nic, zeby nie mignal zly ekran przed odpowiedzia "ja".
 export function App() {
-  const [stan, setStan] = useState<"ladowanie" | "gosc" | "blad" | { email: string; rola: string }>("ladowanie");
+  const [stan, setStan] = useState<"ladowanie" | "gosc" | "blad" | "bezZespolu" | { email: string; rola: string }>("ladowanie");
+  const [zaproszenie, setZaproszenie] = useState(zaproszenieZAdresu);
   const [tokenResetu, setTokenResetu] = useState<string | null>(TOKEN_RESETU_Z_ADRESU);
   const [komunikatLogowania, setKomunikatLogowania] = useState<string | null>(null);
 
   useEffect(() => {
     ustawPowrotDoLogowania(() => setStan("gosc"));
+    ustawPoUtracieCzlonkostwa(poBrakuCzlonkostwa);
     let anulowano = false;
     // Wspolne odswiezenie: podwojny efekt StrictMode dostaje ten sam token i ta sama odpowiedz.
     odswiezSesje().then(
       (ja) => {
-        if (!anulowano && ja) setStan({ email: ja.email, rola: ja.rola });
+        if (!anulowano && ja) pokazZalogowanego(ja);
       },
-      () => {
-        if (!anulowano) setStan("blad");
+      (e) => {
+        if (!anulowano) poBledzieSesji(e);
       },
     );
     return () => {
@@ -92,25 +98,63 @@ export function App() {
     const poZmianieFragmentu = () => {
       const token = wytnijTokenResetu();
       if (token !== null) setTokenResetu(token);
+      setZaproszenie(zaproszenieZAdresu());
     };
     window.addEventListener("hashchange", poZmianieFragmentu);
     return () => window.removeEventListener("hashchange", poZmianieFragmentu);
   }, []);
 
-  // Sesja wygasla w trakcie strumienia runu: czysty token CSRF i ekran logowania z komunikatem.
+  // Jedyne miejsce (start i logowanie), w ktorym karta przyjmuje zespol z "ja".
+  function pokazZalogowanego(ja: Ja) {
+    ustawZespol(ja.zespol_id);
+    setStan({ email: ja.email, rola: ja.rola });
+  }
+
+  // Serwer zamknal strumien runu: wygasla sesja, utrata czlonkostwa albo zmiana zespolu - rozstrzyga "ja".
   function poWygasnieciuSesji() {
-    ustawToken(null);
-    setKomunikatLogowania(KOMUNIKAT_SESJA_WYGASLA);
-    setStan("gosc");
+    odswiezSesje().then((ja) => {
+      // Sesja zyje, wiec zmienil sie zespol: przeladowanie pokaze aktualny.
+      if (ja) return poZmianieZespolu();
+      ustawToken(null);
+      setKomunikatLogowania(KOMUNIKAT_SESJA_WYGASLA);
+      setStan("gosc");
+    }, poBledzieSesji);
   }
 
   function poZalogowaniu() {
     setKomunikatLogowania(null);
     setStan("ladowanie");
-    odswiezSesje().then(
-      (ja) => setStan(ja ? { email: ja.email, rola: ja.rola } : "gosc"),
+    // Zespol poprzedniego konta nie moze przezyc logowania, takze gdy "ja" da 403.
+    ustawZespol(null);
+    odswiezSesje().then((ja) => (ja ? pokazZalogowanego(ja) : setStan("gosc")), poBledzieSesji);
+  }
+
+  // "ja: 403" (z odswiezSesje) to sesja bez czlonkostwa w aktywnym zespole, nie awaria.
+  function poBledzieSesji(e: unknown) {
+    if (!(e instanceof Error && e.message === "ja: 403")) return setStan("blad");
+    poBrakuCzlonkostwa();
+  }
+
+  function poBrakuCzlonkostwa() {
+    // Zaproszenie ma pierwszenstwo: przeladowanie po przelaczeniu zgubiloby fragment.
+    if (zaproszenieZAdresu()) return setStan("bezZespolu");
+    // Od razu: dane dawnego zespolu znikaja i jego polling staje.
+    setStan("ladowanie");
+    przejdzNaPierwszyZespol().then(
+      (jest) => {
+        if (jest) return;
+        ustawToken(null);
+        setKomunikatLogowania(KOMUNIKAT_BEZ_ZESPOLU);
+        setStan("gosc");
+      },
       () => setStan("blad"),
     );
+  }
+
+  // Po potwierdzonym wylogowaniu (204) z ekranu zaproszenia.
+  function zalogujNaInneKonto() {
+    ustawToken(null);
+    setStan("gosc");
   }
 
   // Link z listu dziala takze przy aktywnej sesji: przed bramka sesji.
@@ -131,10 +175,18 @@ export function App() {
             {komunikatLogowania}
           </p>
         )}
+        {zaproszenie && (
+          <p role="status" style={{ fontFamily: "system-ui", maxWidth: 360, margin: "40px auto 0" }}>
+            {KOMUNIKAT_ZAPROSZENIE}
+          </p>
+        )}
         <Konto onZalogowano={poZalogowaniu} />
       </>
     );
   }
+  if (zaproszenie) return <PrzyjecieZaproszenia key={zaproszenie} token={zaproszenie} inneKonto={zalogujNaInneKonto} />;
+  // Fragment zaproszenia skasowany recznie w sesji bez czlonkostwa: F5 przelaczy zespol.
+  if (stan === "bezZespolu") return <main />;
   return <WidokZalogowany email={stan.email} rola={stan.rola} poWygasnieciuSesji={poWygasnieciuSesji} />;
 }
 
@@ -152,18 +204,27 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
   const niezapisaneWBuilderze = useRef(false);
   // Licznik udanych odswiezen katalogu: Builder pobiera po nim skille i waliduje od nowa.
   const [katalog, setKatalog] = useState(0);
+  const moznaPorzucic = () => !niezapisaneWBuilderze.current || window.confirm("Porzucić niezapisane zmiany?");
+  // Z niezapisanymi zmianami nie przeladowujemy i nie pytamy (ponawiana walidacja otwieralaby okno w kolko).
+  // Ref, nie stan: wolajacy trzymaja stare domkniecia. Po odmontowaniu ref jest false, wiec znowu przeladowanie.
+  const [zmienionyZespol, setZmienionyZespol] = useState(false);
+  useEffect(() => {
+    ustawPoZmianieZespolu(() => {
+      if (niezapisaneWBuilderze.current) setZmienionyZespol(true);
+      else window.location.assign("/");
+    });
+  }, []);
   // Zmiana projektu montuje Builder od nowa, wiec pyta tak jak kafelek.
   const projektWBelce = {
     ...projekt,
     wybierz: (id: string) => {
-      if (niezapisaneWBuilderze.current && !window.confirm("Porzucić niezapisane zmiany?")) return;
-      projekt.wybierz(id);
+      if (moznaPorzucic()) projekt.wybierz(id);
     },
   };
   function otworzWBuilderze(nazwa: string) {
     const otwarty = wBuilderze?.projekt === projekt.projektId ? wBuilderze.nazwa : null;
     if (otwarty !== nazwa) {
-      if (niezapisaneWBuilderze.current && !window.confirm("Porzucić niezapisane zmiany?")) return;
+      if (!moznaPorzucic()) return;
       setWBuilderze({ projekt: projekt.projektId, nazwa });
     }
     idz("/builder");
@@ -173,7 +234,15 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
     setWybrany({ id });
   }
   return (
-    <Powloka adres={adres} idz={idz} belka={<WyborProjektu projekt={projektWBelce} />} konto={<PanelKonta email={email} />}>
+    <Powloka adres={adres} idz={idz} belka={<><PrzelacznikZespolu moznaPorzucic={moznaPorzucic} /><WyborProjektu projekt={projektWBelce} /></>} konto={<PanelKonta email={email} />}>
+      {zmienionyZespol && (
+        <div role="alert" className="mb-4 text-fail">
+          W innej karcie zmieniono zespół. Zapis z tej karty jest niemożliwy.{" "}
+          <button type="button" onClick={() => window.location.assign("/")}>
+            Przeładuj i porzuć niezapisane zmiany
+          </button>
+        </div>
+      )}
       {/* Run zostaje zamontowany (strumien zdarzen, formularz): ukrywamy stylem. */}
       <div style={{ display: adres === "/" ? "block" : "none" }}>
         <NaglowekSekcji tytul="Workflowy" zdanie="Automaty dla poszczególnych czynności. Każdy złożony ze skilli." />
@@ -216,7 +285,7 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
         </div>
       )}
       {adres === "/runy" && <ListaRunow onOtworz={otworz} />}
-      {adres === "/ustawienia" && <Ustawienia rola={rola} />}
+      {adres === "/ustawienia" && <Ustawienia rola={rola} email={email} moznaPorzucic={moznaPorzucic} />}
     </Powloka>
   );
 }

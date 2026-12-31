@@ -21,6 +21,7 @@ from cockpit.services.errors import (
     BledyWalidacjiWorkflow,
     BlednyPlikLekcji,
     BlednySkill,
+    BrakCzlonkostwa,
     BrakDostepu,
     NaruszonyNiezmiennik,
     NiespojneDane,
@@ -42,6 +43,7 @@ KOMUNIKAT_WEWNETRZNY = "błąd wewnętrzny kokpitu"
 # Zwykly dict (nie kopia przy rejestracji): handler czyta go przy kazdym zadaniu.
 KODY_BLEDOW: Mapping[type[BladDziedziny], int] = {
     BrakDostepu: 401,
+    BrakCzlonkostwa: 403,
     Zabronione: 403,
     NieZnaleziono: 404,
     StanNiemozliwy: 409,
