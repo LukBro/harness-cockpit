@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cockpit.db.session import get_session
 from cockpit.services import konta as uslugi
-from cockpit.services import reset_hasla, sesje
+from cockpit.services import google_oidc, reset_hasla, sesje
 from cockpit.services.dostep import Kontekst
 from cockpit.settings import settings
 
@@ -42,6 +42,10 @@ class DaneLogowania(BaseModel):
 
 class ZmianaHasla(BaseModel):
     stare: SecretStr = Field(max_length=MAX_HASLO)
+    nowe: SecretStr = Field(max_length=MAX_HASLO)
+
+
+class DodanieHasla(BaseModel):
     nowe: SecretStr = Field(max_length=MAX_HASLO)
 
 
@@ -82,10 +86,9 @@ def _skasuj_ciasteczko(odp: Response) -> None:
 async def rejestracja(
     dane: DaneRejestracji, odp: Response, s: AsyncSession = Depends(get_session)
 ) -> TokenCsrf:
-    user = await uslugi.zarejestruj(
+    identyfikator, csrf = await uslugi.zarejestruj_i_utworz_sesje(
         s, dane.email, dane.haslo.get_secret_value(), dane.nazwa_zespolu
     )
-    identyfikator, csrf = await sesje.utworz(s, user)
     _ustaw_ciasteczko(odp, identyfikator)
     return TokenCsrf(csrf=csrf)
 
@@ -127,7 +130,7 @@ async def potwierdzenie_resetu(
 @router.get("/konfiguracja", dependencies=[Depends(trasa_publiczna)],
             response_model=KonfiguracjaKonta, responses=odpowiedzi_bledow())
 async def konfiguracja() -> KonfiguracjaKonta:
-    return KonfiguracjaKonta(reset_hasla=reset_hasla.wlaczony())
+    return KonfiguracjaKonta(reset_hasla=reset_hasla.wlaczony(), google=google_oidc.wlaczone())
 
 
 @router.get("/ja", response_model=Profil, responses=odpowiedzi_bledow(401, 403))
@@ -139,7 +142,7 @@ async def ja(
     profil = await uslugi.profil(s, kontekst)
     csrf = await sesje.odnow_csrf(s, identyfikator)
     return Profil(email=profil.email, zespol=profil.zespol, zespol_id=profil.zespol_id,
-                  rola=profil.rola, csrf=csrf)
+                  rola=profil.rola, csrf=csrf, ma_haslo=profil.ma_haslo)
 
 
 @router.post("/wyloguj", status_code=204, response_model=None,
@@ -182,4 +185,16 @@ async def zmiana_hasla(
         dane.nowe.get_secret_value(),
         identyfikator,
     )
+    return Response(status_code=204)
+
+
+@router.post("/haslo/dodaj", status_code=204, response_model=None,
+             responses=odpowiedzi_bledow(401, 403, 409, 422))
+async def dodanie_hasla(
+    dane: DodanieHasla,
+    kontekst: Kontekst = Depends(kontekst_sesji),
+    identyfikator: str = Depends(identyfikator_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Response:
+    await uslugi.dodaj_haslo(s, kontekst.user_id, dane.nowe.get_secret_value(), identyfikator)
     return Response(status_code=204)

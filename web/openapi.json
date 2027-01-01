@@ -583,6 +583,22 @@
         "title": "DiffRunu",
         "type": "object"
       },
+      "DodanieHasla": {
+        "properties": {
+          "nowe": {
+            "format": "password",
+            "maxLength": 256,
+            "title": "Nowe",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "nowe"
+        ],
+        "title": "DodanieHasla",
+        "type": "object"
+      },
       "DowodIn": {
         "additionalProperties": false,
         "description": "Dowod kroku w ksztalcie, jaki wysyla silnik (`runner.dowody`); `argv` i `stdout_tail`\nzostaja w pliku dowodu u runnera (sekrety, HAR-66), wiec nieznany klucz to 422 (HAR-170).",
@@ -1321,13 +1337,18 @@
       },
       "KonfiguracjaKonta": {
         "properties": {
+          "google": {
+            "title": "Google",
+            "type": "boolean"
+          },
           "reset_hasla": {
             "title": "Reset Hasla",
             "type": "boolean"
           }
         },
         "required": [
-          "reset_hasla"
+          "reset_hasla",
+          "google"
         ],
         "title": "KonfiguracjaKonta",
         "type": "object"
@@ -2439,6 +2460,10 @@
             "title": "Email",
             "type": "string"
           },
+          "ma_haslo": {
+            "title": "Ma Haslo",
+            "type": "boolean"
+          },
           "rola": {
             "title": "Rola",
             "type": "string"
@@ -2457,7 +2482,8 @@
           "zespol",
           "zespol_id",
           "rola",
-          "csrf"
+          "csrf",
+          "ma_haslo"
         ],
         "title": "Profil",
         "type": "object"
@@ -3680,6 +3706,41 @@
         "title": "TwierdzenieRunu",
         "type": "object"
       },
+      "UstawieniaGoogle": {
+        "properties": {
+          "adres_zwrotny": {
+            "title": "Adres Zwrotny",
+            "type": "string"
+          },
+          "identyfikator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Identyfikator"
+          },
+          "sekret_ustawiony": {
+            "title": "Sekret Ustawiony",
+            "type": "boolean"
+          },
+          "skonfigurowana": {
+            "title": "Skonfigurowana",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "skonfigurowana",
+          "identyfikator",
+          "sekret_ustawiony",
+          "adres_zwrotny"
+        ],
+        "title": "UstawieniaGoogle",
+        "type": "object"
+      },
       "UstawieniaPoczty": {
         "properties": {
           "powod": {
@@ -4757,6 +4818,108 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/auth/google/callback": {
+      "get": {
+        "operationId": "callback_api_auth_google_callback_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "error",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Callback"
+      }
+    },
+    "/api/auth/google/start": {
+      "get": {
+        "operationId": "start_api_auth_google_start_get",
+        "responses": {
+          "302": {
+            "description": "Successful Response"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Start"
+      }
+    },
     "/api/events": {
       "post": {
         "operationId": "ingest_event_api_events_post",
@@ -5056,6 +5219,77 @@
           }
         },
         "summary": "Zmiana Hasla"
+      }
+    },
+    "/api/konto/haslo/dodaj": {
+      "post": {
+        "operationId": "dodanie_hasla_api_konto_haslo_dodaj_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DodanieHasla"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Dodanie Hasla"
       }
     },
     "/api/konto/ja": {
@@ -9314,6 +9548,44 @@
           }
         },
         "summary": "Pobierz Ticket"
+      }
+    },
+    "/api/ustawienia/google": {
+      "get": {
+        "operationId": "stan_google_api_ustawienia_google_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UstawieniaGoogle"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Stan Google"
       }
     },
     "/api/ustawienia/poczta": {

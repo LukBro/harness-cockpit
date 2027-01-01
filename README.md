@@ -87,6 +87,16 @@ Do ustawienia:
 - `COCKPIT_URL` - na maszynie z `cockpit-runner`: ten sam publiczny adres
   `https://...` (domyślnie `http://127.0.0.1:8765`). Runner czyta go tylko ze
   środowiska; nie wpisuj go do `.env` kokpitu, bo kokpit nie wystartuje.
+- `COCKPIT_GOOGLE_CLIENT_ID` i `COCKPIT_GOOGLE_CLIENT_SECRET` - opcjonalne
+  logowanie przez Google (aplikacja OAuth typu „Web application”). Przycisk
+  pojawia się, gdy ustawione są obie. Adres zwrotny do wpisania u Google to
+  `COCKPIT_ADRES_PUBLICZNY` (bez niego `http://localhost:<port>`) plus
+  `/api/auth/google/callback`; pokazują go Ustawienia. Logowanie hasłem działa
+  zawsze. `COCKPIT_GOOGLE_ISSUER` zmienia dostawcę OIDC (domyślnie
+  `https://accounts.google.com`).
+  `COCKPIT_GOOGLE_ISSUER` musi być identyczny z `iss` dostawcy (bez dodanego
+  końcowego „/”); bez `COCKPIT_ADRES_PUBLICZNY` powrót idzie na `localhost`,
+  więc kokpit trzeba otwierać przez `localhost`, nie `127.0.0.1`.
 
 Zależnie od położenia proxy:
 
