@@ -5,6 +5,8 @@ Kody problemów porównujemy ze stałymi modułu, nie z treścią komunikatów.
 """
 
 import json
+import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -126,9 +128,9 @@ def test_brak_pliku_projektu_to_ostrzezenie_a_nie_blad(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "tag", ["!!bool x", "!!set x", "!!int 0b", "!!int x", "!!omap [{a: 1}, {a: 2}]"],
+    "tag", ["!!bool x", "!!set x", "!!int 0b", "!!int x", "!!omap [{a: 1}, {a: 2}]", "2024-02-30"],
     ids=["tag_bool_z_napisem", "tag_zbioru_z_napisem", "liczba_bez_cyfr", "liczba_z_liter",
-         "lista_uporzadkowana_z_powtorzonym_kluczem"],
+         "lista_uporzadkowana_z_powtorzonym_kluczem", "nieistniejaca_data"],
 )
 def test_zly_tag_w_pliku_projektu_to_problem_o_niepoprawnym_yaml_a_nie_wyjatek(tmp_path: Path, tag):
     _zapisz(tmp_path, f"stack: {tag}\n")
@@ -137,6 +139,7 @@ def test_zly_tag_w_pliku_projektu_to_problem_o_niepoprawnym_yaml_a_nie_wyjatek(t
 
     assert projekt is None
     assert _kody(problemy) == [(None, NIEPOPRAWNY_YAML)]
+    assert problemy[0].komunikat == "niepoprawny YAML: niepoprawna wartosc"
 
 
 def test_brak_katalogu_cockpit_to_tez_brak_projektu(tmp_path: Path):
@@ -550,3 +553,171 @@ def test_krok_zalezny_od_pominietego_nie_jest_pomijany_przez_funkcje_planujaca(t
     wynik = _pominiete(tmp_path, workflow, {})
 
     assert wynik == [Pominiecie(krok="sprawdz", powod="brak capability e2e", brakujace=("e2e",))]
+
+
+# --- HAR-286: maly plik, ktory po rozwinieciu odwolan jest ogromny -------------------------------
+
+
+def bomba_odwolan(ksztalt: str, poziomy: int = 7) -> str:
+    """Sekcja `tickets`: kazdy poziom powtarza poprzedni 9 razy, razem 9**poziomy elementow."""
+    def wezel(elementy: list[str]) -> str:
+        if ksztalt == "listy":
+            return "[" + ", ".join(elementy) + "]"
+        return "{" + ", ".join(f"k{i}: {e}" for i, e in enumerate(elementy)) + "}"
+
+    linie = ["tickets:", f"  a0: &a0 {wezel(['x'] * 9)}"]
+    linie += [f"  a{n}: &a{n} {wezel([f'*a{n - 1}'] * 9)}" for n in range(1, poziomy)]
+    return "\n".join(linie) + "\n"
+
+
+@pytest.mark.parametrize("ksztalt", ["listy", "mapy"])
+def test_maly_plik_ktory_po_rozwinieciu_odwolan_jest_ogromny_to_problem(tmp_path: Path, ksztalt):
+    _zapisz(tmp_path, bomba_odwolan(ksztalt, 6))
+
+    projekt, problemy = wczytaj_projekt(tmp_path)
+
+    assert projekt is None
+    assert _kody(problemy) == [(None, NIEPOPRAWNY_YAML)]
+    assert problemy[0].komunikat == "niepoprawny YAML: niepoprawna wartosc"
+
+
+def test_zwykly_plik_z_dluga_lista_i_powtorzonym_odwolaniem_nadal_sie_wczytuje(tmp_path: Path):
+    stany = ", ".join(f"s{i}" for i in range(500))
+    _zapisz(tmp_path, f"tickets:\n  stany: &s [{stany}]\n  inne: *s\n")
+
+    projekt, problemy = wczytaj_projekt(tmp_path)
+
+    assert problemy == []
+    assert projekt is not None
+    assert len(projekt.tickets["stany"]) == len(projekt.tickets["inne"]) == 500
+
+
+def _szczyt_pamieci_wczytania(repo: Path, tresc: str) -> tuple[list[Problem], int]:
+    _zapisz(repo, tresc)
+    tracemalloc.start()
+    try:
+        _, problemy = wczytaj_projekt(repo)
+        return problemy, tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+# 2000 powtorzen napisu o 20 000 znakow: maly plik, a po zamianie na tekst 40 MB
+_DLUGI_NAPIS = f's: &s "{"a" * 20_000}"\n'
+_LISTA_POWTORZEN = "[" + ", ".join(["*s"] * 2000) + "]"
+_MAPA_POWTORZEN = "{" + ", ".join(f"k{i}: *s" for i in range(2000)) + "}"
+
+
+@pytest.mark.parametrize("nazwa", [_LISTA_POWTORZEN, _MAPA_POWTORZEN], ids=["lista", "mapa"])
+@pytest.mark.parametrize("sekcja", ["tickets", "capabilities"])
+def test_nazwa_zlozona_z_powtorzen_dlugiego_napisu_nie_jest_rozwijana_przy_wczytaniu(
+    tmp_path: Path, sekcja, nazwa
+):
+    _, szczyt = _szczyt_pamieci_wczytania(tmp_path, f"{_DLUGI_NAPIS}{sekcja}:\n  ? {nazwa}\n  : x\n")
+
+    assert szczyt < 20 * 1024 * 1024
+
+
+@pytest.mark.parametrize(("tresc", "linia"), [
+    (f"x:\n  ? {_LISTA_POWTORZEN}\n  : 1\n  ? {_LISTA_POWTORZEN}\n  : 2\n", 5),
+    (f"x: !!set\n  ? {_LISTA_POWTORZEN}\n  ? {_LISTA_POWTORZEN}\n", 4),
+], ids=["klucz_mapy", "element_zbioru"])
+def test_powtorzona_nazwa_zlozona_jest_zgloszona_bez_rozwijania_jej(tmp_path: Path, tresc, linia):
+    problemy, szczyt = _szczyt_pamieci_wczytania(tmp_path, _DLUGI_NAPIS + tresc)
+
+    assert _kody(problemy) == [(None, ZDUPLIKOWANY_KLUCZ)]
+    assert problemy[0].komunikat == f"zduplikowany klucz (linia {linia})"
+    assert szczyt < 20 * 1024 * 1024
+
+
+def bomba_z_powtorzonym_kluczem() -> str:
+    """Powtorzony klucz (linia 10), ktorego obie wartosci po rozwinieciu maja 9**8 elementow."""
+    return bomba_odwolan("listy", 8) + "  z: {d: *a7, d: *a7}\ncapabilities:\n  test: pytest\n"
+
+
+LIMIT_POWTORZONEGO_KLUCZA_S = 2   # bez rozwijania to ulamek sekundy; rozwijanie trwa ponad 10 s
+
+
+def test_powtorzony_klucz_z_ogromnymi_odwolaniami_jest_zgloszony_od_razu(tmp_path: Path):
+    _zapisz(tmp_path, bomba_z_powtorzonym_kluczem())
+
+    start = time.monotonic()
+    projekt, problemy = wczytaj_projekt(tmp_path)
+    trwalo = time.monotonic() - start
+
+    assert trwalo < LIMIT_POWTORZONEGO_KLUCZA_S
+    assert projekt is None
+    assert _kody(problemy) == [(None, ZDUPLIKOWANY_KLUCZ)]
+    assert problemy[0].komunikat == "zduplikowany klucz (linia 10)"
+
+
+def bomba_z_kluczem_w_kluczu() -> str:
+    """300 B: klucz zlozony w kluczu zlozonym, kazdy poziom wydluza liczenie skrotu ok. 17 razy."""
+    linie = ["tickets:", "  b0: &b0 {q: 1}"]
+    linie += [f"  b{i}: &b{i} {{? {{? *b{i-1} : 1}} : 1, ? {{? *b{i-1} : 2}} : 1}}" for i in range(1, 6)]
+    return "\n".join(linie) + "\ncapabilities:\n  test: pytest\n"
+
+
+def test_klucz_zlozony_w_kluczu_zlozonym_jest_odrzucony_od_razu(tmp_path: Path):
+    _zapisz(tmp_path, bomba_z_kluczem_w_kluczu())
+
+    start = time.monotonic()
+    projekt, problemy = wczytaj_projekt(tmp_path)
+    trwalo = time.monotonic() - start
+
+    assert trwalo < LIMIT_POWTORZONEGO_KLUCZA_S
+    assert projekt is None
+    assert _kody(problemy) == [(None, NIEPOPRAWNY_YAML)]
+    assert problemy[0].komunikat == "niepoprawny YAML: niepoprawna wartosc"
+
+
+def bomba_ze_scaleniem(wlasny_klucz: bool, poziomy: int = 9) -> str:
+    """Dwie rowne, ale osobne wieze odwolan w mapach scalajacych te sama kotwice:
+    porownanie tych map po tresci kosztuje 9**poziomy."""
+    linie = ["tickets:"]
+    for w in ("a", "c"):
+        linie.append(f"  {w}0: &{w}0 [{', '.join(['1'] * 9)}]")
+        linie += [f"  {w}{n}: &{w}{n} [{', '.join([f'*{w}{n - 1}'] * 9)}]" for n in range(1, poziomy)]
+    wlasne = "q: 1, " if wlasny_klucz else ""
+    linie.append("  b: &b {q: 1}" if wlasny_klucz else "  b: &b {}")
+    linie += [f"  m{i}: {{<<: *b, {wlasne}v: *{w}{poziomy - 1}}}" for i, w in ((1, "a"), (2, "c"))]
+    return "\n".join(linie) + "\ncapabilities:\n  test: pytest\n"
+
+
+@pytest.mark.parametrize("wlasny_klucz", [False, True], ids=["scalona_pusta", "scalona_z_wlasnym_kluczem"])
+def test_rowne_mapy_ze_scaleniem_i_ogromnymi_odwolaniami_sa_odrzucone_od_razu(
+    tmp_path: Path, wlasny_klucz
+):
+    _zapisz(tmp_path, bomba_ze_scaleniem(wlasny_klucz))
+
+    start = time.monotonic()
+    projekt, problemy = wczytaj_projekt(tmp_path)
+    trwalo = time.monotonic() - start
+
+    assert trwalo < LIMIT_POWTORZONEGO_KLUCZA_S
+    assert projekt is None
+    assert _kody(problemy) == [(None, NIEPOPRAWNY_YAML)]
+    assert problemy[0].komunikat == "niepoprawny YAML: niepoprawna wartosc"
+
+
+# dwie mapy o rownej tresci scalajace te sama kotwice
+TICKETS_ZE_SCALENIEM = (
+    "tickets:\n"
+    "  baza: &b {stan: nowy}\n"
+    "  # komentarz zostaje\n"
+    "  pierwsza: {<<: *b, v: [1]}\n"
+    "  druga: {<<: *b, v: [1]}\n"
+    "capabilities:\n"
+    "  test: pytest\n"
+)
+
+
+def test_scalenie_w_tickets_daje_obu_rownym_mapom_scalone_wartosci(tmp_path: Path):
+    _zapisz(tmp_path, TICKETS_ZE_SCALENIEM)
+
+    projekt, problemy = wczytaj_projekt(tmp_path)
+
+    assert problemy == []
+    assert projekt is not None
+    scalona = {"stan": "nowy", "v": [1]}
+    assert projekt.tickets == {"baza": {"stan": "nowy"}, "pierwsza": scalona, "druga": scalona}

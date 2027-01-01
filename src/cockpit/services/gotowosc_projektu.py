@@ -9,7 +9,6 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ruamel.yaml import YAML
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +17,7 @@ from cockpit.db.models import Event, Run
 from . import projekty
 from .errors import BladDziedziny, RunnerOffline, StanNiemozliwy
 from .katalog import _PRIORYTET, _SCISLE, _sprawdz_ksztalt
-from .projekt import BLEDNA_CAPABILITY, PLIK_PROJEKTU, _zbuduj, zmien_capabilities
+from .projekt import BLEDNA_CAPABILITY, PLIK_PROJEKTU, _yaml, _zbuduj, zmien_capabilities
 from .runs import pierwszy_runner_online
 from .skills import _mapa_frontmattera, skill_z_tekstu
 from .tickety import _skrot_poprawny
@@ -114,12 +113,12 @@ async def _capabilities(
         tresc = wynik.get("tresc") if isinstance(wynik, dict) else None
         if not isinstance(tresc, str):
             return None
-        capabilities = zmien_capabilities(tresc, {})[1]   # waliduje caly plik
+        capabilities = zmien_capabilities(tresc, {})[1]   # waliduje plik (bez rozwijania `tickets`)
     except BladDziedziny:
         return None
     # bledny wpis (np. pusta komenda) nie moze po cichu zniknac z listy
     try:
-        problemy = _zbuduj(YAML().load(tresc))[1]
+        problemy = _zbuduj(_yaml().load(tresc), z_tickets=False)[1]
     except RecursionError:
         return None
     return capabilities, [p for p in problemy if p.kod == BLEDNA_CAPABILITY]
