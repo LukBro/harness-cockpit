@@ -111,6 +111,7 @@ async def test_komenda_z_kodem_0_bez_wyniku_nie_jest_zaliczona(repo, kod):
 
     assert (wynik["stan"], wynik["kod_wyjscia"]) == ("niezaliczona", 0)
     assert "puste wyjście" in wynik["powod"]
+    assert wynik["wyjscie"] == ("   \n\n" if kod else "")
 
 
 @pytest.mark.parametrize("tresc", [
@@ -124,6 +125,7 @@ async def test_komenda_ktorej_nie_da_sie_uruchomic_jest_niezaliczona_bez_kodu_wy
     assert odp["ok"] is True, odp
     assert (odp["wynik"]["stan"], odp["wynik"]["kod_wyjscia"]) == ("niezaliczona", None)
     assert odp["wynik"]["powod"]
+    assert odp["wynik"]["wyjscie"] == ""
 
 
 async def test_komenda_ze_znakiem_nul_jest_niezaliczona_bo_nie_da_sie_jej_uruchomic(repo):
@@ -249,7 +251,7 @@ async def test_brak_albo_zepsuty_project_yaml_to_blad_bez_sciezki_i_tresci_pliku
 
     assert odp["ok"] is False, odp
     assert odp["kod"] not in ("blad_operacji", "nieznana_operacja"), odp
-    assert odp["kod"] != "nie_znaleziono", odp   # to nie jest „nieznana nazwa”
+    assert odp["kod"] == "zla_konfiguracja", odp   # to nie jest „nieznana nazwa”
     assert str(repo) not in odp["blad"]
     assert "tresc-z-pliku" not in odp["blad"]
     assert uruchomione == []
@@ -277,6 +279,7 @@ async def test_niedozwolony_limit_czasu_jest_odrzucony_bez_uruchamiania_komendy(
     odp = await sprawdz(repo, limit_s=limit_s)
 
     assert (odp["ok"], odp["kod"]) == (False, "zle_dane"), odp
+    assert odp["blad"]
     assert uruchomione == []
 
 
@@ -623,3 +626,92 @@ async def test_blad_zapytania_runnera_niesie_kod_runnera_i_odroznia_przekroczony
                 s, swiat.tenant_a, swiat.runner_a, "ping", {}, bus.connected_runner_ids(), wyslij)
 
     assert blad.value.kod == kod
+
+
+# --- HAR-304: pelny bufor, bledna komenda, stan claude --------------------------------------------
+
+async def test_gdy_po_odcieciu_poczatku_nic_nie_zostaje_wyjsciem_sa_same_gwiazdki(repo):
+    tekst = "x" * 60000 + '\nstart\nTOKEN="abc\n' + "linia bledu\n" * 5300
+
+    wynik = await wynik_komendy(repo, _wypisz(repo, tekst))
+
+    assert wynik["wyjscie"] == "***"
+
+
+@pytest.mark.parametrize("surowe", [
+    b"\xff" * 70000 + b"\nKONIEC\n",
+    # dokladnie 64 KB (caly bufor), a 16 KB marginesu konczy sie w polowie litery
+    ("\u0105" * 8191 + "x" + "\u0105" * 24572 + "x\nKONIEC\n").encode(),
+], ids=["bajty_nie_utf8", "litera_przecieta_marginesem"])
+async def test_pelny_bufor_z_uszkodzonym_tekstem_nie_przerywa_sprawdzenia(repo, surowe):
+    assert len(surowe) >= operacje.LIMIT_BUFORA_CHECKU_B
+    (repo / "tekst").write_bytes(surowe)
+
+    wynik = await wynik_komendy(
+        repo, "import sys\nsys.stdout.buffer.write(open('tekst', 'rb').read())\n")
+
+    assert wynik["stan"] == "zaliczona"
+    assert wynik["wyjscie"].endswith("KONIEC\n")
+
+
+@pytest.mark.parametrize(("capabilities", "sekcje", "kod"), [
+    ({"test": ""}, {}, "zla_konfiguracja"),
+    (["true"], {}, "zla_konfiguracja"),
+    ({"lint": "true"}, {"stack": 5}, "nie_znaleziono"),
+], ids=["pusta_komenda", "capabilities_nie_mapa", "bledny_stos_i_nieznana_nazwa"])
+async def test_bledna_komenda_to_zla_konfiguracja_a_nieznana_nazwa_to_nie_znaleziono(
+    repo, uruchomione, capabilities, sekcje, kod,
+):
+    zapisz_projekt(repo, capabilities, **sekcje)
+
+    odp = await sprawdz(repo)
+
+    assert (odp["ok"], odp["kod"]) == (False, kod), odp
+    assert odp["blad"]
+    assert uruchomione == []
+
+
+# --- stan programu claude na maszynie uzytkownika (HAR-304) ---------------------------------------
+
+
+def _falszywy_claude(tmp_path, monkeypatch, kod: str) -> None:
+    program = tmp_path / "claude"
+    program.write_text(f"#!{sys.executable}\n{kod}", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+
+async def _stan_claude() -> dict:
+    odp = await czekaj(operacje.wykonaj({"type": "stan_claude", "req_id": "r-1"}),
+                       LIMIT_TESTU_S, "stan_claude")
+    assert odp["ok"] is True, odp
+    return odp["wynik"]
+
+
+async def test_bez_programu_claude_stan_to_niezainstalowany_i_nieznane_logowanie(
+    tmp_path, monkeypatch,
+):
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    assert await _stan_claude() == {"zainstalowany": False, "zalogowany": None}
+
+
+@pytest.mark.parametrize("raport", ["[]", '{"loggedIn": "true"}'], ids=["lista", "napis"])
+async def test_raport_logowania_o_zlym_ksztalcie_to_nieznane_logowanie(
+    tmp_path, monkeypatch, raport,
+):
+    _falszywy_claude(tmp_path, monkeypatch, f"print({raport!r})\n")
+
+    assert await _stan_claude() == {"zainstalowany": True, "zalogowany": None}
+
+
+async def test_sprawdzenie_logowania_nie_czyta_wejscia_i_nie_wypisuje_bledow_claude(
+    tmp_path, monkeypatch, uruchomione, capfd,
+):
+    _falszywy_claude(tmp_path, monkeypatch,
+                     "import sys\nprint('SLAD-CLAUDE', file=sys.stderr)\n"
+                     "print('{\"loggedIn\": true}')\n")
+
+    assert (await _stan_claude())["zalogowany"] is True
+    assert uruchomione[0][1]["stdin"] == asyncio.subprocess.DEVNULL
+    assert "SLAD-CLAUDE" not in capfd.readouterr().err

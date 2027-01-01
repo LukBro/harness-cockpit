@@ -137,6 +137,7 @@ async def _warunki(swiat) -> dict[str, dict]:
         assert set(w) == {"warunek", "stan", "powod"}
         assert w["stan"] in ("tak", "nie", "nie_sprawdzono")
         assert w["stan"] == "tak" or w["powod"], f"brak powodu: {w}"
+        assert w["powod"] != "None", f"powod zgubiony po drodze: {w}"
     return warunki
 
 
@@ -875,3 +876,147 @@ async def test_ostatnia_komenda_dostaje_tylko_tyle_czasu_ile_zostalo_z_budzetu(z
     assert [d["limit_s"] for _, t, d in zdrowy.runner.wywolania if t == "run_check"] == [120, 100]
     assert [s for t, s in zdrowy.runner.limity if t == "run_check"] == [135, 115]
     assert stany["capability:b"] == "tak"
+
+
+# --- HAR-304: do kogo i z czym idzie pytanie ------------------------------------------------------
+
+async def test_wszystkie_pytania_listy_gotowosci_ida_do_runnera_projektu_ze_swoim_limitem(zdrowy):
+    await _warunki(zdrowy)
+
+    wywolania = zdrowy.runner.wywolania
+    assert {t for _, t, _ in wywolania} == {
+        "stan_claude", "read_file", "run_check", "ticket_lista", "katalog_definicji"}
+    assert {r for r, _, _ in wywolania} == {zdrowy.runner_a}
+    assert [s for t, s in zdrowy.runner.limity if t == "stan_claude"] == [25]
+    assert [d for _, t, d in wywolania if t == "ticket_lista"] == [
+        {"projekt": str(zdrowy.korzen), "filtr": None}]
+
+
+@pytest.mark.parametrize(("wynik", "stan"), [
+    ([{"id": "A-1", "tytul": "t", "stan": "todo"}], "tak"),
+    ([{}], "nie_sprawdzono"),
+    ({}, "nie_sprawdzono"),
+], ids=["lista_ticketow", "ticket_bez_pol", "nie_lista"])
+async def test_integracja_ticketowa_dziala_tylko_gdy_runner_oddal_czytelna_liste_ticketow(
+    zdrowy, wynik, stan,
+):
+    zdrowy.runner.wymuszone["ticket_lista"] = {"ok": True, "wynik": wynik}
+
+    assert await _stany(zdrowy) == {**ZDROWY, "integracja_ticketowa": stan}
+
+
+async def test_projekt_bez_zadnego_skilla_ma_skille_niesprawdzone(zdrowy):
+    (zdrowy.korzen / ".cockpit" / "skills" / "testuje" / "SKILL.md").unlink()
+
+    assert await _stany(zdrowy) == {**ZDROWY, "skille": "nie_sprawdzono"}
+
+
+@pytest.mark.parametrize("tresc", [
+    "Sam opis.\n", "---\nid: kulawy\nname: kulawy\n---\nBrief.\n",
+], ids=["bez_naglowka", "bez_roli"])
+async def test_skill_kokpitu_bez_naglowka_albo_roli_obok_poprawnego_to_skille_niesprawdzone(
+    zdrowy, tresc,
+):
+    plik = zdrowy.korzen / ".cockpit" / "skills" / "kulawy" / "SKILL.md"
+    plik.parent.mkdir(parents=True)
+    plik.write_text(tresc, encoding="utf-8")
+
+    assert await _stany(zdrowy) == {**ZDROWY, "skille": "nie_sprawdzono"}
+
+
+async def test_zwykly_plik_bez_naglowka_nie_konczy_sprawdzania_dalszych_skilli(zdrowy):
+    def wpis(nazwa, frontmatter):
+        return {"zrodlo": "repo", "podkatalog": ".claude/skills", "katalog": nazwa,
+                "sciezka": f".claude/skills/{nazwa}/SKILL.md", "frontmatter": frontmatter,
+                "nieczytelny": False}
+
+    zdrowy.runner.wymuszone["katalog_definicji"] = {"ok": True, "wynik": {"projekty": [{
+        "projekt": str(zdrowy.korzen), "workflow": [], "pominiete_skille": [], "skille": [
+            wpis("zwykly", None),
+            wpis("wdraza", "id: wdraza\nname: wdraza\nrole: author\nneeds: [deploy]"),
+        ]}]}}
+
+    assert await _stany(zdrowy) == {**ZDROWY, "skille": "nie"}
+
+
+# --- HAR-304: wynik komendy i budzet ---------------------------------------------------------------
+
+async def test_komenda_przerwana_limitem_czasu_podaje_powod_od_runnera(zdrowy):
+    zdrowy.runner.wymuszone["run_check"] = zaliczona_od_runnera(
+        stan="limit_czasu", kod_wyjscia=None, wyjscie="", powod="przerwana po 120 s")
+
+    assert (await _warunki(zdrowy))["capability:test"]["powod"] == "przerwana po 120 s"
+
+
+async def test_niezaliczona_komenda_bez_powodu_jest_niesprawdzona(zdrowy):
+    zdrowy.runner.wymuszone["run_check"] = zaliczona_od_runnera(
+        stan="niezaliczona", kod_wyjscia=1, powod="")
+
+    assert await _stany(zdrowy) == {**ZDROWY, "capability:test": "nie_sprawdzono"}
+
+
+@pytest.mark.parametrize(("uplynelo", "druga", "uruchomien"), [
+    (300, "nie_sprawdzono", 1), (299, "tak", 2),
+], ids=["budzet_wyczerpany_co_do_sekundy", "zostala_sekunda"])
+async def test_druga_komenda_startuje_dopoki_zostal_jakikolwiek_czas_z_budzetu(
+    zdrowy, monkeypatch, uplynelo, druga, uruchomien,
+):
+    zdrowy.projekt({n: "true" for n in ("a", "b")})
+    zdrowy.runner.wymuszone["run_check"] = zaliczona_od_runnera()
+    zegar = [1000.0]
+    monkeypatch.setattr(gotowosc_projektu, "time", SimpleNamespace(monotonic=lambda: zegar[0]))
+
+    async def przed(typ, dane):
+        if typ == "run_check" and dane["capability"] == "a":
+            zegar[0] += uplynelo
+
+    zdrowy.runner.przed = przed
+
+    assert (await _stany(zdrowy))["capability:b"] == druga
+    assert zdrowy.runner.typy().count("run_check") == uruchomien
+
+
+async def test_blad_sprawdzenia_jednej_komendy_nie_przerywa_sprawdzania_nastepnych(zdrowy):
+    zdrowy.projekt({n: "true" for n in ("a", "b")})
+
+    async def przed(typ, dane):
+        if typ == "run_check":
+            zdrowy.runner.wymuszone["run_check"] = (
+                blad_runnera("blad_operacji") if dane["capability"] == "a"
+                else zaliczona_od_runnera())
+
+    zdrowy.runner.przed = przed
+
+    stany = await _stany(zdrowy)
+
+    assert (stany["capability:a"], stany["capability:b"]) == ("nie_sprawdzono", "tak")
+
+
+async def test_nieczytelna_odpowiedz_na_odczyt_project_yaml_to_niesprawdzone_komendy(zdrowy):
+    zdrowy.runner.wymuszone["read_file"] = {"ok": True, "wynik": None}
+
+    stany = await _stany(zdrowy)
+
+    # bez listy komend nie da sie tez ocenic skilli
+    assert (stany["capabilities"], stany["skille"]) == ("nie_sprawdzono", "nie_sprawdzono")
+
+
+# --- HAR-304: hooki a zespol -----------------------------------------------------------------------
+
+@pytest.mark.parametrize(("zespol_runu", "zespol_zdarzenia"), [
+    ("tenant_a", "tenant_b"), ("tenant_b", "tenant_a"),
+], ids=["obce_zdarzenie_w_naszym_runie", "nasze_zdarzenie_w_obcym_runie"])
+async def test_hooki_dowodzi_tylko_zdarzenie_i_run_tego_samego_zespolu(
+    przed_hookami, zespol_runu, zespol_zdarzenia,
+):
+    swiat = przed_hookami
+    async with swiat.maker() as s:
+        run = Run(tenant_id=getattr(swiat, zespol_runu), runner_id=swiat.runner_a,
+                  status=RunStatus.to_accept, project_id=swiat.projekt_a)
+        s.add(run)
+        await s.flush()
+        s.add(Event(tenant_id=getattr(swiat, zespol_zdarzenia), run_id=run.id, seq=1,
+                    kind="hook:PreToolUse", at=datetime.now(timezone.utc)))
+        await s.commit()
+
+    assert await _stany(swiat) == {**ZDROWY, "hooki": "nie_sprawdzono"}

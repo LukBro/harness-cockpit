@@ -1356,6 +1356,27 @@ async def test_katalog_zwracajacy_blad_uprawnien_do_pliku_workflow_nie_kasuje_wo
 
 # ---- runner: pliki skilli, ktorych nie da sie odczytac ----------------------------------
 
+async def test_skill_poza_zakresem_ktorego_nie_da_sie_sprawdzic_jest_zgloszony_jako_pominiety(
+    projekt, monkeypatch,
+):
+    cel = _pisz(projekt.obcy / "SKILL.md", "poza zakresem")
+    katalog = projekt.korzen / ".cockpit/skills/wyciek"
+    katalog.mkdir(parents=True)
+    (katalog / "SKILL.md").symlink_to(cel)
+    prawdziwe = os.stat
+
+    def stat_z_odmowa(sciezka, *a, **kw):
+        if kw.get("follow_symlinks", True) and str(sciezka) == str(katalog / "SKILL.md"):
+            raise PermissionError(13, "Permission denied")
+        return prawdziwe(sciezka, *a, **kw)
+
+    monkeypatch.setattr(os, "stat", stat_z_odmowa)
+
+    [wpis] = await _projekty()
+
+    assert wpis["pominiete_skille"] == ["wyciek"]
+
+
 @pytest.mark.parametrize("rodzaj", ["katalog", "kolejka_fifo"])
 async def test_skill_ktorego_plik_nie_jest_zwyklym_plikiem_nie_jest_skillem(projekt, rodzaj):
     zly = projekt.korzen / ".cockpit/skills/zly"
@@ -1392,6 +1413,7 @@ async def test_skill_z_plikiem_bez_praw_odczytu_jest_na_liscie_z_frontmatterem_n
     [skill] = odp["wynik"]["projekty"][0]["skille"]
     assert skill["katalog"] == "zamkniety"
     assert skill["frontmatter"] is None
+    assert skill["nieczytelny"] is True
     assert ZNACZNIK not in json.dumps(odp)
 
 
@@ -1409,6 +1431,7 @@ async def test_skill_w_katalogu_bez_prawa_przeszukiwania_jest_na_liscie_z_frontm
     [skill] = odp["wynik"]["projekty"][0]["skille"]
     assert skill["katalog"] == "zamkniety"
     assert skill["frontmatter"] is None
+    assert skill["nieczytelny"] is True
 
 
 async def test_skill_ktorego_sciezke_zakres_odrzuca_bledem_dysku_jest_na_liscie_z_null(
@@ -1431,6 +1454,7 @@ async def test_skill_ktorego_sciezke_zakres_odrzuca_bledem_dysku_jest_na_liscie_
     assert set(fm) == {"zly", "dobry"}
     assert fm["zly"] is None
     assert "id: dobry" in fm["dobry"]
+    assert {s["katalog"]: s["nieczytelny"] for s in wpis["skille"]} == {"zly": True, "dobry": False}
 
 
 async def test_plik_skilla_z_bajtem_zerowym_w_poprawnym_utf8_ma_frontmatter_null(projekt):
@@ -1442,6 +1466,7 @@ async def test_plik_skilla_z_bajtem_zerowym_w_poprawnym_utf8_ma_frontmatter_null
     [skill] = odp["wynik"]["projekty"][0]["skille"]
     assert skill["katalog"] == "nul"
     assert skill["frontmatter"] is None
+    assert skill["nieczytelny"] is True
     assert ZNACZNIK not in json.dumps(odp)
 
 
