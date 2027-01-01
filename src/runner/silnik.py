@@ -16,7 +16,9 @@ z artefaktu. N liczymy z dysku przy starcie kroku (albo przy bramce) i utrwalamy
 ze zmiennego pliku. Ponowienie kroku liczy liste od nowa i nadpisuje utrwalone N, gdy lista nie jest
 pusta; pusta lista pomija krok (`pusty_foreach`) i zostawia plik z N z poprzedniej proby. `_wejscie` czyta
 ten plik dla kazdego konsumenta artefaktu producenta z foreach. Konsumenta, ktorego wszyscy
-producenci wypadli (takze samym `foreach`, bez `consumes`), graf pomija (HAR-248).
+producenci artefaktu z `consumes` wypadli, graf pomija. Gdy zginelo samo zrodlo `foreach` (bez
+`consumes`), graf pomija krok tylko przy utracie z presetu i bez `approval`; inaczej krok konczy sie
+bledem, o ile w repozytorium nie lezy starszy plik listy (HAR-248).
 
 Petla naprawcza (HAR-109, D28): krok z `on_fail: {retry, max}` po porazce wraca do celu `retry`
 (wszystkie kroki na sciezce `needs` od celu do kroku nieudanego) z raportem porazki jako
@@ -330,8 +332,8 @@ def _przodkowie(p: Przygotowany, id_kroku: str) -> Iterator[Krok]:
 def _krok_producenta(p: Przygotowany, id_kroku: str, artefakt: str) -> str | None:
     """Id kroku systemowego, ktory produkuje `artefakt` i jest przodkiem `id_kroku` (albo None).
 
-    Producent skillowy nie jest tu potrzebny: jego artefakty to nazwy wzgledne, a krok
-    systemowy zapisuje pod `<katalog_runu>/<id kroku>/`."""
+    Producent skillowy nie jest tu potrzebny: wolajacy szukaja tylko artefaktu kroku
+    systemowego, ktory zapisuje pod `<katalog_runu>/<id kroku>/`."""
     for krok in _przodkowie(p, id_kroku):
         if krok.skill is None and artefakt in opis_kroku(krok).produces:
             return krok.id
@@ -474,13 +476,14 @@ def _wejscia_wariantow(
 def _wejscie(p: Przygotowany, id_kroku: str, artefakt: str) -> list[str]:
     """Wejscia agenta dla artefaktu: sciezka bezwzgledna z kroku systemowego, sciezki wszystkich
     wariantow z producenta z `fanout > 1` albo `foreach` (N utrwalone, HAR-98; najblizszy przodek
-    wygrywa), kopia zwyciezcy przy consensus, inaczej sama nazwa."""
+    wygrywa), kopia zwyciezcy przy consensus, sciezka w katalogu runu od jedynego wariantu roli
+    bez zapisu, inaczej sama nazwa."""
     for krok in _przodkowie(p, id_kroku):
         if krok.skill is None:
             if artefakt in opis_kroku(krok).produces:
                 return [str(p.worktree.katalog_runu / krok.id / artefakt)]
         elif artefakt in p.rejestr.skille[krok.skill].produces:
-            # najblizszy producent konczy szukanie; bez fanoutu wejscie to sama nazwa
+            # najblizszy producent konczy szukanie
             if krok.foreach is not None:
                 # producent z foreach (HAR-98): jeden wariant na pozycje listy; N utrwalone przy
                 # starcie producenta (nie z listy, ktora agent mogl zmienic)
@@ -488,7 +491,12 @@ def _wejscie(p: Przygotowany, id_kroku: str, artefakt: str) -> list[str]:
                     p, krok, artefakt, _liczba_wierszy(p.worktree.katalog_runu, krok))
             if krok.fanout > 1 and krok.consensus is not None:
                 return [(KATALOG_ARTEFAKTOW / artefakt).as_posix()]   # kopia zwyciezcy (HAR-95)
-            return _wejscia_wariantow(p, krok, artefakt) if krok.fanout > 1 else [artefakt]
+            if krok.fanout > 1:
+                return _wejscia_wariantow(p, krok, artefakt)
+            skill = p.rejestr.skille[krok.skill]
+            if profil_roli(skill.role).zapis:
+                return [artefakt]
+            return [str(_sciezka_artefaktu_wariantu(p, krok, skill, krok.id, artefakt, jeden=True))]
     # wszyscy producenci wypadli presetem: brak wejscia, nie plik o tej nazwie z repozytorium
     return [] if p.pominiete_presetem else [artefakt]
 

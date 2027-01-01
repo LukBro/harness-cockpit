@@ -1,7 +1,8 @@
 """Suma zuzycia runu i zespolu (HAR-248).
 
 Liczone sa wszystkie proby i warianty, takze nieudane. Suma jest `pelna` tylko, gdy kazda
-skladowa ma koszt natywny i tokeny, a zaden run nie jest w toku; brak pomiaru to None, nigdy 0.
+skladowa ma koszt natywny i tokeny, a zaden run nie jest w toku ani przerwany (`aborted` nie
+dowodzi, ze dotarly wszystkie kroki); brak pomiaru to None, nigdy 0.
 Sume runu widzi uruchamiajacy i wlasciciel zespolu, agregaty tylko wlasciciel.
 """
 from __future__ import annotations
@@ -13,7 +14,7 @@ from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from cockpit.db.models import Run, StepRun, StepStatus
+from cockpit.db.models import Run, RunStatus, StepRun, StepStatus
 
 from .dostep import Kontekst, czy_wlasciciel
 from .errors import NiespojneDane, Zabronione
@@ -22,6 +23,8 @@ from .sesje import na_utc
 
 LIMIT_NAJDROZSZYCH = 10
 _POLA = ("tokens_in", "tokens_out", "cost_usd", "cost_estimate_usd")
+# przy tych statusach czesc zdarzen mogla jeszcze nie dotrzec
+_STATUSY_NIEPEWNE = (*STATUSY_AKTYWNE, RunStatus.aborted)
 
 
 def _jest_skladowa():
@@ -78,7 +81,7 @@ async def zuzycie_runu(s: AsyncSession, kontekst: Kontekst, run_id: str) -> dict
     wiersze = await _wiersze(s, kontekst.tenant_id, Run.id == run.id)
     return _suma(
         [k for _, _, k, _ in wiersze if k is not None],
-        any(status in STATUSY_AKTYWNE for _, status, _, _ in wiersze))
+        any(status in _STATUSY_NIEPEWNE for _, status, _, _ in wiersze))
 
 
 def _utc(chwila: datetime) -> datetime:
@@ -115,14 +118,14 @@ async def zuzycie_zespolu(
             modele.setdefault(krok.model, []).append(krok)
             runy.setdefault(run_id, []).append(krok)
 
-    # run w toku moze jeszcze dolozyc krok kazdego modelu; run bez zadnego wiersza kroku to brak
-    # dowodu, nie zero (agent mogl wydac, a zdarzenia nie dotarly)
-    luka = (any(st in STATUSY_AKTYWNE for st in statusy.values())
+    # run w toku albo przerwany moze jeszcze dolozyc krok kazdego modelu; run bez zadnego wiersza
+    # kroku to brak dowodu, nie zero (agent mogl wydac, a zdarzenia nie dotarly)
+    luka = (any(st in _STATUSY_NIEPEWNE for st in statusy.values())
             or not all(ma_kroki for *_, ma_kroki in wiersze))
     # niezmierzona proba bez modelu (agent zabity przed `result`) mogla byc na kazdym modelu
     luka_modeli = luka or any(k.model is None and k.cost_source != "native" for k in wszystkie)
     najdrozsze = [
-        {"run_id": run_id, **_suma(kroki, statusy[run_id] in STATUSY_AKTYWNE)}
+        {"run_id": run_id, **_suma(kroki, statusy[run_id] in _STATUSY_NIEPEWNE)}
         for run_id, kroki in runy.items()]
     # od najdrozszego; runy bez znanego kosztu na koncu, remis rozstrzyga id
     najdrozsze.sort(key=lambda r: (

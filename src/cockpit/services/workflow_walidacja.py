@@ -74,9 +74,11 @@ def kaskada_pominiec(
     """Pominiecia krokow `oczekuje` do punktu stalego: wspolna regula silnika (`runner.graf`)
     i podsumowania przed startem. `stany` to wartosci `StanKroku`; brak wpisu = `oczekuje`.
 
-    Zwraca (nowe pominiecia, kroki pominiete przez preset takze kaskadowo). Krok z `approval`
-    nie wypada przez utrate wejscia, ktorej zrodlem jest preset; inne powody dzialaja jak dla
-    kazdego kroku."""
+    Zwraca (nowe pominiecia, kroki pominiete przez preset takze kaskadowo). Utrata samego zrodla
+    `foreach` (spoza `consumes`) pomija krok tylko, gdy pochodzi z presetu; inaczej silnik konczy
+    go bledem, a potomkowie nie ruszaja (o ile w repozytorium nie lezy starszy plik listy).
+    Krok z `approval` nie wypada przez utrate wejscia, ktorej
+    zrodlem jest preset. Inne powody dzialaja jak dla kazdego kroku."""
     ids = [k.id for k in workflow.kroki]
     needs = {k.id: list(k.needs) for k in workflow.kroki}
     krok_po_id = {k.id: k for k in workflow.kroki}
@@ -107,6 +109,9 @@ def kaskada_pominiec(
             # samo zrodlo `foreach`: wylaczony presetem to utrata takze bez capability
             zrodla = z_presetu if artefakt in consumes else z_presetu.union(wylaczone)
             if not zrodla.intersection(producenci):
+                # samo zrodlo `foreach` poza presetem: krok ma pasc, nie wypasc
+                if artefakt not in consumes:
+                    continue
                 return wpis, False
             presetowy = presetowy or wpis
         return presetowy, presetowy is not None

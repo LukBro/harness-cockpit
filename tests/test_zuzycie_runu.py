@@ -665,6 +665,26 @@ async def test_krok_bez_kosztu_czyni_niepelna_sume_tylko_swojego_modelu(zespoly)
     assert (stany[MODEL], stany["drugi-model"]) == ("niepelna", "pelna")
 
 
+@pytest.mark.parametrize(
+    ("status", "stan"), [(RunStatus.aborted, "niepelna"), (RunStatus.to_accept, "pelna")],
+    ids=["przerwany", "do_odbioru"])
+async def test_run_przerwany_ze_zmierzonym_krokiem_nie_dowodzi_pelnej_sumy(zespoly, status, stan):
+    # z przerwanego runu mogla dotrzec tylko czesc zdarzen
+    async with db_session.SessionLocal() as s:
+        await s.execute(update(Run).where(Run.id == zespoly.run2).values(status=status))
+        await s.commit()
+
+    agregaty = await _agregaty(zespoly)
+    (na_liscie,) = [r for r in agregaty["najdrozsze"] if r["run_id"] == zespoly.run2]
+
+    assert {
+        "run": (await _suma_jako(zespoly, "owner", "run2"))["stan"],
+        "zespol": agregaty["suma"]["stan"],
+        "modele": {m["stan"] for m in agregaty["modele"]},
+        "najdrozsze": na_liscie["stan"],
+    } == {"run": stan, "zespol": stan, "modele": {stan}, "najdrozsze": stan}
+
+
 async def _dolacz_run(z, wzor: str = "run1", status: RunStatus = RunStatus.aborted) -> str:
     """Run tego samego zespolu, projektu i okresu co `wzor`, bez zadnego wiersza kroku."""
     async with db_session.SessionLocal() as s:
@@ -714,7 +734,8 @@ async def test_run_bez_krokow_spoza_filtra_nie_psuje_sumy_projektu_ani_cudzego_z
 
 
 async def test_krok_cudzego_zespolu_nie_jest_dowodem_pomiaru_runu(zespoly):
-    run_id = await _dolacz_run(zespoly)
+    # nie `aborted`: ten sam z siebie daje sume niepelna i zaslonilby brak filtra najemcy
+    run_id = await _dolacz_run(zespoly, status=RunStatus.to_accept)
     async with db_session.SessionLocal() as s:
         obcy = (await s.execute(
             select(StepRun.tenant_id).where(StepRun.step_id == "z"))).scalar_one()
