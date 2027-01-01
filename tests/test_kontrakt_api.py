@@ -201,7 +201,8 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("PUT", "/api/workflows/{name}/structure"),
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"),       # HAR-182
         ("GET", "/api/runs/{run_id}/graf"),                     # HAR-213
-        ("GET", "/api/konto/ja"), ("GET", "/api/runs/{run_id}/diff"),
+        ("GET", "/api/runs/{run_id}/konsensus/{step_id}"),      # HAR-215
+        ("GET", "/api/konto/ja"),("GET", "/api/runs/{run_id}/diff"),
         ("GET", "/api/runs/{run_id}/dowody"), ("POST", "/api/runs/{run_id}/decyzja-odbioru"),
         ("POST", "/api/runs/{run_id}/cancel"),
         ("POST", "/api/runs/{run_id}/pominiecie-ostrzezenia"),         # HAR-246
@@ -308,6 +309,7 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("PUT", "/api/workflows/{name}/structure"): ("OdpowiedzZapisuStruktury", False),
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"): ("Artefakt", False),
         ("GET", "/api/runs/{run_id}/graf"): ("KrokGrafu", True),
+        ("GET", "/api/runs/{run_id}/konsensus/{step_id}"): ("KonsensusKroku", False),   # HAR-215
         ("POST", "/api/konto/rejestracja"): ("TokenCsrf", False),
         ("POST", "/api/konto/logowanie"): ("TokenCsrf", False),
         ("GET", "/api/konto/ja"): ("Profil", False),
@@ -410,6 +412,7 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/workflow-import"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/runs"), {"401", "422", "500"}),
     (("GET", "/api/runs/{run_id}/graf"), {"401", "403", "404", "409", "422", "500"}),   # HAR-213
+    (("GET", "/api/runs/{run_id}/konsensus/{step_id}"), {"401", "404", "422", "500"}),   # HAR-215
     (("GET", "/api/runs/{run_id}"), {"401", "404", "422", "500"}),   # HAR-202: po_seq
     (("GET", "/api/runs/{run_id}/diff"), {"401", "404", "409", "422", "500"}),
     (("POST", "/api/runs/{run_id}/integrate"), {"401", "403", "404", "409", "422", "500"}),
@@ -582,7 +585,13 @@ POLA_MODELI = {
     "RunNaLiscie": {"id": {S}, "workflow": {S}, "status": {S}, "created_at": {S},
                     "project_id": {S, N}, "ticket_id": {S, N}},
     # HAR-213: zaleznosci kroku z definicji runu
-    "KrokGrafu": {"id": {S}, "needs": {"array"}},
+    "KrokGrafu": {"id": {S}, "needs": {"array"}, "consensus": {INT, N}},
+    # HAR-215: konsensus kroku; brak danych to null, klucz zawsze obecny
+    "KonsensusKroku": {"step_id": {S}, "k": {INT, N}, "n": {INT, N}, "status": {S, N},
+                       "zgodne": {INT, N}, "warianty": {"array"}},
+    "WariantKonsensusu": {"agent_id": {S}, "model": {S, N}, "backend": {S, N},
+                          "werdykt": {S, N}, "powod": {S, N}, "sciezka": {S, N},
+                          "odstaje": {B, N}},
     "Projekt": {"id": {S}, "runner_id": {S}, "path": {S}, "name": {S}, "stack": {"array"},
                 "created_at": {S}},
     "NowyProjekt": {"runner_id": {S}, "path": {S}},

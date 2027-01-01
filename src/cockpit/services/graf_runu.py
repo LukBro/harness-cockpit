@@ -9,20 +9,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from . import artefakty
 from .errors import StanNiemozliwy
-from .workflow import ma_bledy, wczytaj_workflow_z_tekstu
+from .workflow import Workflow, ma_bledy, wczytaj_workflow_z_tekstu
 from .zapytania_runnera import Wyslij
 
 PLIK = "workflow.yaml"
 
 
-async def zaleznosci_krokow(
+async def definicja_runu(
     s: AsyncSession, tenant_id: str, run_id: str, polaczone: frozenset[str], wyslij: Wyslij,
-) -> list[dict]:
-    """`[{"id", "needs"}]` w kolejnosci z pliku."""
+) -> Workflow:
+    """Workflow, na ktorym run wystartowal; brak albo blad to wyjatek dziedziny."""
     plik = await artefakty.artefakt_runu(s, tenant_id, run_id, PLIK, polaczone, wyslij)
     if plik["truncated"]:   # przed parsowaniem: sam poczatek pliku bywa poprawnym workflow
         raise StanNiemozliwy("definicja workflow runu jest obcieta, brak danych o zaleznosciach")
     workflow, problemy = wczytaj_workflow_z_tekstu(plik["text"])
     if workflow is None or ma_bledy(problemy) or not workflow.kroki:
         raise StanNiemozliwy("definicja workflow runu ma bledy, brak danych o zaleznosciach")
-    return [{"id": k.id, "needs": k.needs} for k in workflow.kroki]
+    return workflow
+
+
+async def zaleznosci_krokow(
+    s: AsyncSession, tenant_id: str, run_id: str, polaczone: frozenset[str], wyslij: Wyslij,
+) -> list[dict]:
+    """`[{"id", "needs", "consensus"}]` w kolejnosci z pliku."""
+    workflow = await definicja_runu(s, tenant_id, run_id, polaczone, wyslij)
+    return [{"id": k.id, "needs": k.needs, "consensus": k.consensus} for k in workflow.kroki]

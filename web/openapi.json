@@ -821,6 +821,19 @@
             "title": "Agent Type",
             "type": "string"
           },
+          "artefakt": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artefakt"
+          },
           "artefakty": {
             "anyOf": [
               {
@@ -850,6 +863,19 @@
               }
             ],
             "title": "Attempt"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
           },
           "bez_agenta": {
             "default": false,
@@ -1000,6 +1026,19 @@
               }
             ],
             "title": "Model"
+          },
+          "model_profilu": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Profilu"
           },
           "num_turns": {
             "anyOf": [
@@ -1293,9 +1332,94 @@
         "title": "KonfiguracjaKonta",
         "type": "object"
       },
+      "KonsensusKroku": {
+        "properties": {
+          "k": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "K"
+          },
+          "n": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "zdany",
+                  "nieudany",
+                  "w_toku"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "step_id": {
+            "title": "Step Id",
+            "type": "string"
+          },
+          "warianty": {
+            "items": {
+              "$ref": "#/components/schemas/WariantKonsensusu"
+            },
+            "title": "Warianty",
+            "type": "array"
+          },
+          "zgodne": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zgodne"
+          }
+        },
+        "required": [
+          "step_id",
+          "k",
+          "n",
+          "status",
+          "zgodne",
+          "warianty"
+        ],
+        "title": "KonsensusKroku",
+        "type": "object"
+      },
       "KrokGrafu": {
         "description": "Zaleznosci kroku z definicji zapisanej w katalogu runu (HAR-213).",
         "properties": {
+          "consensus": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consensus"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -1310,7 +1434,8 @@
         },
         "required": [
           "id",
-          "needs"
+          "needs",
+          "consensus"
         ],
         "title": "KrokGrafu",
         "type": "object"
@@ -3665,6 +3790,92 @@
           "kroki"
         ],
         "title": "WalidacjaStruktury",
+        "type": "object"
+      },
+      "WariantKonsensusu": {
+        "description": "Ostatnia proba jednego wariantu (HAR-215); null to brak danych, nigdy zgadywana wartosc.",
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "odstaje": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Odstaje"
+          },
+          "powod": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Powod"
+          },
+          "sciezka": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sciezka"
+          },
+          "werdykt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Werdykt"
+          }
+        },
+        "required": [
+          "agent_id",
+          "model",
+          "backend",
+          "werdykt",
+          "powod",
+          "sciezka",
+          "odstaje"
+        ],
+        "title": "WariantKonsensusu",
         "type": "object"
       },
       "WarunekGotowosci": {
@@ -8133,6 +8344,94 @@
           }
         },
         "summary": "Integruj Run"
+      }
+    },
+    "/api/runs/{run_id}/konsensus/{step_id}": {
+      "get": {
+        "operationId": "konsensus_kroku_api_runs__run_id__konsensus__step_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step_id",
+            "required": true,
+            "schema": {
+              "title": "Step Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KonsensusKroku"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Konsensus Kroku"
       }
     },
     "/api/runs/{run_id}/pominiecie-ostrzezenia": {

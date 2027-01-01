@@ -643,6 +643,10 @@ def _zapisz_elementy(
         _zapisz_atomowo(korzen / sciezka, json.dumps(element).encode("ascii"))
 
 
+# limity pol `context_manifest` obok manifestu (HAR-215); MUSZA byc zgodne z `EventIn` w kokpicie
+LIMITY_POL_WARIANTU = {"model_profilu": 200,"backend": 64, "artefakt": 500}
+
+
 def _sciezka_artefaktu_wariantu(
     p: Przygotowany, krok: Krok, skill: Any, agent_id: str, nazwa: str, jeden: bool = False,
 ) -> Path:
@@ -770,9 +774,30 @@ async def _wariant(
     if skill.verdict is not None:
         dodatkowe["werdykt"] = skill.verdict
 
+    # model, backend i sciezka pierwszego artefaktu wzgledem katalogu runu (HAR-215); brak modelu
+    # tieru rzucil juz `polecenie_agenta`
+    pola = {"model_profilu": profil.modele[profil_roli(skill.role).tier], "backend": profil.backend}
+    if skill.produces:
+        sciezka_artefaktu = _sciezka_artefaktu_wariantu(
+            p, krok, skill, agent_id, skill.produces[0], jeden=not wariant)
+        try:
+            wzgledna = sciezka_artefaktu.relative_to(p.worktree.katalog_runu)
+        except ValueError:
+            # poza katalogiem runu (nazwa bezwzgledna przy jednym agencie albo root zapisany
+            # inaczej niz w checkpoincie): bez pola, UI pokaze „brak danych”
+            pass
+        else:
+            pola["artefakt"] = str(wzgledna)
+    # poza limitem kokpit odrzucilby pole 422, a runner ponawialby z bufora bez konca
+    for nazwa in pola:
+        limit = LIMITY_POL_WARIANTU[nazwa]
+        if not 0 < len(pola[nazwa]) <= limit:
+            raise PorazkaKroku(
+                f"pole {nazwa} wariantu {agent_id} ma {len(pola[nazwa])} znaków, dozwolone 1-{limit}")
+
     await emit(_zdarzenie(
         run_id, "context_manifest", krok.id, agent_id, "", attempt=proba,
-        manifest=manifest.jako_listy()))
+        manifest=manifest.jako_listy(), **pola))
 
     async def emit_proby(zdarzenie: dict) -> None:
         if zdarzenie.get("kind") == "output":
