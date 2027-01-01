@@ -1440,6 +1440,24 @@
         "title": "KrokGrafu",
         "type": "object"
       },
+      "KrokPominiety": {
+        "properties": {
+          "krok": {
+            "title": "Krok",
+            "type": "string"
+          },
+          "powod": {
+            "title": "Powod",
+            "type": "string"
+          }
+        },
+        "required": [
+          "krok",
+          "powod"
+        ],
+        "title": "KrokPominiety",
+        "type": "object"
+      },
       "KrokRunu": {
         "properties": {
           "agent_id": {
@@ -2138,11 +2156,22 @@
             "title": "Ostrzezenia",
             "type": "array"
           },
+          "pominiete": {
+            "items": {
+              "$ref": "#/components/schemas/KrokPominiety"
+            },
+            "title": "Pominiete",
+            "type": "array"
+          },
           "preset": {
             "$ref": "#/components/schemas/Preset"
           },
           "procesy": {
             "title": "Procesy",
+            "type": "integer"
+          },
+          "zatwierdzenia": {
+            "title": "Zatwierdzenia",
             "type": "integer"
           }
         },
@@ -2151,7 +2180,9 @@
           "kroki",
           "procesy",
           "foreach",
-          "ostrzezenia"
+          "ostrzezenia",
+          "pominiete",
+          "zatwierdzenia"
         ],
         "title": "PodsumowaniePresetu",
         "type": "object"

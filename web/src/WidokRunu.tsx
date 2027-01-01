@@ -1,15 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { fetchZSesja } from "./Konto";
-import type { DecyzjaIn, DecyzjaPrzyjeta, KrokRunu, RunSzczegoly as Run, RunStatus, RunUtworzony, ZdarzenieRunu as Zdarzenie } from "./api";
+import type { DecyzjaIn, DecyzjaPrzyjeta, KrokRunu, RunSzczegoly as Run, RunStatus, ZdarzenieRunu as Zdarzenie } from "./api";
 import type { PokrycieRunu, PominiecieIn, RunAnulowany } from "./api";
 import { PrzebiegKrokow } from "./Runy";
 import { PanelRunu } from "./runy/PanelRunu";
 import { Odbior } from "./Odbior";
 import { OdbiorDowody } from "./OdbiorDowody";
-import type { TicketRunuWklejony, TicketRunuZProjektu } from "./api";
-import { useListyProjektu, WyborTicketu, type Zakladka } from "./WyborTicketu";
-import type { StanProjektu } from "./powloka/Projekt";
-import type { Adres } from "./powloka/Nawigacja";
 
 // "nieznany": brak odpowiedzi albo blad pobrania. Nie blokujemy akcji, bo backend i tak broni sie 409.
 export type StanRunnera = "nieznany" | "online" | "offline";
@@ -77,7 +73,7 @@ export function opisOffline(offline: boolean) {
   return offline ? { "aria-describedby": PODPOWIEDZ_OFFLINE_ID, title: PODPOWIEDZ_OFFLINE } : {};
 }
 
-function runZAdresu(): string | null {
+export function runZAdresu(): string | null {
   return new URLSearchParams(window.location.search).get("run");
 }
 
@@ -112,32 +108,18 @@ function powodKroku(krok: KrokRunu, zdarzenia: Zdarzenie[]): string | null {
 export function WidokRunu({
   poWygasnieciuSesji,
   stanRunnera,
-  projekt,
-  naUstawienia,
   wybranyRun,
-  zapomnijRun,
-  zKafelka,
-  idz,
-  zmianyWorkflow,
+  runId,
+  setRunId,
 }: {
   poWygasnieciuSesji: () => void;
   stanRunnera: StanRunnera;
-  // Aktywny projekt z powloki (belka gorna).
-  projekt: StanProjektu;
-  naUstawienia?: () => void;
   // Run klikniety na liscie runow (widok "Runy").
   wybranyRun?: { id: string; stepId?: string | null };
-  // Czysci ?run= zapamietane przez powloke dla powrotu do Workflowow.
-  zapomnijRun: () => void;
-  // Workflow klikniety na kafelku (HAR-212).
-  zKafelka?: { nazwa: string };
-  // Brak = widok ukryty: stanu pustego nie renderujemy.
-  idz?: (a: Adres) => void;
-  // Rosnie, gdy kafelki zmienily liste workflow (duplikat, import).
-  zmianyWorkflow: number;
+  // Stan nad komponentem: ustawia go takze PanelUruchomienia po starcie.
+  runId: string | null;
+  setRunId: (id: string | null) => void;
 }) {
-  const offline = stanRunnera === "offline";
-  const [runId, setRunId] = useState<string | null>(runZAdresu);
   // Obiekt: ponowny klik w to samo powiadomienie ma przewinac jeszcze raz.
   const [celKroku, setCelKroku] = useState(krokZAdresu);
   const [zdarzenia, setZdarzenia] = useState<Zdarzenie[]>([]);
@@ -148,16 +130,6 @@ export function WidokRunu({
   const [blad, setBlad] = useState<string | null>(null);
   // Osobno od bledu historii: udany GET nie moze zgasic komunikatu o strumieniu.
   const [bladStrumienia, setBladStrumienia] = useState<string | null>(null);
-  // Blad samego uruchomienia (np. runner offline); nie nalezy do zadnego runu.
-  const [bladUruchomienia, setBladUruchomienia] = useState<string | null>(null);
-  const [uruchamiam, setUruchamiam] = useState(false);
-  const [ticket, setTicket] = useState("");
-  const [zakladka, setZakladka] = useState<Zakladka>("lista");
-  const { projektId, projekty, wyboryCzlowieka } = projekt;
-  const [wklejony, setWklejony] = useState("");
-  const [adres, setAdres] = useState("");
-  const listy = useListyProjektu(projektId, offline, idz !== undefined, zmianyWorkflow);
-  const [ostrzezenie, setOstrzezenie] = useState<{ aktywnyRunId: string } | null>(null);
   const [powod, setPowod] = useState("");
   const [bladDecyzji, setBladDecyzji] = useState<string | null>(null);
   const [wysylamDecyzje, setWysylamDecyzje] = useState(false);
@@ -169,38 +141,10 @@ export function WidokRunu({
   const dociagnijRef = useRef<(() => Promise<void>) | null>(null);
   const runIdRef = useRef<string | null>(runId);
   runIdRef.current = runId;
-  // Kazdy wybor z listy to nowy obiekt: po nim spozniony start nie moze ruszac widoku.
-  const wybranyRunRef = useRef(wybranyRun);
-  wybranyRunRef.current = wybranyRun;
-
-  // Wybor z kafelka. Poki trwa, start rusza tylko ten workflow: nigdy "szkielet" ani
-  // jedyny dostepny, ktory useListyProjektu podstawia za niedostepny.
-  const [wybranyZKafelka, setWybranyZKafelka] = useState<string | null>(null);
   const oknoRef = useRef<HTMLElement>(null);
-
-  // Tylko wybor projektu przez czlowieka czysci pola; auto-wybor jedynego projektu nie kasuje ID.
-  // Filtr stanu czysci klucz WyborTicketu.
-  useEffect(() => {
-    if (wyboryCzlowieka === 0) return;
-    setTicket("");
-    setOstrzezenie(null);
-    setWybranyZKafelka(null);
-    listy.wybierz("");
-  }, [wyboryCzlowieka]);
-
-  useEffect(() => {
-    if (!zKafelka) return;
-    setWybranyZKafelka(zKafelka.nazwa);
-    listy.wybierz(zKafelka.nazwa);
-    setOstrzezenie(null);
-    setBladUruchomienia(null);
-    oknoRef.current?.scrollIntoView({ block: "start" });
-  }, [zKafelka]);
 
   useEffect(() => {
     if (!wybranyRun) return;
-    setBladUruchomienia(null);
-    setOstrzezenie(null);
     setRunId(wybranyRun.id);
     setCelKroku(wybranyRun.stepId ? { step: wybranyRun.stepId } : null);
   }, [wybranyRun]);
@@ -320,94 +264,6 @@ export function WidokRunu({
     };
   }, [runId]);
 
-  // Puste pola pomijamy: API odrzuca pusty napis (min_length=1) i nadmiarowe klucze.
-  function zadanieTicketu(): { ticket?: TicketRunuZProjektu | TicketRunuWklejony; ticket_id?: string } {
-    if (zakladka === "reczna") {
-      const url = adres.trim();
-      return wklejony.trim() ? { ticket: { wklejony, ...(url ? { url } : {}) } } : {};
-    }
-    const id = ticket.trim();
-    if (!id) return {};
-    // Bez projektu zostaje stara sciezka ticket_id.
-    // ticket_id jedzie zawsze: ostrzezenie o rownoleglym runie (HAR-58) czyta tylko to pole.
-    return { ticket_id: id, ...(projektId ? { ticket: { projekt: projektId, id } } : {}) };
-  }
-
-  // Projekt i workflow jada tylko z ticketem; start bez ticketu to stara sciezka "szkielet" bez projektu.
-  const maTicket = (zakladka === "reczna" ? wklejony : ticket).trim() !== "";
-  const zProjektem = maTicket && projektId !== "";
-  const innyNizZKafelka = wybranyZKafelka !== null && listy.workflow !== wybranyZKafelka;
-  // Przed odpowiedzia z lista nie wiemy, czy wybrany jest niedostepny.
-  const niedostepnyZKafelka = innyNizZKafelka && listy.workflowy !== null && !listy.workflowy.blad;
-  const niegotowe =
-    (wybranyZKafelka !== null && (!zProjektem || innyNizZKafelka)) ||
-    (zakladka === "reczna" && !zProjektem) ||
-    // Ticketu z listy nie wysylamy przed odpowiedzia dostawcy ani z pola wylaczonego przez 409.
-    (zakladka === "lista" && maTicket && (listy.czekaNaListe || listy.blokada !== null)) ||
-    (zProjektem && listy.workflow === "");
-
-  async function wyslijStart(potwierdz: boolean) {
-    setUruchamiam(true);
-    setBladUruchomienia(null);
-    setOstrzezenie(null);
-    // Porazka czysci "stary" run z ekranu i adresu, chyba ze w trakcie czekania otwarto run z listy.
-    // runId=null domyka stary strumien w cleanupie efektu.
-    const otwartoInny = () => wybranyRunRef.current !== wybranyRun;
-    const porzucRun = () => {
-      if (otwartoInny()) return;
-      window.history.replaceState(null, "", window.location.pathname);
-      zapomnijRun();
-      setRunId(null);
-    };
-    try {
-      const r = await fetchZSesja("/api/runs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        // Pusty ticket: klucz pomijamy, bo API odrzuca pusty napis (min_length=1).
-        body: JSON.stringify({
-          workflow: zProjektem ? listy.workflow : "szkielet",
-          ...(zProjektem ? { project_id: projektId } : {}),
-          ...zadanieTicketu(),
-          ...(potwierdz ? { potwierdz_rownolegly: true } : {}),
-        }),
-      });
-      if (r.status === 409) {
-        // Pole aktywny_run_id odroznia ostrzezenie o rownoleglym runie od "runner offline".
-        // Nieczytelne ciało traktujemy jak offline. Biezacego widoku nie zrywamy: decyzja jest u człowieka.
-        const aktywny = await r.json().then(
-          (j) => (typeof j?.aktywny_run_id === "string" ? (j.aktywny_run_id as string) : null),
-          () => null,
-        );
-        if (aktywny !== null) {
-          setOstrzezenie({ aktywnyRunId: aktywny });
-          return;
-        }
-        // Stan pusty zamiast bledu: mow, co zrobic (BRO-123).
-        porzucRun();
-        setBladUruchomienia(KOMUNIKAT_OFFLINE);
-        // Runner projektu mogl zniknac: odswiez listy, zeby pojawil sie stan i "Sprobuj ponownie".
-        listy.ponow();
-        return;
-      }
-      if (!r.ok) {
-        porzucRun();
-        setBladUruchomienia(`Nie udało się uruchomić (błąd ${r.status}).`);
-        return;
-      }
-      const utworzony: RunUtworzony = await r.json();
-      const id = utworzony.run_id;
-      // Nowy run zostaje na liscie "Runy"; nie wypiera tego, ktory czlowiek wlasnie otworzyl.
-      if (otwartoInny()) return;
-      window.history.pushState(null, "", `?run=${encodeURIComponent(id)}`);
-      setRunId(id);
-    } catch {
-      porzucRun();
-      setBladUruchomienia(KOMUNIKAT_SIEC);
-    } finally {
-      setUruchamiam(false);
-    }
-  }
-
   // Wspolna wysylka akcji czlowieka na biezacym runie.
   // Podwojnego zadania broni disabled na przyciskach: React nie wola onClick przycisku
   // wylaczonego w propsach, wiec handler w trakcie wysylki nie startuje.
@@ -487,71 +343,6 @@ export function WidokRunu({
 
   return (
     <main ref={oknoRef} style={{ maxWidth: 720 }}>
-      {wybranyZKafelka !== null && <p>Wybrany workflow: {wybranyZKafelka}</p>}
-      <WyborTicketu
-        key={wyboryCzlowieka}
-        offline={offline}
-        zakladka={zakladka}
-        ustawZakladke={(z) => {
-          setZakladka(z);
-          setOstrzezenie(null);
-        }}
-        projektId={projektId}
-        projekty={projekty}
-        ticket={ticket}
-        // Ostrzezenie dotyczylo starej wartosci pola.
-        ustawTicket={(t) => {
-          setTicket(t);
-          setOstrzezenie(null);
-        }}
-        wklejony={wklejony}
-        ustawWklejony={setWklejony}
-        adres={adres}
-        ustawAdres={setAdres}
-        naUstawienia={naUstawienia}
-        idz={idz}
-        listy={{
-          ...listy,
-          // Niedostepny wybor z kafelka: lista w oknie nie pokazuje podstawionego jako wybranego.
-          workflow: niedostepnyZKafelka ? "" : listy.workflow,
-          // Zmiana w oknie zastepuje wybor z kafelka; "— wybierz —" konczy tryb kafelka.
-          wybierz: (w) => {
-            if (wybranyZKafelka !== null && typeof w === "string") setWybranyZKafelka(w || null);
-            listy.wybierz(w);
-          },
-          ponow: () => {
-            setBladUruchomienia(null);
-            listy.ponow();
-          },
-        }}
-      />
-      {niedostepnyZKafelka ? (
-        <p style={{ color: "var(--fail)" }}>Wybrany workflow {wybranyZKafelka} jest niedostępny: wybierz inny kafelek.</p>
-      ) : (
-        wybranyZKafelka !== null && !maTicket && <p style={{ color: "var(--muted)" }}>Podaj ticket, aby uruchomić wybrany workflow.</p>
-      )}
-      <button
-        onClick={() => void wyslijStart(false)}
-        disabled={uruchamiam || offline || niegotowe}
-        {...opisOffline(offline)}
-      >
-        {uruchamiam ? "Uruchamiam…" : "Uruchom"}
-      </button>
-      {ostrzezenie && (
-        <div role="alert" style={{ color: "var(--attention)" }}>
-          <p>
-            Na tym tickecie trwa już run{" "}
-            <a href={`?run=${encodeURIComponent(ostrzezenie.aktywnyRunId)}`}>{ostrzezenie.aktywnyRunId}</a>. Uruchomić drugi?
-          </p>
-          <button onClick={() => void wyslijStart(true)} disabled={uruchamiam || offline || niegotowe} {...opisOffline(offline)}>
-            Uruchom mimo to
-          </button>{" "}
-          <button onClick={() => setOstrzezenie(null)} disabled={uruchamiam}>
-            Anuluj
-          </button>
-        </div>
-      )}
-      {bladUruchomienia && <p style={{ color: "var(--fail)" }}>{bladUruchomienia}</p>}
       {blad && <p style={{ color: "var(--fail)" }}>{blad}</p>}
       {bladStrumienia && <p style={{ color: "var(--fail)" }}>{bladStrumienia}</p>}
       {runId && (

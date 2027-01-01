@@ -133,28 +133,33 @@ export function Workflowy({
     }
     if (wynik.lista.length === 0) return idz ? <StanPusty id="zero-workflow" naAkcje={idz} /> : null;
     return (
-      <Siatka>
-        {wynik.lista.map((w) => (
-          <KafelekWorkflowu
-            key={w.name}
-            workflow={w}
-            projektId={projektId}
-            ostatniRun={ostatniRun(w.name)}
-            odswiez={odswiez}
-            uruchom={uruchom}
-            otworzBuilder={otworzBuilder}
-          />
-        ))}
-      </Siatka>
+      // Na telefonie "/" to sam panel uruchomienia (HAR-323); stany puste i bledy zostaja.
+      <div className="max-md:hidden">
+        <Siatka>
+          {wynik.lista.map((w) => (
+            <KafelekWorkflowu
+              key={w.name}
+              workflow={w}
+              projektId={projektId}
+              ostatniRun={ostatniRun(w.name)}
+              odswiez={odswiez}
+              uruchom={uruchom}
+              otworzBuilder={otworzBuilder}
+            />
+          ))}
+        </Siatka>
+      </div>
     );
   }
 
   return (
     <section aria-label="Lista workflow" className="mb-6 max-w-[720px]">
-      <ImportWorkflowu key={projektId} projektId={projektId} wylaczony={offline || projektId === ""} odswiez={odswiez} />
-      <Przycisk className="mb-4 ml-2" disabled={offline || projektId === ""} onClick={nowyWorkflow}>
-        Nowy workflow
-      </Przycisk>
+      <div className="max-md:hidden">
+        <ImportWorkflowu key={projektId} projektId={projektId} wylaczony={offline || projektId === ""} odswiez={odswiez} />
+        <Przycisk className="mb-4 ml-2" disabled={offline || projektId === ""} onClick={nowyWorkflow}>
+          Nowy workflow
+        </Przycisk>
+      </div>
       {tresc()}
     </section>
   );

@@ -94,6 +94,7 @@ from playwright.sync_api import expect
 from test_wybor_ticketu import (
     _polecenie_runu,
     _repozytorium,
+    _rozwin_definicje,
     _runner,
     _wklej,
     _zapytaj_baze,
@@ -536,6 +537,7 @@ def test_repozytorium_bez_pliku_projektu_odmawia_zapisu_i_zachowuje_wpisana_kome
 def _odswiez_katalog(page, adres: str) -> None:
     """Jak uzytkownik: przyciskiem "Odśwież" katalogu definicji na ekranie Workflowy."""
     page.goto(adres)
+    _rozwin_definicje(page)
     definicje = _region(page, "Definicje")
     przycisk = definicje.get_by_role("button", name="Odśwież", exact=True)
     expect(przycisk).to_be_enabled(timeout=LIMIT_MS)
@@ -756,7 +758,7 @@ def test_wynik_integracji_ticketowej_po_sprawdzeniu_gotowosci_jest_w_sekcji_inte
 
 DOZWOLONE = {
     "GET": re.compile(
-        r"/api/(projects(/[0-9a-f-]{36})?|runners|skills|runs(/.*)?|katalog|workflows(/[^/]+(/validate)?)?"
+        r"/api/(projects(/[0-9a-f-]{36})?|runners|skills|runs(/.*)?|katalog|workflows(/[^/]+(/(validate|presets))?)?"
         r"|tickety(/[^/]+)?|konto/[a-z-]+)"),
     "POST": re.compile(r"/api/(runs|konto/[a-z-]+)"),
 }

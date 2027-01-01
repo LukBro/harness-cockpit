@@ -326,6 +326,15 @@ def _wybor_projektu(page):
     return page.get_by_role("combobox", name="Projekt", exact=True)
 
 
+def _rozwin_definicje(page) -> None:
+    """Sekcja "Definicje" stoi w zwinietym <details> (HAR-323): rozwija, jesli jeszcze zwinieta."""
+    szczegoly = page.locator("details").filter(
+        has=page.locator("summary", has_text=re.compile(r"^\s*Definicje\s*$")))
+    expect(szczegoly).to_have_count(1, timeout=LIMIT_UI_MS)
+    if szczegoly.get_attribute("open") is None:
+        szczegoly.locator(":scope > summary").click()
+
+
 def _wklej(page) -> None:
     _zakladka(page, "Wklej ręcznie").click()
     page.get_by_label("Treść ticketu").fill(TRESC_WKLEJONA)
@@ -676,6 +685,8 @@ def test_odmowa_uruchomienia_po_utracie_runnera_projektu_zachowuje_formularz(
             _wklej(page)
             page.get_by_label("Adres ticketu").fill(ADRES_WKLEJONEGO)
             expect(_przycisk_uruchom(page)).to_be_enabled(timeout=LIMIT_SONDY_MS)
+            # kafelki pytaja o ten sam URL po panelu: niedokonczone zapytanie po ubiciu runnera blokuje ponowienie
+            expect(page.get_by_text("Ładowanie kafelków…")).to_have_count(0, timeout=LIMIT_UI_MS)
         _czekaj_az_kokpit_zgubi_runnera(page, adres_kokpitu, id_projektu)
 
         with page.expect_response(

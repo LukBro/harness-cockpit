@@ -318,6 +318,11 @@ def _podsumowanie_presetu(
         "procesy": sum(k.fanout for k in kroki if k.skill is not None and k.foreach is None),
         "foreach": [k.id for k in kroki if k.foreach is not None],
         "ostrzezenia": ostrzezenia,
+        # kolejnosc z pliku, nie z kaskady (ta dopisuje w kolejnosci liczenia)
+        "pominiete": [
+            {"krok": k.id, "powod": utracone[k.id][1]}
+            for k in efektywny.kroki if k.id in utracone],
+        "zatwierdzenia": sum(k.approval for k in kroki),
     }
 
 
