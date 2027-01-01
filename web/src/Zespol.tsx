@@ -8,7 +8,7 @@ import type {
   ZaproszenieOczekujace,
   ZaproszenieWystawione,
 } from "./api";
-import { fetchZSesja } from "./Konto";
+import { fetchZSesja, przeladujPoZgodzie } from "./Konto";
 import { pobierzTokenZespolow } from "./powloka/PrzelacznikZespolu";
 
 const KOMUNIKAT_SIEC = "Brak połączenia z kokpitem.";
@@ -109,7 +109,7 @@ export function SekcjaZespolu({ rola, email, moznaPorzucic }: { rola: string; em
     if (ja && !moznaPorzucic()) return;
     if (!ja && c.rola === "owner" && !window.confirm(`Odebrać własność osobie ${c.email}?`)) return;
     // Zmiana wlasnej roli: przeladowanie, bo reszta aplikacji trzyma stara.
-    void zmien(`/api/zespol/czlonkowie/${encodeURIComponent(c.user_id)}`, json("PATCH", { rola: cel }), ja ? () => window.location.reload() : undefined);
+    void zmien(`/api/zespol/czlonkowie/${encodeURIComponent(c.user_id)}`, json("PATCH", { rola: cel }), ja ? () => przeladujPoZgodzie() : undefined);
   }
 
   function usun(c: CzlonekZespolu) {
@@ -121,13 +121,13 @@ export function SekcjaZespolu({ rola, email, moznaPorzucic }: { rola: string; em
     if (!window.confirm("Opuścić zespół? Wrócisz tylko z nowym zaproszeniem.")) return;
     if (!moznaPorzucic()) return;
     // Po przeladowaniu "ja" daje 403 i App przelacza na inny zespol.
-    void zmien("/api/zespol/opusc", { method: "POST" }, () => window.location.assign("/"));
+    void zmien("/api/zespol/opusc", { method: "POST" }, () => przeladujPoZgodzie("/"));
   }
 
   function przekaz(c: CzlonekZespolu) {
     if (!window.confirm(`Przekazać własność zespołu osobie ${c.email}? Zostaniesz administratorem i sam tego nie cofniesz.`)) return;
     if (!moznaPorzucic()) return;
-    void zmien("/api/zespol/wlasnosc", json("POST", { user_id: c.user_id }), () => window.location.reload());
+    void zmien("/api/zespol/wlasnosc", json("POST", { user_id: c.user_id }), () => przeladujPoZgodzie());
   }
 
   async function pokazLink(r: Response) {

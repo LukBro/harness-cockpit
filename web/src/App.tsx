@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { Builder } from "./Builder";
-import { fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, ustawPoUtracieCzlonkostwa, ustawOsobe, ustawPoZmianieZespolu, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, type Ja } from "./Konto";
+import { fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, przeladujPoZgodzie, zgodaNaPrzeladowanie, ustawPoUtracieCzlonkostwa, ustawOsobe, ustawPoZmianieZespolu, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, type Ja } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
 import { Skille } from "./Skille";
 import { PrzyjecieZaproszenia, zaproszenieZAdresu } from "./Zespol";
@@ -116,6 +116,18 @@ export function App() {
   const [zaproszenie, setZaproszenie] = useState(zaproszenieZAdresu);
   const [tokenResetu, setTokenResetu] = useState<string | null>(TOKEN_RESETU_Z_ADRESU);
   const [komunikatLogowania, setKomunikatLogowania] = useState<string | null>(null);
+  // Tu, nie w WidokZalogowany: link z zaproszeniem odmontowalby Builder przed pytaniem.
+  const niezapisaneWBuilderze = useRef(false);
+  const moznaPorzucic = () => !niezapisaneWBuilderze.current || window.confirm("Porzucić niezapisane zmiany?");
+
+  // Link wklejony przy otwartym /builder to pelne przeladowanie, bez hashchange.
+  useEffect(() => {
+    const przedOpuszczeniem = (e: BeforeUnloadEvent) => {
+      if (niezapisaneWBuilderze.current && !zgodaNaPrzeladowanie) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", przedOpuszczeniem);
+    return () => window.removeEventListener("beforeunload", przedOpuszczeniem);
+  }, []);
 
   useEffect(() => {
     ustawPowrotDoLogowania(() => setStan("gosc"));
@@ -140,7 +152,10 @@ export function App() {
     const poZmianieFragmentu = () => {
       const token = wytnijTokenResetu();
       if (token !== null) setTokenResetu(token);
-      setZaproszenie(zaproszenieZAdresu());
+      const nowe = zaproszenieZAdresu();
+      // Po odmowie fragment znika, inaczej przeladowanie pokazaloby zaproszenie.
+      if (nowe !== null && !moznaPorzucic()) return history.replaceState(history.state, "", window.location.pathname + window.location.search);
+      setZaproszenie(nowe);
     };
     window.addEventListener("hashchange", poZmianieFragmentu);
     return () => window.removeEventListener("hashchange", poZmianieFragmentu);
@@ -231,11 +246,11 @@ export function App() {
   if (zaproszenie) return <PrzyjecieZaproszenia key={zaproszenie} token={zaproszenie} inneKonto={zalogujNaInneKonto} />;
   // Fragment zaproszenia skasowany recznie w sesji bez czlonkostwa: F5 przelaczy zespol.
   if (stan === "bezZespolu") return <main />;
-  return <WidokZalogowany email={stan.email} rola={stan.rola} poWygasnieciuSesji={poWygasnieciuSesji} />;
+  return <WidokZalogowany email={stan.email} rola={stan.rola} poWygasnieciuSesji={poWygasnieciuSesji} niezapisaneWBuilderze={niezapisaneWBuilderze} moznaPorzucic={moznaPorzucic} />;
 }
 
 // Osobny komponent, bo hook stanu runnera nie moze stac za wczesnymi return w App.
-function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; rola: string; poWygasnieciuSesji: () => void }) {
+function WidokZalogowany({ email, rola, poWygasnieciuSesji, niezapisaneWBuilderze, moznaPorzucic }: { email: string; rola: string; poWygasnieciuSesji: () => void; niezapisaneWBuilderze: RefObject<boolean>; moznaPorzucic: () => boolean }) {
   const { stan: stanRunnera, runnery } = useStanRunnera();
   const projekt = useProjekt(stanRunnera === "offline");
   const { adres, idz, otworzRun, zapomnijRun } = useTrasa();
@@ -246,12 +261,10 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
   const [zKafelka, setZKafelka] = useState<{ nazwa: string }>();
   // Workflow otwarty w Builderze; nalezy do projektu, w ktorym go otwarto.
   const [wBuilderze, setWBuilderze] = useState<{ projekt: string; nazwa: string | null }>();
-  const niezapisaneWBuilderze = useRef(false);
   // Licznik udanych odswiezen katalogu: Builder pobiera po nim skille i waliduje od nowa.
   const [katalog, setKatalog] = useState(0);
   // Licznik zmian z kafelkow: okno uruchomienia pobiera po nim liste workflow.
   const [zmianyWorkflow, setZmianyWorkflow] = useState(0);
-  const moznaPorzucic = () => !niezapisaneWBuilderze.current || window.confirm("Porzucić niezapisane zmiany?");
   // Z niezapisanymi zmianami nie przeladowujemy i nie pytamy (ponawiana walidacja otwieralaby okno w kolko).
   // Ref, nie stan: wolajacy trzymaja stare domkniecia. Po odmontowaniu ref jest false, wiec znowu przeladowanie.
   const [zmienionyZespol, setZmienionyZespol] = useState(false);
@@ -260,7 +273,7 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
       if (niezapisaneWBuilderze.current) setZmienionyZespol(true);
       else window.location.assign("/");
     });
-  }, []);
+  }, [niezapisaneWBuilderze]);
   // Zmiana projektu montuje Builder od nowa, wiec pyta tak jak kafelek.
   const projektWBelce = {
     ...projekt,
@@ -295,7 +308,7 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
       {zmienionyZespol && (
         <div role="alert" className="mb-4 text-fail">
           W innej karcie zmieniono zespół lub konto. Zapis z tej karty jest niemożliwy.{" "}
-          <button type="button" onClick={() => window.location.assign("/")}>
+          <button type="button" onClick={() => przeladujPoZgodzie("/")}>
             Przeładuj i porzuć niezapisane zmiany
           </button>
         </div>

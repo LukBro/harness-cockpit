@@ -55,11 +55,14 @@ function Wiersz({ projektId, nazwa, zapisana, nieznana, naZapis, naNieznany }: P
   const url = `/api/projects/${encodeURIComponent(projektId)}`;
   // Zapis w trakcie sprawdzenia uniewaznia je w calosci.
   const zapisy = useRef(0);
+  // Wpisanego po zapisie lub sprawdzeniu nie nadpisuje odczyt, takze gdy rowna sie `zapisana`.
+  const edytowane = useRef(false);
   const zmieniona = szkic !== zapisana;
   const odczytuje = nieznana && bladOdczytu === null;
 
   async function zapisz() {
     zapisy.current += 1;
+    edytowane.current = false;
     setZapisuje(true);
     setZapisano(false);
     setBlad(null);
@@ -89,7 +92,7 @@ function Wiersz({ projektId, nazwa, zapisana, nieznana, naZapis, naNieznany }: P
       if (!odp.capabilities) throw new Error("Nieczytelna odpowiedź kokpitu.");
       const nowa = Object.hasOwn(odp.capabilities, nazwa) ? odp.capabilities[nazwa] : undefined;
       naZapis(nazwa, nowa);
-      setSzkic((s) => (s === zapisana ? (nowa ?? "") : s));
+      setSzkic((s) => (s === zapisana && !edytowane.current ? (nowa ?? "") : s));
     } catch (e) {
       setBladOdczytu((e as Error).message);
     }
@@ -99,6 +102,7 @@ function Wiersz({ projektId, nazwa, zapisana, nieznana, naZapis, naNieznany }: P
   async function sprawdz() {
     const sprawdzana = zapisana;
     const nr = zapisy.current;
+    edytowane.current = false;
     setSprawdzam(true);
     setZapisano(false);
     setBlad(null);
@@ -123,7 +127,7 @@ function Wiersz({ projektId, nazwa, zapisana, nieznana, naZapis, naNieznany }: P
           return;
         }
         naZapis(nazwa, nowa);
-        setSzkic((s) => (s === sprawdzana ? (nowa ?? "") : s));
+        setSzkic((s) => (s === sprawdzana && !edytowane.current ? (nowa ?? "") : s));
         setBlad("Komenda zmieniła się w pliku projektu — wynik pominięty.");
       } catch (e) {
         if (zapisy.current !== nr) return;
@@ -148,6 +152,7 @@ function Wiersz({ projektId, nazwa, zapisana, nieznana, naZapis, naNieznany }: P
             value={szkic}
             readOnly={zapisuje}
             onChange={(e) => {
+              edytowane.current = true;
               setSzkic(e.target.value);
               setZapisano(false);
               setBlad(null);

@@ -1,7 +1,7 @@
 // Aktywny zespol sesji: przelacznik w belce i przelaczenie, gdy sesja stracila czlonkostwo (HAR-217).
 import { useEffect, useState } from "react";
 import type { TokenCsrf, ZespolUzytkownika } from "../api";
-import { fetchZSesja, ustawToken } from "../Konto";
+import { fetchZSesja, przeladujPoZgodzie, ustawToken } from "../Konto";
 
 // Bez czlonkostwa /api/konto/ja daje 403, wiec token CSRF bierzemy stad.
 export async function pobierzTokenZespolow(): Promise<void> {
@@ -26,7 +26,7 @@ async function przelacz(zespolId: string, cel = "/"): Promise<void> {
     body: JSON.stringify({ zespol_id: zespolId }),
   });
   if (!r.ok) throw new Error(`aktywny: ${r.status}`);
-  window.location.assign(cel);
+  przeladujPoZgodzie(cel);
 }
 
 // Wspolna obietnica (jak odswiezanie w Konto): dwa przebiegi uniewaznialyby sobie token CSRF.
