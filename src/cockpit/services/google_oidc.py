@@ -43,6 +43,15 @@ def _wymagaj_wlaczonego() -> None:
         raise BladLogowaniaGoogle("wylaczone")
 
 
+def _klient() -> httpx.AsyncClient:
+    try:
+        return httpx.AsyncClient(timeout=_TIMEOUT_S)
+    # konstruktor czyta certyfikaty i zmienne proxy: zly SSL_CERT_FILE to OSError,
+    # zly HTTPS_PROXY to ImportError (socks bez socksio), ValueError (schemat) lub InvalidURL
+    except (OSError, ImportError, ValueError, httpx.InvalidURL) as blad:
+        raise BladLogowaniaGoogle("dostawca") from blad
+
+
 async def _json(klient: httpx.AsyncClient, metoda: str, url: str, **kw) -> dict:
     try:
         odp = await klient.request(metoda, url, **kw)
@@ -60,7 +69,8 @@ async def _konfiguracja_dostawcy(klient: httpx.AsyncClient) -> dict:
     baza = settings.google_issuer.rstrip("/")
     dane = await _json(klient, "GET", f"{baza}/.well-known/openid-configuration")
     for pole in ("authorization_endpoint", "token_endpoint", "jwks_uri"):
-        if not isinstance(dane.get(pole), str) or not dane[pole]:
+        # isprintable odrzuca samotne surogaty, ktorych przekierowanie nie zakoduje
+        if not isinstance(dane.get(pole), str) or not dane[pole] or not dane[pole].isprintable():
             raise BladLogowaniaGoogle("dostawca")
     return dane
 
@@ -68,7 +78,7 @@ async def _konfiguracja_dostawcy(klient: httpx.AsyncClient) -> dict:
 async def rozpocznij() -> tuple[str, str]:
     """Zwraca (adres zgody u dostawcy, pamiec do ciasteczka przegladarki)."""
     _wymagaj_wlaczonego()
-    async with httpx.AsyncClient(timeout=_TIMEOUT_S) as klient:
+    async with _klient() as klient:
         dostawca = await _konfiguracja_dostawcy(klient)
     state, nonce, verifier = (secrets.token_urlsafe(32) for _ in range(3))
     parametry = urlencode({
@@ -107,7 +117,7 @@ def sprawdz_powrot(
 async def zakoncz(code: str, verifier: str, nonce: str) -> str:
     """Wymienia kod na ID token, weryfikuje go i zwraca potwierdzony adres."""
     _wymagaj_wlaczonego()
-    async with httpx.AsyncClient(timeout=_TIMEOUT_S) as klient:
+    async with _klient() as klient:
         dostawca = await _konfiguracja_dostawcy(klient)
         odp = await _json(klient, "POST", dostawca["token_endpoint"], data={
             "grant_type": "authorization_code",

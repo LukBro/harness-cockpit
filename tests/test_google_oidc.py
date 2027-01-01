@@ -689,7 +689,8 @@ async def test_adres_niepotwierdzony_przez_google_jest_odrzucony_bez_zadnego_zap
 
 
 @pytest.mark.parametrize(
-    "wada", ["podpis", "iss", "aud", "exp", "nonce", "bez_exp", "bez_nonce"])
+    "wada",
+    ["podpis", "iss", "aud", "exp", "nonce", "bez_iss", "bez_aud", "bez_exp", "bez_nonce"])
 async def test_falszywy_albo_niewazny_token_tozsamosci_nie_loguje_i_nic_nie_zapisuje(
     klient, maker, atrapa, wada
 ):
@@ -732,6 +733,144 @@ async def test_niedostepny_dostawca_daje_komunikat_zamiast_bledu_serwera(klient,
     _ustaw(monkeypatch, "google_issuer", f"http://127.0.0.1:{port}")
 
     _odmowa(await klient.get(START), "dostawca")
+
+
+@pytest.mark.parametrize("pole", ["authorization_endpoint", "token_endpoint", "jwks_uri"])
+async def test_dostawca_bez_jednego_z_wymaganych_adresow_nie_rozpoczyna_logowania(
+    klient, maker, atrapa, pole
+):
+    atrapa.awaria["discovery"] = {k: v for k, v in atrapa._discovery().items() if k != pole}
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(START), "dostawca")
+
+    assert await _stan_bazy(maker) == przed
+
+
+async def test_adres_zgody_ktorego_nie_da_sie_zapisac_daje_komunikat_przy_rozpoczeciu(
+    klient, maker, atrapa
+):
+    atrapa.awaria["discovery"] = {
+        **atrapa._discovery(), "authorization_endpoint": f"{atrapa.url}/authorize\ud800",
+    }
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(START), "dostawca")
+
+    assert await _stan_bazy(maker) == przed
+
+
+async def test_odpowiedz_dostawcy_ktora_nie_jest_obiektem_daje_komunikat_przy_rozpoczeciu(
+    klient, maker, atrapa
+):
+    atrapa.awaria["discovery"] = []
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(START), "dostawca")
+
+    assert await _stan_bazy(maker) == przed
+
+
+@pytest.mark.parametrize(("punkt", "tresc"), [("token", []), ("jwks", []), ("jwks", {"keys": 1})],
+                         ids=["token_lista", "jwks_lista", "klucze_liczba"])
+async def test_odpowiedz_dostawcy_o_zlym_ksztalcie_po_powrocie_daje_komunikat(
+    klient, maker, atrapa, punkt, tresc
+):
+    powrot = await _zgoda(await _start(klient))
+    atrapa.awaria[punkt] = tresc
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(powrot), "dostawca")
+
+    assert await _stan_bazy(maker) == przed
+
+
+async def test_brak_pliku_certyfikatow_serwera_daje_komunikat_przy_rozpoczeciu(
+    klient, maker, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "nie-ma.pem"))
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(START), "dostawca")
+
+    assert await _stan_bazy(maker) == przed
+
+
+async def test_brak_pliku_certyfikatow_serwera_daje_komunikat_po_powrocie(
+    klient, maker, atrapa, monkeypatch, tmp_path
+):
+    powrot = await _zgoda(await _start(klient))
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "nie-ma.pem"))
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(powrot), "dostawca")
+
+    assert atrapa.wywolania.count("token") == 0
+    assert await _stan_bazy(maker) == przed
+
+
+# brak obslugi socks, nieznany schemat, port nie bedacy liczba: kazdy pada innym wyjatkiem httpx
+ZLE_PROXY = ["socks5://127.0.0.1:1080", "ftp://p:1", "http://p:abc"]
+
+
+@pytest.mark.parametrize("proxy", ZLE_PROXY, ids=["socks", "ftp", "zly_port"])
+async def test_zle_ustawiony_serwer_posredniczacy_daje_komunikat_przy_rozpoczeciu(
+    klient, maker, monkeypatch, proxy
+):
+    monkeypatch.setenv("HTTPS_PROXY", proxy)
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(START), "dostawca")
+
+    assert await _stan_bazy(maker) == przed
+
+
+@pytest.mark.parametrize("proxy", ZLE_PROXY, ids=["socks", "ftp", "zly_port"])
+async def test_zle_ustawiony_serwer_posredniczacy_daje_komunikat_po_powrocie(
+    klient, maker, atrapa, monkeypatch, proxy
+):
+    powrot = await _zgoda(await _start(klient))
+    monkeypatch.setenv("HTTPS_PROXY", proxy)
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(powrot), "dostawca")
+
+    assert atrapa.wywolania.count("token") == 0
+    assert await _stan_bazy(maker) == przed
+
+
+async def test_blad_dostawcy_inny_niz_rezygnacja_nie_loguje_mimo_waznego_kodu(
+    klient, maker, atrapa
+):
+    powrot = await _zgoda(await _start(klient))
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(f"{powrot}&error=server_error"), "dostawca")
+
+    assert atrapa.wywolania.count("token") == 0
+    assert await _stan_bazy(maker) == przed
+
+
+async def test_powrot_bez_kodu_jest_odrzucony_bez_pytania_dostawcy(klient, maker, atrapa):
+    adres = urlsplit(await _zgoda(await _start(klient)))
+    (state,) = parse_qs(adres.query)["state"]
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(f"{adres.path}?{urlencode({'state': state})}"), "dostawca")
+
+    assert atrapa.wywolania.count("token") == 0
+    assert await _stan_bazy(maker) == przed
+
+
+async def test_adres_ze_znakiem_ktorego_baza_nie_przyjmie_jest_odrzucony_bez_zapisu(
+    klient, maker, atrapa
+):
+    atrapa.email = "jan\x00@przyklad.pl"
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await _przez_google(klient), "token")
+
+    assert await _stan_bazy(maker) == przed
 
 
 async def test_rezygnacja_u_dostawcy_wraca_z_komunikatem_bez_sesji(klient, maker, atrapa):
@@ -796,6 +935,20 @@ async def test_zepsute_ciasteczko_rozpoczetego_logowania_to_blad_stanu_a_nie_awa
 
     _odmowa(odp, "stan")
     assert atrapa.wywolania.count("token") == 0
+
+
+@pytest.mark.parametrize("zapytanie", ["code=x", "code=x&state="], ids=["bez_state", "pusty_state"])
+async def test_ciasteczko_z_pustym_state_nie_przepuszcza_powrotu_bez_state(
+    klient, maker, atrapa, zapytanie
+):
+    przed = await _stan_bazy(maker)
+
+    odp = await klient.get(f"{CALLBACK}?{zapytanie}",
+                           headers={"Cookie": "cockpit_google=.nonce.verifier"})
+
+    _odmowa(odp, "stan")
+    assert atrapa.wywolania.count("token") == 0
+    assert await _stan_bazy(maker) == przed
 
 
 async def test_powrotnego_linku_nie_da_sie_uzyc_drugi_raz(klient, maker):
@@ -949,6 +1102,38 @@ async def test_sesja_uniewazniona_w_miedzyczasie_nie_ustawi_hasla(klient, maker)
         await s.commit()
 
     assert (await _konto_po_adresie(maker)).haslo_skrot == konta.BRAK_HASLA
+
+
+async def test_sesja_innego_uzytkownika_nie_ustawi_hasla_na_cudzym_koncie(klient, maker):
+    await _przez_google(klient)
+    jan = await _konto_po_adresie(maker)
+    sesja_ewy = await _nowa_sesja(maker, await _rejestruj(maker, EWA))
+    przed = await _stan_bazy(maker)
+
+    async with maker() as s:
+        with pytest.raises(BrakDostepu):
+            await konta.dodaj_haslo(s, jan.id, NOWE_HASLO, sesja_ewy)
+        await s.commit()
+
+    assert (await _konto_po_adresie(maker)).haslo_skrot == konta.BRAK_HASLA
+    assert await _stan_bazy(maker) == przed
+
+
+async def test_wygasla_sesja_nie_ustawi_hasla(klient, maker):
+    identyfikator = _sesja_z_odpowiedzi(await _przez_google(klient))
+    user = await _konto_po_adresie(maker)
+    async with maker() as s:
+        await s.execute(update(Sesja).values(wygasa_at=sesje.teraz() - timedelta(seconds=1)))
+        await s.commit()
+    przed = await _stan_bazy(maker)
+
+    async with maker() as s:
+        with pytest.raises(BrakDostepu):
+            await konta.dodaj_haslo(s, user.id, NOWE_HASLO, identyfikator)
+        await s.commit()
+
+    assert (await _konto_po_adresie(maker)).haslo_skrot == konta.BRAK_HASLA
+    assert await _stan_bazy(maker) == przed
 
 
 async def test_profil_konta_z_haslem_mowi_ze_ma_haslo(klient, maker):

@@ -33,8 +33,9 @@ class AtrapaOidc:
     def __init__(self) -> None:
         self.email: object = "jan@przyklad.pl"
         self.email_verified: object = True
-        self.wada: str | None = None      # podpis, iss, aud, exp, nonce, bez_exp, bez_nonce
-        self.awaria: dict[str, str] = {}  # punkt -> "500" | "nie_json" | "pusty_json" | "zerwij"
+        self.wada: str | None = None      # podpis, iss, aud, exp, nonce, bez_iss, bez_aud, bez_exp, bez_nonce
+        # punkt -> "500" | "nie_json" | "pusty_json" | "zerwij"; lista albo slownik = tresc JSON 200
+        self.awaria: dict[str, str | list | dict] = {}
         self.odmowa = False
         # e2e: adres kokpitu znany dopiero po starcie; przegladarka wraca tutaj zamiast na redirect_uri
         self.adres_dla_przegladarki: str | None = None
@@ -87,6 +88,8 @@ class AtrapaOidc:
             dane["iat"], dane["exp"] = teraz - 7200, teraz - 3600   # daleko poza luzem zegara
         elif self.wada == "nonce":
             dane["nonce"] = "nonce-z-innego-logowania"
+        elif self.wada in ("bez_iss", "bez_aud"):
+            del dane[self.wada.removeprefix("bez_")]
         elif self.wada == "bez_exp":
             del dane["exp"]
         elif self.wada == "bez_nonce":
@@ -112,14 +115,16 @@ def _handler(atrapa: AtrapaOidc) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(tresc)
 
-        def _json(self, dane: dict, status: int = 200) -> None:
+        def _json(self, dane: dict | list, status: int = 200) -> None:
             self._odpowiedz(status, json.dumps(dane).encode())
 
         def _zepsuty(self, punkt: str) -> bool:
             tryb = atrapa.awaria.get(punkt)
             if tryb is None:
                 return False
-            if tryb == "500":
+            if isinstance(tryb, (list, dict)):
+                self._json(tryb)
+            elif tryb == "500":
                 self._json({"error": "server_error"}, 500)
             elif tryb == "nie_json":
                 self._odpowiedz(200, b"<html>przerwa techniczna</html>", "text/html")
