@@ -1,4 +1,4 @@
-"""Ustawienia → Runnery: token pokazany raz, lista i odwolanie (HAR-127).
+"""Ustawienia → Tokeny: token pokazany raz, lista i odwolanie (HAR-127).
 
 Selektory wg kontraktu UI: sekcja "Tokeny runnerów" (aria-label; panel "Runnery" to co innego),
 pola "Nazwa", "Ważny do", "Token", przyciski "Wygeneruj token", "Kopiuj", "Zamknij", "Odwołaj".
@@ -20,6 +20,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from procesy import uruchom_i_zbierz
+from test_zespol import _otworz_zakladke
 
 pytestmark = [pytest.mark.e2e, pytest.mark.baza]
 
@@ -60,8 +61,9 @@ def _heartbeat(adres: str, token: str) -> int:
 
 def _sekcja(strona: Page) -> Locator:
     strona.get_by_role("button", name="Ustawienia", exact=True).click()
+    _otworz_zakladke(strona, "Tokeny")
     sekcja = strona.get_by_label("Tokeny runnerów", exact=True)
-    expect(sekcja.get_by_role("heading", name="Runnery", exact=True)).to_be_visible(timeout=LIMIT_MS)
+    expect(sekcja).to_be_visible(timeout=LIMIT_MS)
     return sekcja
 
 

@@ -85,13 +85,13 @@ export function PrzelacznikZespolu({ moznaPorzucic }: { moznaPorzucic: () => boo
   const proponowany = zespoly.find((z) => z.id === zLinku && !z.aktywny);
   return (
     <>
-      <label className="flex min-w-0 items-center gap-2.5">
+      <label className="flex min-w-0 items-center gap-2.5 whitespace-nowrap max-md:flex-1">
         Zespół{" "}
         <select
           value={zespoly.find((z) => z.aktywny)?.id ?? ""}
           disabled={zajety}
           onChange={(e) => wybierz(e.target.value)}
-          className="min-w-0 rounded-control border border-solid border-control-line bg-control-bg px-[13px] py-2 font-sans text-[14px] font-medium text-ink"
+          className="min-w-0 flex-1 rounded-control border border-solid border-control-line bg-control-bg px-[13px] py-2 font-sans text-[14px] font-medium text-ink"
         >
           {zespoly.map((z) => (
             <option key={z.id} value={z.id}>
