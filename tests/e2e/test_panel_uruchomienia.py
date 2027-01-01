@@ -17,6 +17,7 @@ import httpx
 import pytest
 from playwright.sync_api import expect
 
+from procesy import uruchom_i_zbierz
 from test_wybor_ticketu import (
     LIMIT_SONDY_MS,
     NAZWA_DRUGIEGO_PROJEKTU,
@@ -49,6 +50,7 @@ B = "przeglad"
 Z_LISTY = "z-listy"
 BEZ_LISTY = "bez-listy"
 JEDEN = "jeden-agent"
+SAMA_LISTA = "sama-lista"   # zadnego agenta poza krokiem z listy
 WORKFLOWY = {
     A: "  plan: {skill: autor, fanout: 3, approval: true}\n"
        "  testy: {system: check, capability: test_full, needs: [plan]}\n"
@@ -67,6 +69,9 @@ WORKFLOWY = {
                '  c: {skill: autor, needs: [a], foreach: "plan.json#x"}\n'
                "  d: {skill: autor, needs: [c]}\n",
     JEDEN: "  sam: {skill: autor}\n",
+    SAMA_LISTA: "  diff: {system: diff}\n"
+                "  mutanty: {system: check, capability: mutate_diff, needs: [diff]}\n"
+                '  zabij: {skill: autor, needs: [mutanty], foreach: "mutanty.json#przezyle"}\n',
 }
 SKILLE = {
     "autor": "",
@@ -77,6 +82,9 @@ SKILLE = {
 # (kroki, procesy, pominiete, zatwierdzenia) presetu standardowego
 LICZBY_A = (4, 7, 1, 2)
 LICZBY_B = (2, 5, 3, 0)
+ZDANIE_O_ZRODLE = ("Liczby z zapisanego pliku; run startuje z ostatniego commita, "
+                   "więc niezacommitowane zmiany workflow nie wejdą.")
+ZALEZY_OD_LISTY = "Uruchom agentów (liczba zależy od listy)"
 ETYKIETY = ("kroków do wykonania", "procesów agentów", "kroki pominięte", "zatwierdzenia")
 POMINIETE_A = "Pominięte: testy — brak capability test_full"
 
@@ -101,7 +109,8 @@ def _repo(katalog: Path) -> Path:
         plik.write_text(
             f"---\nid: {nazwa}\nname: {nazwa}\nrole: author\n{pola}---\nBrief.\n", encoding="utf-8")
     (katalog / ".cockpit" / "workflows").mkdir()
-    (katalog / ".cockpit" / "project.yaml").write_text("capabilities:\n  smoke: git --version\n")
+    (katalog / ".cockpit" / "project.yaml").write_text(
+        "capabilities:\n  smoke: git --version\n  mutate_diff: git --version\n")
     for nazwa, kroki in WORKFLOWY.items():
         (katalog / ".cockpit" / "workflows" / f"{nazwa}.yaml").write_text(
             f"name: {nazwa}\nsteps:\n{kroki}", encoding="utf-8")
@@ -126,7 +135,8 @@ def panel(zalogowana_strona, adres_kokpitu, token_runnera, dane_wlasciciela, tmp
         _odswiez_katalog(adres_kokpitu, dane_wlasciciela)
         page.reload()
         yield SimpleNamespace(
-            page=page, adres=adres_kokpitu, projekt=projekt, drugie=drugie, polecenia=polecenia)
+            page=page, adres=adres_kokpitu, projekt=projekt, repo=repo, drugie=drugie,
+            polecenia=polecenia)
 
 
 # --------------------------------------------------------------------------- pomocnicze
@@ -150,7 +160,8 @@ def _bez_zadnych_liczb(page) -> None:
     expect(page.locator("section[aria-label='Co się stanie'] dd").filter(
         has_text=re.compile(r"\d"))).to_have_count(0)
     expect(page.get_by_role("button", name=PRZYCISK_Z_LICZBA)).to_have_count(0)
-    expect(_przycisk_uruchom(page)).to_be_visible()
+    expect(_przycisk(page, "Uruchom")).to_be_visible()
+    expect(page.get_by_text(ZDANIE_O_ZRODLE)).to_have_count(0)    # nie ma liczb, nie ma opisu liczb
 
 
 def _przycisk(page, nazwa: str):
@@ -236,8 +247,50 @@ def test_workflow_ktory_nie_uruchomi_zadnego_agenta_pokazuje_zero_ostrzezenie_i_
     assert ostrzezenia
     for ostrzezenie in ostrzezenia:
         expect(page.get_by_text(ostrzezenie)).to_be_visible()
-    expect(_przycisk_uruchom(page)).to_be_visible()
+    assert _standardowy(panel, BEZ_LISTY)["foreach"] == []
+    expect(_przycisk(page, "Uruchom")).to_be_visible()
     expect(page.get_by_role("button", name=PRZYCISK_Z_LICZBA)).to_have_count(0)
+
+
+def test_gdy_ruszyc_moga_tylko_agenci_z_listy_panel_i_przycisk_mowia_ze_liczba_zalezy_od_listy(
+    panel,
+):
+    page = panel.page
+
+    _wybierz_z_ticketem(page, SAMA_LISTA)
+
+    api = _standardowy(panel, SAMA_LISTA)
+    assert (api["procesy"], api["foreach"]) == (0, ["zabij"])
+    expect(_wartosc(page, "procesów agentów")).to_have_text(
+        "liczba zależy od listy", timeout=LIMIT_MS)
+    expect(_przycisk(page, ZALEZY_OD_LISTY)).to_be_enabled()
+    expect(_przycisk(page, "Uruchom")).to_have_count(0)
+
+
+def test_panel_uprzedza_ze_liczby_pochodza_z_pliku_a_run_startuje_z_ostatniego_commita(panel):
+    page = panel.page
+    sciezka = f".cockpit/workflows/{JEDEN}.yaml"
+    (panel.repo / sciezka).write_text(
+        f"name: {JEDEN}\nsteps:\n  sam: {{skill: autor, fanout: 3}}\n", encoding="utf-8")
+
+    _wybierz_z_ticketem(page, JEDEN)
+
+    # panel i API licza z kopii roboczej, a w commicie, z ktorego ruszy run, jest jeden agent
+    assert _standardowy(panel, JEDEN)["procesy"] == 3
+    z_commita = uruchom_i_zbierz(["git", "-C", str(panel.repo), "show", f"HEAD:{sciezka}"],
+                                 capture_output=True, text=True, timeout=30)
+    assert z_commita.returncode == 0, z_commita.stderr
+    assert WORKFLOWY[JEDEN] in z_commita.stdout and "fanout" not in z_commita.stdout
+    expect(_wartosc(page, "procesów agentów")).to_have_text("3", timeout=LIMIT_MS)
+    expect(_przycisk(page, "Uruchom 3 agentów")).to_be_enabled()
+    zdanie = _co_sie_stanie(page).get_by_text(ZDANIE_O_ZRODLE, exact=True)
+    expect(zdanie).to_be_visible()
+    expect(_co_sie_stanie(page).locator("dd").get_by_text(ZDANIE_O_ZRODLE)).to_have_count(0)
+
+    page.set_viewport_size({"width": 390, "height": 844})
+
+    expect(zdanie).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
 
 
 def test_przy_krokach_z_listy_panel_i_przycisk_mowia_co_najmniej(panel):

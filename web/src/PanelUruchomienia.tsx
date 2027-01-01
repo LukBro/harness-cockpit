@@ -169,10 +169,13 @@ export function PanelUruchomienia({
   const preset = usePreset(projektId, opisywany, offline, idz !== undefined, zmianyWorkflow, katalog);
   const dane = preset.dane;
   const coNajmniej = dane && dane.foreach.length > 0 ? "co najmniej " : "";
-  const napisStartu =
-    zProjektem && !niegotowe && dane && dane.procesy > 0
-      ? `Uruchom ${coNajmniej}${dane.procesy} ${dane.procesy === 1 ? "agenta" : "agentów"}`
-      : "Uruchom";
+  // Zero procesow przy krokach z listy to nie "zero agentow": liczbe da dopiero lista.
+  const tylkoZListy = dane !== null && dane.foreach.length > 0 && dane.procesy === 0;
+  let napisStartu = "Uruchom";
+  if (zProjektem && !niegotowe && dane) {
+    if (tylkoZListy) napisStartu = "Uruchom agentów (liczba zależy od listy)";
+    else if (dane.procesy > 0) napisStartu = `Uruchom ${coNajmniej}${dane.procesy} ${dane.procesy === 1 ? "agenta" : "agentów"}`;
+  }
 
   async function wyslijStart(potwierdz: boolean) {
     setUruchamiam(true);
@@ -301,12 +304,15 @@ export function PanelUruchomienia({
             ) : dane === null ? (
               <p className="m-0 text-muted">Ładowanie liczb…</p>
             ) : (
-              <dl className="m-0">
-                <Wiersz nazwa="kroków do wykonania" wartosc={dane.kroki} />
-                <Wiersz nazwa="procesów agentów" wartosc={`${coNajmniej}${dane.procesy}`} wyroznienie="font-semibold" />
-                <Wiersz nazwa="kroki pominięte" wartosc={dane.pominiete.length} wyroznienie={dane.pominiete.length > 0 ? "text-wait" : ""} />
-                <Wiersz nazwa="zatwierdzenia" wartosc={dane.zatwierdzenia} />
-              </dl>
+              <>
+                <dl className="m-0">
+                  <Wiersz nazwa="kroków do wykonania" wartosc={dane.kroki} />
+                  <Wiersz nazwa="procesów agentów" wartosc={tylkoZListy ? "liczba zależy od listy" : `${coNajmniej}${dane.procesy}`} wyroznienie="text-right font-semibold" />
+                  <Wiersz nazwa="kroki pominięte" wartosc={dane.pominiete.length} wyroznienie={dane.pominiete.length > 0 ? "text-wait" : ""} />
+                  <Wiersz nazwa="zatwierdzenia" wartosc={dane.zatwierdzenia} />
+                </dl>
+                <p className="m-0 mt-2 text-muted">Liczby z zapisanego pliku; run startuje z ostatniego commita, więc niezacommitowane zmiany workflow nie wejdą.</p>
+              </>
             )}
           </section>
         )}
