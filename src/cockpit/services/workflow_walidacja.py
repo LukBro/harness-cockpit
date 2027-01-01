@@ -104,7 +104,9 @@ def kaskada_pominiec(
                 continue
             wpis = (PowodPominiecia.brak_wejscia,
                     f"brak wejścia: {artefakt} z kroku {producenci[0]}")
-            if not z_presetu.intersection(producenci):
+            # samo zrodlo `foreach`: wylaczony presetem to utrata takze bez capability
+            zrodla = z_presetu if artefakt in consumes else z_presetu.union(wylaczone)
+            if not zrodla.intersection(producenci):
                 if artefakt not in consumes:
                     continue    # samo zrodlo `foreach` liczy sie tylko przy presecie
                 return wpis, False

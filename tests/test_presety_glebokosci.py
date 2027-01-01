@@ -212,6 +212,22 @@ def test_zatwierdzenie_nie_obchodzi_pominiecia_z_innego_powodu_niz_preset(
     assert "c" not in plan.do_startu
 
 
+def test_zatwierdzenie_wypada_gdy_wynik_mial_dac_wylaczony_autor_ktoremu_brak_tez_komendy(
+    tmp_path,
+):
+    # wymagany wynik (nie sama lista) utracony takze bez presetu: zatwierdzenie tego nie obchodzi
+    workflow, rejestr = _graf(
+        tmp_path,
+        [K("a", extra=", optional: true"), K("c", ("a",), extra=", approval: true")],
+        {"a": {"produces": ["a.md"], "needs": ["deploy"]}, "c": {"consumes": ["a.md"]}},
+    )
+
+    plan = nastepne(workflow, rejestr, set(), {}, wylaczone=frozenset({"a"}))
+
+    assert {k: p.value for k, p in plan.powody.items()} == {"a": WYLACZONY, "c": "brak_wejscia"}
+    assert plan.do_startu == []
+
+
 @pytest.mark.parametrize("o_extra", [", optional: true", ""], ids=["wylaczony", "w_kaskadzie"])
 def test_krok_za_pominietym_presetem_czeka_na_jego_zaleznosci_wiec_nie_wyprzedza_zatwierdzenia(
     tmp_path, o_extra,
@@ -538,6 +554,79 @@ async def test_podsumowanie_szybkiego_nie_liczy_kroku_z_lista_od_pominietego_aut
     presety = await _podsumowanie(swiat, _lista_od_opcjonalnego(""), SKILLE_LISTY)
 
     assert (presety["szybki"]["kroki"], presety["szybki"]["foreach"]) == (0, [])
+
+
+# autor listy wymaga komendy `testy`, ktorej projekt (PROJEKT_YAML) nie ma
+SKILLE_LISTY_BEZ_KOMENDY = {
+    "planista": {"produces": ("plan.json",), "needs": ("testy",)}, "robotnik": {}}
+
+
+def _jako_listy(skille: dict) -> dict:
+    return {n: {pole: list(w) for pole, w in opcje.items()} for n, opcje in skille.items()}
+
+
+async def test_w_szybkim_krok_z_lista_wypada_gdy_wylaczonemu_autorowi_brak_tez_komendy_projektu(
+    tmp_path,
+):
+    s = swiat_runu(
+        tmp_path, [], tresc=_lista_od_opcjonalnego(""), project=PROJEKT_YAML,
+        skille_dodatkowe=_jako_listy(SKILLE_LISTY_BEZ_KOMENDY))
+    agent = Szpieg()
+
+    zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, "szybki"))
+
+    assert {z["step_id"]: z["text"].split(":")[0]
+            for z in zdarzenia if z["kind"] == "step_skipped"} == {
+        "a": WYLACZONY, "c": "brak_wejscia"}
+    assert "step_failed" not in rodzaje(zdarzenia)
+    assert agent.wywolania == []
+    assert not (s.katalog_runu / "c").exists()
+
+
+async def test_podsumowanie_szybkiego_nie_liczy_kroku_z_lista_gdy_autorowi_brak_tez_komendy(
+    swiat, wyslane,
+):
+    presety = await _podsumowanie(swiat, _lista_od_opcjonalnego(""), SKILLE_LISTY_BEZ_KOMENDY)
+
+    assert (presety["szybki"]["kroki"], presety["szybki"]["foreach"]) == (0, [])
+
+
+# kontrola: wczesniejszy autor `a` daje te sama liste, wiec pominiecie `b` niczego nie odbiera
+LISTA_Z_DWOCH_AUTOROW = (
+    "name: w\nsteps:\n"
+    "  a: {skill: planista}\n"
+    "  b: {skill: poprawiacz, needs: [a], optional: true}\n"
+    '  c: {skill: robotnik, needs: [b], foreach: "plan.json#x"}\n')
+SKILLE_DWOCH_AUTOROW = {
+    "planista": {"produces": ("plan.json",)},
+    "poprawiacz": {"produces": ("plan.json",), "needs": ("testy",)},
+    "robotnik": {},
+}
+
+
+async def test_w_szybkim_krok_z_lista_rusza_gdy_daje_ja_tez_wczesniejszy_niepominiety_autor(
+    tmp_path,
+):
+    s = swiat_runu(
+        tmp_path, [], tresc=LISTA_Z_DWOCH_AUTOROW, project=PROJEKT_YAML,
+        skille_dodatkowe=_jako_listy(SKILLE_DWOCH_AUTOROW))
+    agent = PisarzListy()
+
+    zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, "szybki"))
+
+    assert [z["step_id"] for z in zdarzenia if z["kind"] == "step_skipped"] == ["b"]
+    assert "step_failed" not in rodzaje(zdarzenia)
+    warianty = [w.spec for w in agent.wywolania if w.spec.step_id == "c"]
+    elementy = {v.agent_id: json.loads((s.worktree / v.wejscia[-1]).read_text()) for v in warianty}
+    assert elementy == {"a1": "p1", "a2": "p2", "a3": "p3"}
+
+
+async def test_podsumowanie_szybkiego_liczy_krok_z_lista_od_wczesniejszego_niepominietego_autora(
+    swiat, wyslane,
+):
+    presety = await _podsumowanie(swiat, LISTA_Z_DWOCH_AUTOROW, SKILLE_DWOCH_AUTOROW)
+
+    assert (presety["szybki"]["kroki"], presety["szybki"]["foreach"]) == (2, ["c"])
 
 
 # --- wznowienie runu ------------------------------------------------------------------
