@@ -259,9 +259,9 @@ export function SekcjaZespolu({ rola, email, moznaPorzucic }: { rola: string; em
                 const edytowalna = moze(c.rola);
                 return (
                   <tr role="row" key={c.user_id} className={`${WIERSZ} last:border-b-0`}>
-                    <td role="cell" className={cn(KOMORKA, "max-md:min-w-0 max-md:text-[15px] font-medium [overflow-wrap:anywhere]", edytowalna ? "max-md:basis-full" : "max-md:flex-1")}>
+                    <td role="cell" className={cn(KOMORKA, "max-md:min-w-0 max-md:text-[15px] font-medium [overflow-wrap:anywhere]", edytowalna ? "max-md:basis-full" : "max-md:flex-1", ja && edytowalna && "max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-2")}>
                       {c.email}
-                      {ja && edytowalna && <span className={cn(ZNACZNIK, "ml-2 md:hidden")}>to Ty</span>}
+                      {ja && edytowalna && <span className={cn(ZNACZNIK, "md:hidden")}>to Ty</span>}
                     </td>
                     <td role="cell" className={cn(KOMORKA, edytowalna && "max-md:min-w-0 max-md:flex-1")}>
                       {edytowalna ? (
@@ -323,7 +323,7 @@ export function SekcjaZespolu({ rola, email, moznaPorzucic }: { rola: string; em
           <div className="mt-6 mb-[22px] max-md:mt-0 max-md:mb-3.5 max-md:rounded-[12px] max-md:border max-md:border-solid max-md:border-line max-md:bg-panel max-md:p-4">
             <h3 className="m-0 text-[15px] font-semibold md:text-[16px]">Zaproś do zespołu</h3>
             <p className="mt-1 mb-3.5 text-muted">Link jest jednorazowy i wygasa po 7 dniach. Przyjmie go wyłącznie konto o tym adresie.</p>
-            <form aria-label="Zaproś do zespołu" onSubmit={zapros} className={cn(FORMULARZ, "md:gap-2.5 md:[&_:is(input,select,button)]:h-[39px]")}>
+            <form aria-label="Zaproś do zespołu" onSubmit={zapros} className={cn(FORMULARZ, "md:gap-2.5 md:[&_:is(input,select,button)]:h-[39px] md:[&_button]:py-0")}>
               <label className={`${POLE} md:flex-1`}>
                 <span className="md:sr-only">Adres e-mail</span>
                 <input className="min-w-0 md:flex-1" type="email" placeholder="adres e-mail" value={adresat} onChange={(e) => setAdresat(e.target.value)} required maxLength={320} />

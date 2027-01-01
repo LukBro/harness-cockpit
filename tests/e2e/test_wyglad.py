@@ -715,6 +715,15 @@ def test_na_szerokim_ekranie_pola_listy_i_przycisk_w_formularzu_maja_rowna_wysok
     assert len(wysokosci) == 3, wysokosci
     assert max(h for _, h in wysokosci) - min(h for _, h in wysokosci) <= 1, wysokosci
 
+    # stala wysokosc z nietknietym paddingiem zsuwa napis ponizej srodka przycisku
+    przesuniecie = korzen.get_by_role("button").evaluate("""b => {
+        const r = document.createRange();
+        r.selectNodeContents(b);
+        const t = r.getBoundingClientRect(), p = b.getBoundingClientRect();
+        return (t.top + t.bottom) / 2 - (p.top + p.bottom) / 2;
+    }""")
+    assert abs(przesuniecie) <= 1, f"napis {przesuniecie} px od srodka przycisku"
+
 
 def test_na_szerokim_ekranie_karty_runnerow_dzieli_odstep_z_planszy(zalogowana_strona, adres_kokpitu):
     page = zalogowana_strona

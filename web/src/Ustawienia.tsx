@@ -173,7 +173,7 @@ function SekcjaRunnerow({ rola }: { rola: string }) {
       <Naglowek tytul="Tokeny runnerów" zdanie="Token łączy runnera z zespołem. Pokazujemy go raz." />
       <div className={KARTA}>
         {moze && (
-          <form onSubmit={wygeneruj} className={cn(FORMULARZ, "md:[&_:is(input,button)]:h-9")}>
+          <form onSubmit={wygeneruj} className={cn(FORMULARZ, "md:[&_:is(input,button)]:h-9 md:[&_button]:py-0")}>
             <label className={POLE}>
               Nazwa <input placeholder="np. laptop domowy" value={nazwa} onChange={(e) => setNazwa(e.target.value)} required maxLength={200} />
             </label>
