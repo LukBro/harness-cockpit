@@ -64,6 +64,7 @@ export function Workflowy({
   offline,
   uruchom,
   otworzBuilder,
+  nowyWorkflow,
   runnery,
   projekty,
   idz,
@@ -73,6 +74,7 @@ export function Workflowy({
   offline: boolean;
   uruchom: (nazwa: string) => void;
   otworzBuilder: (nazwa: string) => void;
+  nowyWorkflow: () => void;
   runnery: RunnerZespolu[] | null;
   projekty: StanProjektu["projekty"];
   // Brak = widok ukryty: stanu pustego nie renderujemy.
@@ -150,6 +152,9 @@ export function Workflowy({
   return (
     <section aria-label="Lista workflow" className="mb-6 max-w-[720px]">
       <ImportWorkflowu key={projektId} projektId={projektId} wylaczony={offline || projektId === ""} odswiez={odswiez} />
+      <Przycisk className="mb-4 ml-2" disabled={offline || projektId === ""} onClick={nowyWorkflow}>
+        Nowy workflow
+      </Przycisk>
       {tresc()}
     </section>
   );
