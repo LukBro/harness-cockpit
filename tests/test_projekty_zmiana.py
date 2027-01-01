@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +31,14 @@ from cockpit.db.models import Base, Project, RolaWZespole, Run
 from runner import operacje
 from sesja_testowa import zaloguj_klienta, zaloz_czlonka, zaloz_runnera, zaloz_wlasciciela
 from test_dostep import LIMIT_S, _czeka_na_blokade_wiersza, maker_pg, tylko_postgres
+from test_projekt import (
+    LIMIT_POWTORZONEGO_KLUCZA_S,
+    TICKETS_ZE_SCALENIEM,
+    bomba_odwolan,
+    bomba_z_kluczem_w_kluczu,
+    bomba_z_powtorzonym_kluczem,
+    bomba_ze_scaleniem,
+)
 
 KOMUNIKAT_OFFLINE = "runner offline — tryb tylko do odczytu"
 KOMUNIKAT_PROJEKT_NIEZNANY = "projekt nieznany"
@@ -796,13 +806,10 @@ _OGROMNY_KLUCZ = f"  ? {LICZBA_NIE_DO_ZAPISANIA}\n  : x\n"
 
 # Wejscia, ktore wywracaja dopiero przetwarzanie sparsowanej tresci; wspolne dla PATCH i GET.
 ZLE_STRUKTURY = [
-    pytest.param("--- &r\ntickets: *r\n", KOMUNIKAT_ZA_GLEBOKO, id="alias_calego_pliku"),
     pytest.param("x: !!omap [{a: 1}, {a: 2}]\n", KOMUNIKAT_NIEPOPRAWNA_WARTOSC,
                  id="powtorzony_klucz_w_omap"),
     pytest.param("capabilities:\n" + _OGROMNY_KLUCZ, KOMUNIKAT_NIEPOPRAWNA_WARTOSC,
                  id="ogromny_klucz_w_capabilities"),
-    pytest.param("tickets:\n" + _OGROMNY_KLUCZ, KOMUNIKAT_NIEPOPRAWNA_WARTOSC,
-                 id="ogromny_klucz_w_tickets"),
 ]
 
 
@@ -1460,16 +1467,199 @@ async def test_usuniecie_pliku_projektu_wysyla_runnerowi_projektu_delete_file_ze
         runner_id, "delete_file", {"sciezka": "/repo/.cockpit/skills/x/SKILL.md"})]
 
 
-# --- HAR-280: plik, ktory odwoluje sie sam do siebie -------------------------------------------
+# =================================================================================
+# HAR-286: kokpit nie rozwija `tickets`, a komendy ze scalenia `<<` nie da sie usunac
+# =================================================================================
 
-async def test_plik_projektu_odwolujacy_sie_do_siebie_to_422_i_zostaje_bez_zmian(swiat):
-    tresc = "&r {capabilities: {test: ls}, tickets: {x: *r}}\n"
+@pytest.mark.parametrize(("tresc", "po_zmianie", "komendy"), [
+    ("&r {capabilities: {test: ls}, tickets: {x: *r}}\n",
+     "&r {capabilities: {test: pytest}, tickets: {x: *r}}\n", {"test": "ls"}),
+    ("--- &r\ntickets: *r\n", "&r\ntickets: *r\ncapabilities:\n  test: pytest\n", {}),
+], ids=["odwolanie_w_tickets", "tickets_to_caly_plik"])
+async def test_plik_odwolujacy_sie_do_siebie_w_tickets_daje_odczytac_i_zmienic_komendy(
+    swiat, tresc, po_zmianie, komendy,
+):
     _zapisz(swiat.plik, tresc)
     klient = await swiat.zalogowany(swiat.wlasciciel_a)
 
-    odp = await _patch(swiat, klient, {"test": "pytest"})
+    odczyt = await _get(swiat, klient)
+    zmiana = await _patch(swiat, klient, {"test": "pytest"})
 
-    assert odp.status_code == 422
-    assert odp.json() == {"detail": KOMUNIKAT_ZA_GLEBOKO}
+    assert (odczyt.status_code, odczyt.json().get("capabilities")) == (200, komendy), odczyt.text
+    assert zmiana.status_code == 200, zmiana.text
+    assert _tekst(swiat.plik) == po_zmianie
+
+
+async def test_ogromna_liczba_jako_klucz_w_tickets_nie_blokuje_odczytu_ani_zmiany_komend(swiat):
+    _zapisz(swiat.plik, "tickets:\n" + _OGROMNY_KLUCZ)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odczyt = await _get(swiat, klient)
+    zmiana = await _patch(swiat, klient, {"test": "pytest"})
+
+    assert (odczyt.status_code, odczyt.json().get("capabilities")) == (200, {}), odczyt.text
+    assert zmiana.status_code == 200, zmiana.text
+    assert _tekst(swiat.plik).endswith("capabilities:\n  test: pytest\n")
+
+
+LIMIT_PLIKU_Z_ODWOLANIAMI_S = 2   # bez rozwijania to ulamek sekundy; rozwijanie trwa ponad 4 s
+
+
+@pytest.mark.parametrize("operacja", ["odczyt", "zmiana"])
+async def test_komendy_z_pliku_z_ogromnymi_odwolaniami_w_tickets_sa_obslugiwane_od_razu(
+    swiat, operacja,
+):
+    tresc = bomba_odwolan("listy") + "capabilities:\n  test: pytest\n"
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    start = time.monotonic()
+    odp = await (_get(swiat, klient) if operacja == "odczyt"
+                 else _patch(swiat, klient, {"lint": "ruff"}))
+    trwalo = time.monotonic() - start
+
+    assert trwalo < LIMIT_PLIKU_Z_ODWOLANIAMI_S
+    assert odp.status_code == 200, odp.text
+    dopisane = {} if operacja == "odczyt" else {"lint": "ruff"}
+    assert odp.json()["capabilities"] == {"test": "pytest", **dopisane}
+    # zapis gubi kotwice ostatniego poziomu, do ktorej nic sie nie odwoluje
+    po = tresc if operacja == "odczyt" else tresc.replace("&a6 ", "") + "  lint: ruff\n"
+    assert _tekst(swiat.plik) == po
+
+
+@pytest.mark.parametrize("wlasny_klucz", [False, True], ids=["scalona_pusta", "scalona_z_wlasnym_kluczem"])
+@pytest.mark.parametrize("operacja", ["odczyt", "zmiana"])
+async def test_komendy_z_pliku_z_rownymi_mapami_ze_scaleniem_w_tickets_sa_obslugiwane_od_razu(
+    swiat, operacja, wlasny_klucz,
+):
+    tresc = bomba_ze_scaleniem(wlasny_klucz)
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    start = time.monotonic()
+    odp = await (_get(swiat, klient) if operacja == "odczyt"
+                 else _patch(swiat, klient, {"lint": "ruff"}))
+    trwalo = time.monotonic() - start
+
+    assert trwalo < LIMIT_PLIKU_Z_ODWOLANIAMI_S
+    assert odp.status_code == 200, odp.text
+    dopisane = {} if operacja == "odczyt" else {"lint": "ruff"}
+    assert odp.json()["capabilities"] == {"test": "pytest", **dopisane}
+    po = tresc if operacja == "odczyt" else tresc + "  lint: ruff\n"
+    assert _tekst(swiat.plik) == po
+
+
+async def test_zmiana_komend_nie_rusza_sekcji_tickets_ze_scaleniem(swiat):
+    _zapisz(swiat.plik, TICKETS_ZE_SCALENIEM)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odczyt = await _get(swiat, klient)
+    zmiana = await _patch(swiat, klient, {"lint": "ruff"})
+
+    assert (odczyt.status_code, odczyt.json().get("capabilities")) == (200, {"test": "pytest"}), odczyt.text
+    assert zmiana.status_code == 200, zmiana.text
+    assert _tekst(swiat.plik) == TICKETS_ZE_SCALENIEM + "  lint: ruff\n"
+
+
+@pytest.mark.parametrize("operacja", ["odczyt", "zmiana"])
+async def test_powtorzony_klucz_z_ogromnymi_odwolaniami_to_od_razu_422_i_plik_bez_zmian(
+    swiat, operacja,
+):
+    tresc = bomba_z_powtorzonym_kluczem()
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    start = time.monotonic()
+    odp = await (_get(swiat, klient) if operacja == "odczyt"
+                 else _patch(swiat, klient, {"lint": "ruff"}))
+    trwalo = time.monotonic() - start
+
+    assert trwalo < LIMIT_POWTORZONEGO_KLUCZA_S
+    assert (odp.status_code, odp.json()) == (422, {"detail": "zduplikowany klucz (linia 10)"})
     assert swiat.runner.typy() == ["read_file"]
+    assert _tekst(swiat.plik) == tresc
+
+
+@pytest.mark.parametrize("operacja", ["odczyt", "zmiana"])
+async def test_klucz_zlozony_w_kluczu_zlozonym_to_od_razu_422_i_plik_bez_zmian(swiat, operacja):
+    tresc = bomba_z_kluczem_w_kluczu()
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    start = time.monotonic()
+    odp = await (_get(swiat, klient) if operacja == "odczyt"
+                 else _patch(swiat, klient, {"lint": "ruff"}))
+    trwalo = time.monotonic() - start
+
+    assert trwalo < LIMIT_POWTORZONEGO_KLUCZA_S
+    assert (odp.status_code, odp.json()) == (422, {"detail": "niepoprawny YAML: niepoprawna wartosc"})
+    assert swiat.runner.typy() == ["read_file"]
+    assert _tekst(swiat.plik) == tresc
+
+
+async def test_plaski_klucz_zlozony_w_tickets_nie_blokuje_odczytu_komend(swiat):
+    _zapisz(swiat.plik, "tickets:\n  ? [a, b]\n  : 1\ncapabilities:\n  test: pytest\n")
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _get(swiat, klient)
+
+    assert (odp.status_code, odp.json().get("capabilities")) == (200, {"test": "pytest"}), odp.text
+
+
+@pytest.mark.parametrize(("tresc", "zmiany"), [
+    ("baza: &b {lint: ruff}\ncapabilities: {<<: *b, test: pytest}\n", {"lint": ""}),
+    ("baza: &b {lint: ruff}\ncapabilities: {<<: [*b], test: pytest}\n", {"lint": None}),
+    ("baza: &b {lint: ruff}\ncapabilities: {<<: *b, lint: x}\n", {"lint": ""}),
+    ("a: &a {lint: ruff}\nb: &b {<<: *a}\ncapabilities: {<<: *b, test: pytest}\n", {"lint": ""}),
+    ("capabilities: &c {test: pytest}\ninne: {<<: *c}\n", {"test": ""}),
+    ("baza: &b {lint: ruff}\ncapabilities: {<<: *b, test: pytest}\n",
+     {"build": "make", "lint": ""}),
+], ids=["ze_scalenia", "ze_scalenia_listy", "wlasna_przeslaniajaca_scalona",
+        "ze_scalenia_dwustopniowego", "bedaca_zrodlem_scalenia", "razem_z_dodaniem_innej"])
+async def test_usuniecie_komendy_ktora_wrocilaby_ze_scalenia_to_422_i_plik_bez_zmian(
+    swiat, tresc, zmiany,
+):
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _patch(swiat, klient, zmiany)
+
+    assert (odp.status_code, odp.json()) == (422, {"detail": KOMUNIKAT_NIE_DA_SIE_ZAPISAC})
+    assert swiat.runner.typy() == ["read_file"]
+    assert _tekst(swiat.plik) == tresc
+
+
+@pytest.mark.parametrize(("nazwa", "po_zmianie", "komendy"), [
+    ("test", "baza: &b {lint: ruff}\ncapabilities: {<<: *b}\n", {"lint": "ruff"}),
+    ("nieznana", "baza: &b {lint: ruff}\ncapabilities: {<<: *b, test: pytest}\n",
+     {"lint": "ruff", "test": "pytest"}),
+], ids=["wlasna_komenda", "nieistniejaca_nazwa"])
+async def test_usuniecie_komendy_spoza_scalenia_w_pliku_ze_scaleniem_dziala(
+    swiat, nazwa, po_zmianie, komendy,
+):
+    _zapisz(swiat.plik, "baza: &b {lint: ruff}\ncapabilities: {<<: *b, test: pytest}\n")
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odp = await _patch(swiat, klient, {nazwa: ""})
+
+    assert odp.status_code == 200, odp.text
+    assert _tekst(swiat.plik) == po_zmianie
+    assert (await _get(swiat, klient)).json()["capabilities"] == komendy
+
+
+async def test_zmiana_po_ktorej_plik_bylby_za_gleboki_do_zapisania_to_422_i_plik_bez_zmian(swiat):
+    # plik sie wczytuje, bo kazde odwolanie jest plytkie; po usunieciu `x`, ktore je definiuje,
+    # zapis musialby rozpisac caly lancuch naraz pod `z`
+    n = sys.getrecursionlimit()
+    lancuch = ", ".join(["&a0 [q]"] + [f"&a{i} [*a{i - 1}]" for i in range(1, n)])
+    tresc = f"capabilities:\n  x: [{lancuch}]\n  test: pytest\nz: *a{n - 1}\n"
+    _zapisz(swiat.plik, tresc)
+    klient = await swiat.zalogowany(swiat.wlasciciel_a)
+
+    odczyt = await _get(swiat, klient)
+    odp = await _patch(swiat, klient, {"x": ""})
+
+    assert odczyt.status_code == 200, odczyt.text
+    assert (odp.status_code, odp.json()) == (422, {"detail": KOMUNIKAT_ZA_GLEBOKO})
+    assert swiat.runner.typy() == ["read_file", "read_file"]
     assert _tekst(swiat.plik) == tresc

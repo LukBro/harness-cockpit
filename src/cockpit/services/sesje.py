@@ -56,6 +56,16 @@ async def utworz(s: AsyncSession, user: User) -> tuple[str, str]:
         )
     ).scalar_one_or_none()
     if tenant_id is None:
+        # bez logowania nie da się przyjąć zaproszenia; dostępu do zespołu i tak broni `rozstrzygnij`
+        tenant_id = (
+            await s.execute(
+                select(Sesja.tenant_id)
+                .where(Sesja.user_id == user_id)
+                .order_by(Sesja.created_at.desc(), Sesja.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    if tenant_id is None:
         raise StanNiemozliwy("użytkownik nie należy do żadnego zespołu")
     identyfikator = secrets.token_urlsafe(32)
     csrf = secrets.token_urlsafe(32)

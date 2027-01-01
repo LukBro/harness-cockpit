@@ -220,6 +220,7 @@ async def waliduj(
 async def uruchom_workflow(
     s: AsyncSession, tenant_id: str, project_id: str, nazwa: str,
     polaczone: frozenset[str], wyslij: Wyslij, wyslij_polecenie: WyslijPolecenie,
+    user_id: str | None = None,
 ) -> str:
     """Start runu workflow projektu po walidacji (HAR-182); zwraca id runu.
 
@@ -240,7 +241,8 @@ async def uruchom_workflow(
     _, problemy = _problemy_pliku(tekst, rejestr, dom)
     if _liczba_bledow(problemy) > 0:
         raise BledyWalidacjiWorkflow(_odpowiedz(problemy)["problemy"])
-    run = await runs.utworz_run(s, tenant_id, nazwa, polaczone, project_id=project_id)
+    run = await runs.utworz_run(
+        s, tenant_id, nazwa, polaczone, project_id=project_id, user_id=user_id)
     await wyslij_polecenie(run.runner_id, {
         "type": "run_workflow", "run_id": run.id, "workflow": nazwa, "sciezka": projekt.path})
     return run.id

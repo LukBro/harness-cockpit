@@ -16,6 +16,7 @@ from cockpit.db.models import Event, Project, Run, Runner, RunStatus, StepRun, S
 
 from cockpit.settings import settings
 
+from . import powiadomienia
 from .errors import (
     BrakDostepu, NaruszonyNiezmiennik, NiespojneDane, NieZnaleziono, StanNiemozliwy,
     WymagaPotwierdzenia,
@@ -261,6 +262,7 @@ async def utworz_run(
     ticket_id: str | None = None,
     potwierdz_rownolegly: bool = False,
     project_id: str | None = None,
+    user_id: str | None = None,
 ) -> Run:
     """Run powstaje tylko wtedy, gdy zespol ma runnera z otwartym strumieniem
     (`polaczone`; HAR-2, HAR-26).
@@ -301,7 +303,8 @@ async def utworz_run(
         )
 
     run = Run(tenant_id=tenant_id, runner_id=runner.id, workflow=workflow,
-              status=RunStatus.running, ticket_id=ticket_id, project_id=project_id)
+              status=RunStatus.running, ticket_id=ticket_id, project_id=project_id,
+              user_id=user_id)
     s.add(run)
     await s.commit()
     return run
@@ -604,6 +607,12 @@ async def _zastosuj_zdarzenie(
             pokrycie = await pokrycie_runu(s, run, kroki_weryfikujace, wiersze)
             if pokrycie is not None:
                 _zapisz_pokrycie(run, pokrycie)
+        if run.status != status_przed:      # tylko rzeczywiste przejscie (HAR-218)
+            await powiadomienia.dodaj(
+                s, tenant_id=run.tenant_id, user_id=run.user_id, run_id=run.id,
+                status=run.status,
+                # `run_finished` nie wskazuje kroku, ktory dalo sie otworzyc
+                step_id=None if kind == _KONIEC_RUNU else step_id)
 
 
 async def zdarzenia_runu(s: AsyncSession, run: Run, po_seq: int | None = None) -> list[Event]:
@@ -633,12 +642,12 @@ async def przerwij_runy_offline(
         )
     ).all()
     # po rollbacku obiekty sesji sa wygaszone - trzymamy same napisy
-    cele = [(run.id, run.tenant_id) for run, runner in wiersze
+    cele = [(run.id, run.tenant_id, run.user_id) for run, runner in wiersze
             if not runner_online(runner, polaczone, teraz)]
 
     przerwane: list[str] = []
-    for run_id, tenant_id in cele:
-        async def podejscie(run_id=run_id, tenant_id=tenant_id) -> bool:
+    for run_id, tenant_id, user_id in cele:
+        async def podejscie(run_id=run_id, tenant_id=tenant_id, user_id=user_id) -> bool:
             wynik = await s.execute(
                 update(Run)
                 .where(Run.id == run_id, Run.tenant_id == tenant_id,
@@ -648,6 +657,9 @@ async def przerwij_runy_offline(
             if wynik.rowcount != 1:
                 await s.rollback()      # wyscig: status zmieniony przez inna sesje
                 return False
+            # przed `s.add`: zapytanie nie moze wypchnac zdarzenia poza ponawianiem seq
+            await powiadomienia.dodaj(
+                s, tenant_id=tenant_id, user_id=user_id, run_id=run_id, status=RunStatus.aborted)
             s.add(Event(tenant_id=tenant_id, run_id=run_id, kind=KIND_PRZERWANIA,
                         text=POWOD_RUNNER_OFFLINE,
                         text_full_len=len(POWOD_RUNNER_OFFLINE),
@@ -708,6 +720,10 @@ async def anuluj_run(
             )
         run.status = RunStatus.aborted
         run.reason = POWOD_ANULOWANIA
+        if run.user_id != user_id:      # o wlasnym anulowaniu czlowiek juz wie
+            # przed `s.add`, jak w przerwij_runy_offline
+            await powiadomienia.dodaj(
+                s, tenant_id=tenant_id, user_id=run.user_id, run_id=run_id, status=run.status)
         ev = Event(tenant_id=tenant_id, run_id=run_id, kind=KIND_ANULOWANIA,
                    text=POWOD_ANULOWANIA, text_full_len=len(POWOD_ANULOWANIA),
                    dane={"user_id": user_id},

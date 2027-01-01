@@ -81,6 +81,12 @@ function runZAdresu(): string | null {
   return new URLSearchParams(window.location.search).get("run");
 }
 
+// Krok z linku (?step_id=), do ktorego trzeba przewinac.
+function krokZAdresu(): { step: string } | null {
+  const step = new URLSearchParams(window.location.search).get("step_id");
+  return step ? { step } : null;
+}
+
 // Scalanie po seq: historia z GET i strumien zbiegaja sie bez duplikatow.
 function scal(stare: Zdarzenie[], nowe: Zdarzenie[]): Zdarzenie[] {
   const mapa = new Map<number, Zdarzenie>();
@@ -120,7 +126,7 @@ export function WidokRunu({
   projekt: StanProjektu;
   naUstawienia?: () => void;
   // Run klikniety na liscie runow (widok "Runy").
-  wybranyRun?: { id: string };
+  wybranyRun?: { id: string; stepId?: string | null };
   // Czysci ?run= zapamietane przez powloke dla powrotu do Workflowow.
   zapomnijRun: () => void;
   // Workflow klikniety na kafelku (HAR-212).
@@ -132,6 +138,8 @@ export function WidokRunu({
 }) {
   const offline = stanRunnera === "offline";
   const [runId, setRunId] = useState<string | null>(runZAdresu);
+  // Obiekt: ponowny klik w to samo powiadomienie ma przewinac jeszcze raz.
+  const [celKroku, setCelKroku] = useState(krokZAdresu);
   const [zdarzenia, setZdarzenia] = useState<Zdarzenie[]>([]);
   const [kroki, setKroki] = useState<KrokRunu[]>([]);
   const [status, setStatus] = useState<string | null>(null);
@@ -194,7 +202,39 @@ export function WidokRunu({
     setBladUruchomienia(null);
     setOstrzezenie(null);
     setRunId(wybranyRun.id);
+    setCelKroku(wybranyRun.stepId ? { step: wybranyRun.stepId } : null);
   }, [wybranyRun]);
+
+  // Karta kroku pojawia sie po pobraniu runu, a po nadejsciu grafu montuje sie od nowa w innym miejscu:
+  // przewijamy do kazdego nowego wezla, az czlowiek sam ruszy strone.
+  useEffect(() => {
+    const okno = oknoRef.current;
+    if (!celKroku || !okno) return;
+    let ostatni: Element | null = null;
+    const przewin = () => {
+      const karta = okno.querySelector(`[data-krok="${CSS.escape(celKroku.step)}"]`);
+      if (!karta || karta === ostatni) return;
+      ostatni = karta;
+      karta.scrollIntoView({ block: "center" });
+    };
+    const obserwator = new MutationObserver(przewin);
+    // Tresc nad runem (np. stan pusty) potrafi dojsc pozniej i wypchnac karte: wysokosc strony sie zmienia.
+    const rozmiar = new ResizeObserver(() => {
+      ostatni = null;
+      przewin();
+    });
+    const zdarzeniaCzlowieka = ["wheel", "touchmove", "keydown", "pointerdown"];
+    const przestan = () => {
+      rozmiar.disconnect();
+      obserwator.disconnect();
+      zdarzeniaCzlowieka.forEach((z) => window.removeEventListener(z, przestan));
+    };
+    obserwator.observe(okno, { childList: true, subtree: true });
+    rozmiar.observe(document.body);
+    zdarzeniaCzlowieka.forEach((z) => window.addEventListener(z, przestan));
+    przewin();
+    return przestan;
+  }, [celKroku]);
 
   useEffect(() => {
     // Nowy runId (lub brak): nic z poprzedniego runu nie moze zostac na ekranie.

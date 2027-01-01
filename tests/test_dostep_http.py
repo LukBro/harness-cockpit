@@ -980,6 +980,51 @@ async def test_okno_wyboru_katalogu_bez_poprawnego_tokenu_csrf_dostaje_403(
     assert runner_nie_jest_pytany == []
 
 
+# --- HAR-218: powiadomienia (tylko sesja; zapis wymaga CSRF) -----------------------------------
+
+_USTAWIENIA = {"zdarzenia": {"approval": False, "do_odbioru": True, "przerwany": False,
+                             "nieudany": True}, "email": False, "cisza": None}
+TRASY_POWIADOMIEN = {
+    "lista": ("GET", "/api/powiadomienia", None),
+    "przeczytane": ("POST", "/api/powiadomienia/x/przeczytane", None),
+    "odczyt_ustawien": ("GET", "/api/powiadomienia/ustawienia", None),
+    "zapis_ustawien": ("PUT", "/api/powiadomienia/ustawienia", _USTAWIENIA),
+}
+
+
+@pytest.mark.parametrize("trasa", TRASY_POWIADOMIEN.values(), ids=TRASY_POWIADOMIEN.keys())
+async def test_bez_sesji_powiadomienia_daja_401_takze_na_localhoscie(swiat, trasa):
+    metoda, adres, cialo = trasa
+    klient = swiat.nowy_klient()
+    assert klient.base_url.host == "127.0.0.1"
+
+    odp = await klient.request(
+        metoda, adres, json=cialo, headers={"Authorization": f"Bearer {TOKEN_A}"})
+
+    assert odp.status_code == 401
+
+
+@pytest.mark.parametrize(("naglowek", "komunikat"), [
+    (None, "brak tokenu CSRF"), ("zly-token", "nieprawidłowy token CSRF")],
+    ids=["brak_tokenu", "zly_token"])
+@pytest.mark.parametrize("trasa", ["przeczytane", "zapis_ustawien"])
+async def test_zmiana_powiadomien_bez_poprawnego_tokenu_csrf_dostaje_403_i_nic_nie_zmienia(
+    swiat, trasa, naglowek, komunikat,
+):
+    metoda, adres, cialo = TRASY_POWIADOMIEN[trasa]
+    klient = await _zalogowany(swiat, swiat.wlasciciel_a)
+    przed = (await klient.get("/api/powiadomienia/ustawienia")).json()
+    token = klient.headers.pop(NAGLOWEK_CSRF)
+    if naglowek is not None:
+        klient.headers[NAGLOWEK_CSRF] = naglowek
+
+    odp = await klient.request(metoda, adres, json=cialo)
+
+    assert (odp.status_code, odp.json()) == (403, {"detail": komunikat})
+    klient.headers[NAGLOWEK_CSRF] = token
+    assert (await klient.get("/api/powiadomienia/ustawienia")).json() == przed
+
+
 # --- trasy publiczne dzialaja bez sesji -------------------------------------------------------
 
 
@@ -1172,6 +1217,10 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"):
             {"kontekst_sesji"},                                        # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"): {"kontekst_sesji"},   # HAR-280
+        ("GET", "/api/powiadomienia"): {"kontekst_sesji"},                         # HAR-218
+        ("POST", "/api/powiadomienia/{id}/przeczytane"): {"kontekst_sesji"},
+        ("GET", "/api/powiadomienia/ustawienia"): {"kontekst_sesji"},
+        ("PUT", "/api/powiadomienia/ustawienia"): {"kontekst_sesji"},
     }
     assert {k: trasy.get(k) for k in oczekiwane} == oczekiwane
 
@@ -1258,6 +1307,10 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("DELETE", "/api/zespol/zaproszenia/{id}"),
         ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"),   # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"),                           # HAR-280
+        ("GET", "/api/powiadomienia"),                              # HAR-218
+        ("POST", "/api/powiadomienia/{id}/przeczytane"),
+        ("GET", "/api/powiadomienia/ustawienia"),
+        ("PUT", "/api/powiadomienia/ustawienia"),
     }
 
 
