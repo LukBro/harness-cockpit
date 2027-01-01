@@ -70,6 +70,9 @@ export type KrokStruktury = Schemat["KrokStruktury"];
 export type ListaPowiadomien = Schemat["ListaPowiadomien"];
 export type Powiadomienie = Schemat["Powiadomienie"];
 export type UstawieniaPowiadomien = Schemat["UstawieniaPowiadomien"];
+export type PodsumowaniePresetow = Schemat["PodsumowaniePresetow"];
+export type PodsumowaniePresetu = Schemat["PodsumowaniePresetu"];
+export type Preset = Schemat["Preset"];
 
 // Odpowiedz albo Error z komunikatem kokpitu (`detail` przy 422 bywa tablica).
 export async function odczytaj<T>(url: string, init?: RequestInit): Promise<T> {

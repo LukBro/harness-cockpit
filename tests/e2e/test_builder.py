@@ -43,6 +43,7 @@ from test_zespol import (
 from test_wybor_ticketu import (
     NAZWA_PROJEKTU,
     _repozytorium,
+    _rozwin_definicje,
     _runner,
     _zasiej_projekt,
 )
@@ -102,6 +103,7 @@ def builder(adres_kokpitu, token_runnera, tmp_path, request):
     with _runner(adres_kokpitu, token_runnera, tmp_path / "runner", [repo]):
         page = request.getfixturevalue("zalogowana_strona")
         page.set_viewport_size({"width": 1600, "height": 1000})
+        _rozwin_definicje(page)
         odswiez = page.get_by_role("region", name="Definicje").get_by_role(
             "button", name="Odśwież", exact=True)
         with page.expect_response("**/api/katalog/odswiez", timeout=LIMIT_MS * 2) as odpowiedz:
@@ -718,6 +720,7 @@ def test_po_zmianie_zespolu_w_drugiej_karcie_bez_niezapisanych_zmian_strona_prze
     _zamroz_runnery(builder)
     _druga_karta_przelacza_na(page, builder.adres, NAZWA_B)
 
+    _rozwin_definicje(page)
     with page.expect_navigation(timeout=LIMIT_MS * 2):
         page.get_by_role("region", name="Definicje").get_by_role(
             "button", name="Odśwież", exact=True).click(timeout=LIMIT_MS)
@@ -895,6 +898,7 @@ def test_po_odswiezeniu_definicji_builder_waliduje_od_nowa_i_zachowuje_niezapisa
     # lambda, nie `wstrzymane.append`: Playwright dopisuje atrybut do handlera, a metoda wbudowana go nie przyjmie
     page.route("**/api/katalog/odswiez", lambda trasa: wstrzymane.append(trasa))
     _przejdz(page, "Workflowy")
+    _rozwin_definicje(page)
     with page.expect_request("**/api/katalog/odswiez", timeout=LIMIT_MS):
         page.get_by_role("region", name="Definicje").get_by_role(
             "button", name="Odśwież", exact=True).click()

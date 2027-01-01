@@ -1562,3 +1562,61 @@ def test_krok_opcjonalny_nie_dostaje_juz_ostrzezenia_ze_pole_nie_ma_skutku(tmp_p
     workflow = _szkic((s.repo / ".cockpit" / "workflows" / "w.yaml").read_text())
 
     assert waliduj_workflow(workflow, rozstrzygnij_rejestr(s.repo, s.dom), s.dom) == []
+
+
+# --- panel uruchomienia: pominiete kroki i zatwierdzenia przed startem (HAR-323) -------
+
+# `wdrozenie` stoi w pliku przed `dodatek`, ale kaskada liczy je pozniej (ma wiecej przodkow)
+Z_POMINIETYMI_I_ZATWIERDZENIEM = (
+    "name: w\nsteps:\n"
+    "  plan: {skill: s, fanout: 3, approval: true}\n"
+    "  posredni: {skill: s, needs: [plan]}\n"
+    "  wdrozenie: {skill: wdrozeniowiec, needs: [posredni], approval: true}\n"
+    "  dodatek: {skill: s, needs: [plan], optional: true}\n")
+BEZ_CAPABILITY = {"krok": "wdrozenie", "powod": "brak capability deploy"}
+WYLACZONY_DODATEK = {"krok": "dodatek", "powod": "krok opcjonalny wyłączony presetem"}
+
+
+async def test_przed_startem_kazdy_preset_wymienia_pominiete_kroki_z_powodem_w_kolejnosci_pliku(
+    swiat, wyslane,
+):
+    presety = await _podsumowanie(
+        swiat, Z_POMINIETYMI_I_ZATWIERDZENIEM,
+        {"s": {}, "wdrozeniowiec": {"needs": ("deploy",)}})
+
+    assert {n: p["pominiete"] for n, p in presety.items()} == {
+        "szybki": [BEZ_CAPABILITY, WYLACZONY_DODATEK],
+        "standardowy": [BEZ_CAPABILITY],
+        "dokladny": [BEZ_CAPABILITY],
+    }
+
+
+async def test_zatwierdzenia_to_kroki_ktore_rusza_a_nie_ich_procesy_ani_kroki_pominiete(
+    swiat, wyslane,
+):
+    presety = await _podsumowanie(
+        swiat, Z_POMINIETYMI_I_ZATWIERDZENIEM,
+        {"s": {}, "wdrozeniowiec": {"needs": ("deploy",)}})
+
+    # `plan` ma trzy procesy i jest jednym zatwierdzeniem; pominiete `wdrozenie` sie nie liczy
+    assert {n: (p["kroki"], p["procesy"], p["zatwierdzenia"]) for n, p in presety.items()} == {
+        "szybki": (2, 2, 1), "standardowy": (3, 5, 1), "dokladny": (3, 5, 1)}
+
+
+async def test_krok_bez_listy_konczy_sie_bledem_wiec_nie_jest_pominiety_ale_jego_potomek_tak(
+    swiat, wyslane,
+):
+    # a (brak capability, daje liste) -> c (foreach, zatwierdzenie) -> d
+    presety = await _podsumowanie(swiat, (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista}\n"
+        '  c: {skill: robotnik, needs: [a], foreach: "plan.json#x", approval: true}\n'
+        "  d: {skill: robotnik, needs: [c]}\n"
+    ), {"planista": {"produces": ("plan.json",), "needs": ("deploy",)}, "robotnik": {}})
+
+    standardowy = presety["standardowy"]
+    assert standardowy["pominiete"] == [
+        {"krok": "a", "powod": "brak capability deploy"},
+        {"krok": "d", "powod": "zależność nieudana: c"}]
+    assert standardowy["zatwierdzenia"] == 0
+    assert _ostrzega_o_bledzie(standardowy, "c")

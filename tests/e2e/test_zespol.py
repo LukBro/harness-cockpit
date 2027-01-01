@@ -587,6 +587,7 @@ def test_zapis_niezapisanych_zmian_w_karcie_poprzedniej_osoby_nie_wykonuje_sie_i
     with tb._runner(adres_kokpitu, token_runnera, tmp_path / "runner", [repo]):
         page = request.getfixturevalue("zalogowana_strona")
         page.set_viewport_size({"width": 1600, "height": 1000})
+        tb._rozwin_definicje(page)
         with page.expect_response("**/api/katalog/odswiez", timeout=LIMIT_MS) as odswiezenie:
             page.get_by_role("region", name="Definicje").get_by_role(
                 "button", name="Odśwież", exact=True).click(timeout=LIMIT_MS)

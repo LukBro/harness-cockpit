@@ -12,7 +12,8 @@ import { useProjekt, WyborProjektu } from "./powloka/Projekt";
 import { NaglowekSekcji } from "./ui/NaglowekSekcji";
 import { odczytaj, pobierzJson, type Katalog, type ListaPowiadomien, type Powiadomienie, type RunnerZespolu } from "./api";
 import { Workflowy } from "./Workflowy";
-import { KOMUNIKAT_SIEC, opisOffline, PODPOWIEDZ_OFFLINE_ID, PODPOWIEDZ_OFFLINE, WidokRunu, type StanRunnera } from "./WidokRunu";
+import { KOMUNIKAT_SIEC, opisOffline, PODPOWIEDZ_OFFLINE_ID, PODPOWIEDZ_OFFLINE, runZAdresu, WidokRunu, type StanRunnera } from "./WidokRunu";
+import { PanelUruchomienia } from "./PanelUruchomienia";
 
 // Raz przy ladowaniu modulu: efekty StrictMode odpalaja sie dwa razy, a hash znika po pierwszym odczycie.
 const TOKEN_RESETU_Z_ADRESU = wytnijTokenResetu();
@@ -265,6 +266,8 @@ function WidokZalogowany({ email, rola, maHaslo, poUstawieniuHasla, polaczonoZGo
   const powiadomienia = usePowiadomienia();
   // Obiekt, nie napis: ponowny wybor tego samego runu tez ma go otworzyc.
   const [wybrany, setWybrany] = useState<{ id: string; stepId?: string | null }>();
+  // Wspolny dla panelu uruchomienia (start) i widoku runu.
+  const [runId, setRunId] = useState<string | null>(runZAdresu);
   // Obiekt z tego samego powodu: ponowny klik tego samego kafelka.
   const [zKafelka, setZKafelka] = useState<{ nazwa: string }>();
   // Workflow otwarty w Builderze; nalezy do projektu, w ktorym go otwarto.
@@ -327,14 +330,22 @@ function WidokZalogowany({ email, rola, maHaslo, poUstawieniuHasla, polaczonoZGo
         </div>
       )}
       {/* Run zostaje zamontowany (strumien zdarzen, formularz): ukrywamy stylem. */}
-      <div style={{ display: adres === "/" ? "block" : "none" }}>
-        <NaglowekSekcji tytul="Workflowy" zdanie="Automaty dla poszczególnych czynności. Każdy złożony ze skilli." />
-        {stanRunnera === "offline" && <PasekTrybuOdczytu />}
+      <div className="lg:-mr-7 lg:-mb-7 lg:flex lg:min-h-[calc(100vh-60px)] lg:first:-mt-7" style={{ display: adres === "/" ? undefined : "none" }}>
+        {/* Pierwszy w DOM: na telefonie to widok "Uruchom", od lg panel po prawej. */}
+        <NaglowekSekcji tytul="Uruchom" className="md:hidden" />
         {/* idz tylko na ekranie: ukryty widok nie renderuje stanow pustych. */}
-        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={otworzWBuilderze} nowyWorkflow={nowyWorkflow} runnery={runnery} projekty={projekt.projekty} idz={adres === "/" ? idz : undefined} naZmiane={() => setZmianyWorkflow((n) => n + 1)} />
-        <WidokRunu zmianyWorkflow={zmianyWorkflow} idz={adres === "/" ? idz : undefined} zKafelka={zKafelka} poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
-        <Definicje stanRunnera={stanRunnera} naOdswiezenie={() => setKatalog((n) => n + 1)} />
-        <PanelRunnerow />
+        <PanelUruchomienia zmianyWorkflow={zmianyWorkflow} katalog={katalog} idz={adres === "/" ? idz : undefined} zKafelka={zKafelka} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} setRunId={setRunId} />
+        <div className="min-w-0 flex-1 md:pt-7 lg:pr-7 lg:pb-7">
+          <NaglowekSekcji tytul="Workflowy" zdanie="Automaty dla poszczególnych czynności. Każdy złożony ze skilli." className="max-md:hidden" />
+          {stanRunnera === "offline" && <PasekTrybuOdczytu />}
+          <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={otworzWBuilderze} nowyWorkflow={nowyWorkflow} runnery={runnery} projekty={projekt.projekty} idz={adres === "/" ? idz : undefined} naZmiane={() => setZmianyWorkflow((n) => n + 1)} />
+          <WidokRunu poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} wybranyRun={wybrany} runId={runId} setRunId={setRunId} />
+          <details>
+            <summary>Definicje</summary>
+            <Definicje stanRunnera={stanRunnera} naOdswiezenie={() => setKatalog((n) => n + 1)} />
+          </details>
+          <PanelRunnerow />
+        </div>
       </div>
       {adres === "/projekty" && (
         <>
@@ -441,8 +452,7 @@ function Definicje({ stanRunnera, naOdswiezenie }: { stanRunnera: StanRunnera; n
   }
 
   return (
-    <section aria-label="Definicje" style={{ maxWidth: 720, margin: "40px 0" }}>
-      <h2 style={{ fontSize: 16 }}>Definicje</h2>
+    <section aria-label="Definicje" style={{ maxWidth: 720, margin: "16px 0" }}>
       <button onClick={() => void odswiez()} disabled={odswiezam || offline} {...opisOffline(offline)}>
         {odswiezam ? "Odświeżam…" : "Odśwież"}
       </button>

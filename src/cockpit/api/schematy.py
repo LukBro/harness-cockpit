@@ -516,6 +516,11 @@ class OdpowiedzWalidacji(BaseModel):
 
 
 
+class KrokPominiety(BaseModel):
+    krok: str
+    powod: str
+
+
 class PodsumowaniePresetu(BaseModel):
     """Pierwszy przebieg presetu; `procesy` bez krokow z listy `foreach` (HAR-248)."""
     preset: Preset
@@ -523,6 +528,8 @@ class PodsumowaniePresetu(BaseModel):
     procesy: int
     foreach: list[str]
     ostrzezenia: list[str]
+    pominiete: list[KrokPominiety]
+    zatwierdzenia: int
 
 
 class PodsumowaniePresetow(BaseModel):

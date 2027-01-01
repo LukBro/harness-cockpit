@@ -22,6 +22,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from procesy import uruchom_proces_sync, zabij_grupe, zakoncz_proces_sync
+from test_wybor_ticketu import _rozwin_definicje
 
 pytestmark = [pytest.mark.e2e, pytest.mark.baza]
 
@@ -153,6 +154,7 @@ def runner_z_katalogiem_na_dysku(adres_kokpitu, token_runnera, tmp_path):
 # ------------------------------------------------------------------- pomocnicze
 
 def _sekcja_definicji(page):
+    _rozwin_definicje(page)
     return page.get_by_role("region", name="Definicje")
 
 
@@ -644,6 +646,7 @@ def test_przed_pierwsza_odpowiedzia_o_katalogu_widok_mowi_ladowanie_bez_bledow_i
             lambda z: z.method == "GET" and z.url.endswith("/api/katalog"), timeout=LIMIT_UI_MS
         ):
             page.reload()
+        _rozwin_definicje(page)
         expect(sekcja).to_be_visible(timeout=LIMIT_UI_MS)
 
         # odpowiedzi jeszcze nie ma: katalog=null, blad=false, bladOdswiezenia=false, odswiezam=false

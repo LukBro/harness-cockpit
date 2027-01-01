@@ -707,8 +707,10 @@ POLA_MODELI = {
     "ZuzycieZespolu": {"suma": {"object"}, "modele": {"array"}, "najdrozsze": {"array"}},
     # HAR-248: `procesy` nie obejmuje krokow z listy `foreach`, te sa wymienione osobno
     "PodsumowaniePresetow": {"presety": {"array"}},
+    # HAR-323: pominiete kroki z powodem i liczba zatwierdzen dla panelu uruchomienia
     "PodsumowaniePresetu": {"preset": {S}, "kroki": {INT}, "procesy": {INT},
-                            "foreach": {"array"}, "ostrzezenia": {"array"}},
+                            "foreach": {"array"}, "ostrzezenia": {"array"},
+                            "pominiete": {"array"}, "zatwierdzenia": {INT}},
 }
 
 
@@ -778,6 +780,14 @@ def test_pole_listowe_modelu_wskazuje_model_elementu(schemat, model, pole, eleme
     wlasciwosc = schemat["components"]["schemas"][model]["properties"][pole]
     assert wlasciwosc["type"] == "array"
     assert _nazwa_ref(wlasciwosc["items"]) == element
+
+
+def test_pominiety_krok_w_podsumowaniu_presetu_to_zawsze_krok_i_powod(schemat):
+    pole = schemat["components"]["schemas"]["PodsumowaniePresetu"]["properties"]["pominiete"]
+    element = _rozwin(schemat, pole["items"])
+    assert set(element["properties"]) == set(element["required"]) == {"krok", "powod"}
+    assert {n: _typy(schemat, w) for n, w in element["properties"].items()} == {
+        "krok": {S}, "powod": {S}}
 
 
 @pytest.mark.parametrize(("model", "pole", "wartosci"), [

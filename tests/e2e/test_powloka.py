@@ -318,7 +318,7 @@ def test_na_telefonie_zamiast_paska_bocznego_jest_dolny_pasek_runy_uruchom_ja(
 
     dolny.get_by_role("button", name="Uruchom", exact=True).click()
     expect(page).to_have_url(_sciezka(adres_kokpitu, "Workflowy"))
-    expect(_tytul(page, "Workflowy")).to_be_visible()
+    expect(_tytul(page, "Uruchom")).to_be_visible()    # HAR-323: widok "Uruchom"
 
     expect(page.get_by_role("button", name="Wyloguj", exact=True)).to_be_hidden()
     dolny.get_by_role("button", name="Ja", exact=True).click()
@@ -342,7 +342,7 @@ def test_na_telefonie_cofniecie_z_ekranu_konta_zamyka_go_i_odznacza_ja(
     expect(page).to_have_url(_sciezka(adres_kokpitu, "Workflowy"), timeout=LIMIT_MS)
     expect(wyloguj).to_be_hidden(timeout=LIMIT_MS)
     expect(ja).not_to_have_attribute("aria-current", "page", timeout=LIMIT_MS)
-    expect(_tytul(page, "Workflowy")).to_be_visible(timeout=LIMIT_MS)
+    expect(_tytul(page, "Uruchom")).to_be_visible(timeout=LIMIT_MS)
 
 
 def test_builder_na_telefonie_pokazuje_tylko_zdanie_ze_dziala_na_komputerze(
