@@ -52,6 +52,16 @@ export function ustawPoZmianieZespolu(cb: () => void) {
   poZmianieZespolu = cb;
 }
 
+// Po zgodzie na porzucenie zmian przegladarka nie pyta drugi raz. Flaga dopiero tuz przed
+// przeladowaniem: gdy zadanie padnie, straznik niezapisanych zmian dziala dalej.
+export let zgodaNaPrzeladowanie = false;
+
+export function przeladujPoZgodzie(cel?: string) {
+  zgodaNaPrzeladowanie = true;
+  if (cel === undefined) window.location.reload();
+  else window.location.assign(cel);
+}
+
 function sesjaWygasla() {
   tokenCsrf = null;
   poWylogowaniu();

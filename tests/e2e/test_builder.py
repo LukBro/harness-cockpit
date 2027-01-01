@@ -537,7 +537,14 @@ def test_zmiana_zespolu_porzuca_niezapisane_zmiany_tylko_za_zgoda(
     expect(_wezel(page, "plan")).to_be_visible(timeout=LIMIT_MS)
     _ustaw_fanout(page, "plan", 3)
 
-    pytania = _odpowiedz_na_pytanie(page, przyjmij=przyjmij)
+    # staly nasluch, nie `once`: bez nasluchu Playwright sam przyjalby drugie pytanie (`beforeunload`)
+    pytania: list[tuple[str, str]] = []
+
+    def obsluz(dialog):
+        pytania.append((dialog.type, dialog.message))
+        dialog.accept() if przyjmij else dialog.dismiss()
+
+    page.on("dialog", obsluz)
     if przyjmij:
         _przelacz_na(page, NAZWA_B)
         assert _zespoly_sesji(czysta_baza, email) == {zespol_b}
@@ -548,7 +555,8 @@ def test_zmiana_zespolu_porzuca_niezapisane_zmiany_tylko_za_zgoda(
         _zapisz(page)
         assert _kroki_z_pliku(plik)["plan"]["fanout"] == 3
         assert _zespoly_sesji(czysta_baza, email) == {zespol_a}
-    assert pytania == ["Porzucić niezapisane zmiany?"]
+    # po przeladowaniu (nowy zespol widoczny): przegladarka nie zapytala drugi raz
+    assert pytania == [("confirm", "Porzucić niezapisane zmiany?")]
 
 
 # ------------------------------------ niezapisane zmiany a zmiana zespolu poza przelacznikiem (HAR-217)
@@ -1133,3 +1141,54 @@ def test_nieudany_ponowny_odczyt_mozliwosci_projektu_uniewaznia_wynik_bez_bledow
     page.wait_for_timeout(500)
 
     expect(stan).to_have_text("nie sprawdzono")
+
+
+# ------------------------------------------ niezapisane zmiany a link z zaproszeniem (HAR-298)
+
+LINK_ZAPROSZENIA = "#zaproszenie=abc"   # format z services/zespol.py
+
+
+def test_odmowa_porzucenia_zmian_po_wklejeniu_linku_zaproszenia_zostawia_zmiane_i_usuwa_link(builder):
+    plik = _para(builder, "pierwszy")
+    page = builder.page
+    _otworz_pare(builder, "pierwszy")
+    _ustaw_fanout(page, "plan", 3)
+    _przejdz(page, "Workflowy")
+    expect(page).to_have_url(f"{builder.adres}/", timeout=LIMIT_MS)
+
+    pytania = _odpowiedz_na_pytanie(page, przyjmij=False)
+    with page.expect_event("dialog", timeout=LIMIT_MS):
+        page.evaluate("h => { location.hash = h }", LINK_ZAPROSZENIA)
+
+    assert pytania == [PYTANIE_O_PORZUCENIE]
+    expect(page).to_have_url(f"{builder.adres}/", timeout=LIMIT_MS)
+    expect(page.get_by_role("heading", name="Zaproszenie do zespołu")).to_have_count(0)
+    _przejdz(page, "Builder")
+    expect(page.get_by_test_id("wezel-plan")).to_contain_text("×3", timeout=LIMIT_MS)
+    _zapisz(page)
+    assert _kroki_z_pliku(plik)["plan"]["fanout"] == 3
+
+
+def test_otwarcie_linku_zaproszenia_w_karcie_z_niezapisana_zmiana_pyta_i_po_odmowie_ja_zostawia(builder):
+    plik = _para(builder, "pierwszy")
+    page = builder.page
+    _otworz_pare(builder, "pierwszy")
+    _ustaw_fanout(page, "plan", 3)   # prawdziwe klikniecia: bez nich przegladarka nie pyta
+    rodzaje: list[str] = []
+
+    def odmow(dialog):
+        rodzaje.append(dialog.type)
+        dialog.dismiss()
+
+    page.on("dialog", odmow)
+    przed = page.url
+    # nawigacja odlozona: odrzucona przez czlowieka nie zawiesza wywolania, jak zrobilby to `goto`
+    with page.expect_event("dialog", timeout=LIMIT_MS):
+        page.evaluate("url => { setTimeout(() => location.assign(url), 0) }",
+                      f"{builder.adres}/{LINK_ZAPROSZENIA}")
+
+    assert rodzaje == ["beforeunload"]
+    expect(page).to_have_url(przed, timeout=LIMIT_MS)
+    expect(page.get_by_test_id("wezel-plan")).to_contain_text("×3", timeout=LIMIT_MS)
+    _zapisz(page)
+    assert _kroki_z_pliku(plik)["plan"]["fanout"] == 3

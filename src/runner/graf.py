@@ -10,9 +10,9 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 
-from cockpit.services.kroki_systemowe import SYSTEM_CHECK, opis_kroku
 from cockpit.services.skills import Rejestr
-from cockpit.services.workflow import Krok, Workflow
+from cockpit.services.workflow import Workflow
+from cockpit.services.workflow_walidacja import kaskada_pominiec
 
 
 class StanKroku(StrEnum):
@@ -30,6 +30,7 @@ class PowodPominiecia(StrEnum):
     PUSTY_FOREACH = "pusty_foreach"
     BRAK_WEJSCIA = "brak_wejscia"
     ZALEZNOSC_NIEUDANA = "zaleznosc_nieudana"
+    WYLACZONY_PRESETEM = "wylaczony_presetem"    # HAR-248
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,8 @@ class Plan:
     do_startu: list[str]
     do_pominiecia: dict[str, str]
     powody: dict[str, PowodPominiecia]
+    # kroki pominiete przez preset (takze kaskadowo); nie dostarczyly artefaktow
+    pominiete_presetem: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -76,94 +79,48 @@ def kroki_do_powtorzenia(workflow: Workflow, cel: str, krok: str) -> list[str]:
     ]
 
 
-@dataclass(frozen=True)
-class _Kontrakt:
-    """Artefakty i capabilities kroku: ze skilla albo z opisu kroku systemowego."""
-
-    consumes: tuple[str, ...]
-    produces: tuple[str, ...]
-    needs: tuple[str, ...]
-
-
-def _kontrakt(krok: Krok, rejestr: Rejestr) -> _Kontrakt:
-    if krok.skill is None:
-        opis = opis_kroku(krok)
-        return _Kontrakt(opis.consumes, opis.produces, opis.needs)
-    skill = rejestr.skille[krok.skill]
-    return _Kontrakt(tuple(skill.consumes), tuple(skill.produces), tuple(skill.needs))
-
-
-def _utracone(stan: StanKroku, producent: Krok) -> bool:
-    """Czy artefakty producenta w tym stanie sa utracone dla konsumenta.
-
-    Pominiety krok nic nie zapisal; nieudany tez nie, poza krokiem `check`: jego dowod
-    jest zapisany i jest dowodem porazki."""
-    if stan == StanKroku.POMINIETY:
-        return True
-    return stan == StanKroku.NIEUDANY and producent.system != SYSTEM_CHECK
-
-
 def nastepne(
     workflow: Workflow,
     rejestr: Rejestr,
     capabilities: Collection[str],
     stany: Mapping[str, StanKroku],
+    *,
+    wylaczone: Collection[str] = frozenset(),
 ) -> Plan:
     """Plan: kroki do startu i do pominiecia (z powodem). Planuje tylko kroki `oczekuje`."""
     ids = [krok.id for krok in workflow.kroki]
     needs = {krok.id: list(krok.needs) for krok in workflow.kroki}
-    krok_po_id = {krok.id: krok for krok in workflow.kroki}
-    kontrakty = {krok.id: _kontrakt(krok, rejestr) for krok in workflow.kroki}
-    przodkowie = {id_kroku: _przodkowie(id_kroku, needs) for id_kroku in ids}
-    lokalne = {id_kroku: stany.get(id_kroku, StanKroku.OCZEKUJE) for id_kroku in ids}
-    pominiecia: dict[str, tuple[PowodPominiecia, str]] = {}
+    pominiecia, presetem = kaskada_pominiec(workflow, rejestr, capabilities, stany, wylaczone)
+    lokalne = {i: stany.get(i, StanKroku.OCZEKUJE) for i in ids}
+    lokalne.update({i: StanKroku.POMINIETY for i in pominiecia})
 
-    def powod(id_kroku: str) -> tuple[PowodPominiecia, str] | None:
-        moi = [p for p in ids if p in przodkowie[id_kroku]]
-        kontrakt = kontrakty[id_kroku]
-        # utracone wejscie (kazdy producent artefaktu pominiety albo nieudany) jest dokladniejsza
-        # przyczyna niz nieudany przodek w ogole, wiec idzie przed `zaleznosc_nieudana`
-        # wyjatek: nieudany krok `check` zapisal dowod (dowod porazki), wiec jego artefakt
-        # nie jest utracony - zostaje `zaleznosc_nieudana`
-        for artefakt in kontrakt.consumes:
-            producenci = [p for p in moi if artefakt in kontrakty[p].produces]
-            if producenci and all(_utracone(lokalne[p], krok_po_id[p]) for p in producenci):
-                return (
-                    PowodPominiecia.BRAK_WEJSCIA,
-                    f"brak wejścia: {artefakt} z kroku {producenci[0]}",
-                )
-        for przodek in moi:
-            if lokalne[przodek] == StanKroku.NIEUDANY:
-                return PowodPominiecia.ZALEZNOSC_NIEUDANA, f"zależność nieudana: {przodek}"
-        for capability in kontrakt.needs:
-            if capability not in capabilities:
-                return PowodPominiecia.BRAK_CAPABILITY, f"brak capability {capability}"
-        return None
+    zatwierdzenia = {krok.id for krok in workflow.kroki if krok.approval}
+    zamkniete = (StanKroku.ZAKONCZONY, StanKroku.POMINIETY)
 
-    while True:
-        liczba = len(pominiecia)
-        for id_kroku in ids:
-            if lokalne[id_kroku] != StanKroku.OCZEKUJE:
+    def gotowy(id_kroku: str) -> bool:
+        """`needs` zakonczone albo pominiete. Przez krok pominiety presetem patrzymy dalej na jego
+        `needs`; za krokiem pominietym z innego powodu czekamy tylko na niezamkniete zatwierdzenia
+        wsrod jego przodkow (approval_required)."""
+        stos, widziane = list(needs[id_kroku]), set()
+        while stos:
+            n = stos.pop()
+            if n in widziane:
                 continue
-            znaleziony = powod(id_kroku)
-            if znaleziony is not None:
-                lokalne[id_kroku] = StanKroku.POMINIETY
-                pominiecia[id_kroku] = znaleziony
-        if len(pominiecia) == liczba:
-            break
+            widziane.add(n)
+            if lokalne[n] not in zamkniete:
+                return False
+            if n in presetem:
+                stos.extend(needs[n])
+            elif lokalne[n] == StanKroku.POMINIETY and any(
+                    lokalne[p] not in zamkniete for p in _przodkowie(n, needs) & zatwierdzenia):
+                return False
+        return True
 
-    gotowe = (StanKroku.ZAKONCZONY, StanKroku.POMINIETY)
-    do_startu = [
-        id_kroku
-        for id_kroku in ids
-        if lokalne[id_kroku] == StanKroku.OCZEKUJE
-        and all(lokalne[n] in gotowe for n in needs[id_kroku])
-    ]
-    uporzadkowane = [id_kroku for id_kroku in ids if id_kroku in pominiecia]
     return Plan(
-        do_startu=do_startu,
-        do_pominiecia={i: pominiecia[i][1] for i in uporzadkowane},
-        powody={i: pominiecia[i][0] for i in uporzadkowane},
+        do_startu=[i for i in ids if lokalne[i] == StanKroku.OCZEKUJE and gotowy(i)],
+        do_pominiecia={i: tekst for i, (_, tekst) in pominiecia.items()},
+        powody={i: PowodPominiecia(powod.value) for i, (powod, _) in pominiecia.items()},
+        pominiete_presetem=presetem,
     )
 
 

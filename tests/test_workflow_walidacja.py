@@ -34,7 +34,6 @@ from cockpit.services.workflow_walidacja import (
     NIEZNANY_KLUCZ,
     NIEZNANY_KROK_SYSTEMOWY,
     NIEZNANY_SKILL,
-    POLE_BEZ_KONSUMENTA,
     RETRY_NIE_WSTECZ,
     ROLA_W_KROKU_IGNOROWANA,
     _problemy_limitow_kroku_systemowego,
@@ -1144,136 +1143,6 @@ steps:
 KONSENSUS = "konsensus_pozorny"     # HAR-99; literal, zeby wartosc kodu byla przypieta
 
 
-def _ostrzezenia_pola(problemy: list[Problem], krok: str) -> list[Problem]:
-    return [p for p in problemy if p.krok == krok and p.kod == POLE_BEZ_KONSUMENTA]
-
-
-def test_krok_optional_true_dostaje_ostrzezenie_ze_pole_nie_ma_jeszcze_skutku(
-    tmp_path, repo, dom, skille_repo
-):
-    napisz_skill(skille_repo, "s")
-    wf = workflow_z(
-        tmp_path,
-        """
-name: w
-steps:
-  a: {skill: s, optional: true}
-""",
-    )
-    problemy = waliduj_workflow(wf, rejestr_z(repo, dom), dom)
-    p = problem(problemy, POLE_BEZ_KONSUMENTA, "a")
-    assert p.poziom == Poziom.ostrzezenie
-    assert "optional" in p.komunikat
-    assert "require_distinct_vendors" not in p.komunikat
-
-
-def test_krok_optional_false_nie_dostaje_ostrzezenia_o_polu_bez_skutku(
-    tmp_path, repo, dom, skille_repo
-):
-    napisz_skill(skille_repo, "s")
-    wf = workflow_z(
-        tmp_path,
-        """
-name: w
-steps:
-  a: {skill: s, optional: false}
-""",
-    )
-    problemy = waliduj_workflow(wf, rejestr_z(repo, dom), dom)
-    assert POLE_BEZ_KONSUMENTA not in kody(problemy)
-
-
-@pytest.mark.parametrize("backendy", [None, ["gemini"], ["gemini", "codex"]])
-def test_require_distinct_vendors_ma_skutek_w_walidatorze_wiec_nie_jest_polem_bez_konsumenta(
-    tmp_path, repo, dom, skille_repo, backendy
-):
-    napisz_skill(skille_repo, "s")
-    wf = workflow_z(
-        tmp_path,
-        """
-name: w
-steps:
-  a: {skill: s, require_distinct_vendors: true}
-""",
-    )
-    problemy = waliduj_workflow(wf, rejestr_z(repo, dom), dom, backendy=backendy)
-    assert POLE_BEZ_KONSUMENTA not in kody(problemy)
-
-
-def test_krok_z_require_distinct_vendors_false_nie_dostaje_ostrzezenia_o_polu_bez_skutku(
-    tmp_path, repo, dom, skille_repo
-):
-    napisz_skill(skille_repo, "s")
-    wf = workflow_z(
-        tmp_path,
-        """
-name: w
-steps:
-  a: {skill: s, require_distinct_vendors: false}
-""",
-    )
-    problemy = waliduj_workflow(wf, rejestr_z(repo, dom), dom)
-    assert POLE_BEZ_KONSUMENTA not in kody(problemy)
-
-
-def test_optional_i_require_distinct_vendors_w_jednym_kroku_daja_dwa_rozne_ostrzezenia(
-    tmp_path, repo, dom, skille_repo
-):
-    napisz_skill(skille_repo, "s")
-    wf = workflow_z(
-        tmp_path,
-        """
-name: w
-steps:
-  a: {skill: s, optional: true, require_distinct_vendors: true}
-""",
-    )
-    problemy = waliduj_workflow(wf, rejestr_z(repo, dom), dom, backendy=["gemini"])
-    [pole] = _ostrzezenia_pola(problemy, "a")
-    assert "optional" in pole.komunikat
-    assert sorted(kody(problemy, "a")) == sorted([POLE_BEZ_KONSUMENTA, KONSENSUS])
-    assert all(p.poziom == Poziom.ostrzezenie for p in problemy)
-
-
-def test_ostrzezenie_dotyczy_tylko_tego_pola_ktore_jest_wlaczone_w_danym_kroku(
-    tmp_path, repo, dom, skille_repo
-):
-    napisz_skill(skille_repo, "s")
-    wf = workflow_z(
-        tmp_path,
-        """
-name: w
-steps:
-  a: {skill: s, optional: false, require_distinct_vendors: true}
-  b: {skill: s, optional: true, require_distinct_vendors: false}
-""",
-    )
-    problemy = waliduj_workflow(wf, rejestr_z(repo, dom), dom, backendy=["gemini"])
-    assert kody(problemy, "a") == [KONSENSUS]
-    assert kody(problemy, "b") == [POLE_BEZ_KONSUMENTA]
-    [pb] = _ostrzezenia_pola(problemy, "b")
-    assert "optional" in pb.komunikat
-    assert "require_distinct_vendors" not in pb.komunikat
-
-
-def test_ostrzezenie_o_polu_bez_skutku_dotyczy_tylko_kroku_ktory_to_pole_ma(
-    tmp_path, repo, dom, skille_repo
-):
-    napisz_skill(skille_repo, "s")
-    wf = workflow_z(
-        tmp_path,
-        """
-name: w
-steps:
-  a: {skill: s, optional: true}
-  b: {skill: s, needs: [a]}
-""",
-    )
-    problemy = waliduj_workflow(wf, rejestr_z(repo, dom), dom)
-    problem(problemy, POLE_BEZ_KONSUMENTA, "a")
-    assert kody(problemy, "b") == []
-
-
 def test_rola_reviewer_wpisana_w_kroku_skilla_author_daje_ostrzezenie_z_rola_author(
     tmp_path, repo, dom, skille_repo
 ):
@@ -1373,13 +1242,11 @@ def test_same_ostrzezenia_o_polach_i_roli_nie_czynia_workflow_blednym(
         """
 name: w
 steps:
-  a: {skill: pisarz, role: reviewer, optional: true, require_distinct_vendors: true}
+  a: {skill: pisarz, role: reviewer, require_distinct_vendors: true}
 """,
     )
     problemy = waliduj_workflow(wf, rejestr_z(repo, dom), dom, backendy=["gemini"])
-    assert sorted(kody(problemy, "a")) == sorted(
-        [POLE_BEZ_KONSUMENTA, KONSENSUS, ROLA_W_KROKU_IGNOROWANA]
-    )
+    assert sorted(kody(problemy, "a")) == sorted([KONSENSUS, ROLA_W_KROKU_IGNOROWANA])
     assert all(p.poziom == Poziom.ostrzezenie for p in problemy)
     assert not ma_bledy(problemy)
 
@@ -1393,14 +1260,13 @@ def test_ostrzezenia_o_polach_i_roli_obok_prawdziwego_bledu_nie_ukrywaja_bledu(
         """
 name: w
 steps:
-  a: {skill: pisarz, role: reviewer, optional: true, require_distinct_vendors: true}
+  a: {skill: pisarz, role: reviewer, require_distinct_vendors: true}
   b: {skill: pisarz, needs: [nikt]}
 """,
     )
     problemy = waliduj_workflow(wf, rejestr_z(repo, dom), dom, backendy=["gemini"])
     assert problem(problemy, NIEZNANA_ZALEZNOSC, "b").poziom == Poziom.blad
     assert ROLA_W_KROKU_IGNOROWANA in kody(problemy, "a")
-    assert POLE_BEZ_KONSUMENTA in kody(problemy, "a")
     assert KONSENSUS in kody(problemy, "a")
     assert ma_bledy(problemy)
 
@@ -1540,13 +1406,6 @@ def test_ostrzezenie_o_pozornym_konsensusie_dostaje_kazdy_krok_z_wymogiem_takze_
 
     assert [(p.krok, p.kod) for p in problemy] == [
         ("zwykly", KONSENSUS), ("glosowanie", KONSENSUS)]
-
-
-def test_pole_optional_nadal_jest_polem_bez_konsumenta_gdy_backendy_sa_znane(tmp_path, repo, dom):
-    problemy = problemy_przy_backendach(
-        tmp_path, repo, dom, "name: w\nsteps:\n  a: {skill: s, optional: true}\n", ["gemini"])
-
-    assert kody(problemy) == [POLE_BEZ_KONSUMENTA]
 
 
 def test_samo_ostrzezenie_o_pozornym_konsensusie_nie_czyni_workflow_blednym(tmp_path, repo, dom):

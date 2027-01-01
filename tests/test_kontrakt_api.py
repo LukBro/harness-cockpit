@@ -196,11 +196,13 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("GET", "/api/workflows"), ("PUT", "/api/workflows/{name}"),
         ("GET", "/api/workflows/{name}/validate"),
         ("POST", "/api/workflows/{name}/run"),                  # HAR-182
-        ("GET", "/api/workflows/{name}"), ("POST", "/api/workflows/{name}/validate"),   # HAR-279
+        ("GET", "/api/workflows/{name}/presets"),               # HAR-248
+        ("GET", "/api/workflows/{name}"),("POST", "/api/workflows/{name}/validate"),   # HAR-279
         ("PUT", "/api/workflows/{name}/structure"),
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"),       # HAR-182
         ("GET", "/api/runs/{run_id}/graf"),                     # HAR-213
-        ("GET", "/api/konto/ja"), ("GET", "/api/runs/{run_id}/diff"),
+        ("GET", "/api/runs/{run_id}/konsensus/{step_id}"),      # HAR-215
+        ("GET", "/api/konto/ja"),("GET", "/api/runs/{run_id}/diff"),
         ("GET", "/api/runs/{run_id}/dowody"), ("POST", "/api/runs/{run_id}/decyzja-odbioru"),
         ("POST", "/api/runs/{run_id}/cancel"),
         ("POST", "/api/runs/{run_id}/pominiecie-ostrzezenia"),         # HAR-246
@@ -301,11 +303,13 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("PUT", "/api/workflows/{name}"): ("OdpowiedzWalidacji", False),
         ("GET", "/api/workflows/{name}/validate"): ("OdpowiedzWalidacji", False),
         ("POST", "/api/workflows/{name}/run"): ("RunUtworzony", False),
+        ("GET", "/api/workflows/{name}/presets"): ("PodsumowaniePresetow", False),   # HAR-248
         ("GET", "/api/workflows/{name}"): ("StrukturaWorkflowu", False),   # HAR-279
         ("POST", "/api/workflows/{name}/validate"): ("OdpowiedzWalidacji", False),
         ("PUT", "/api/workflows/{name}/structure"): ("OdpowiedzZapisuStruktury", False),
         ("GET", "/api/runs/{run_id}/artifacts/{p:path}"): ("Artefakt", False),
         ("GET", "/api/runs/{run_id}/graf"): ("KrokGrafu", True),
+        ("GET", "/api/runs/{run_id}/konsensus/{step_id}"): ("KonsensusKroku", False),   # HAR-215
         ("POST", "/api/konto/rejestracja"): ("TokenCsrf", False),
         ("POST", "/api/konto/logowanie"): ("TokenCsrf", False),
         ("GET", "/api/konto/ja"): ("Profil", False),
@@ -324,6 +328,8 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("POST", "/api/projects/{project_id}/capabilities/{nazwa:path}/sprawdzenie"):
             ("WynikSprawdzenia", False),                                            # HAR-280
         ("POST", "/api/projects/{project_id}/gotowosc"): ("Gotowosc", False),       # HAR-280
+        ("GET", "/api/runs/{run_id}/zuzycie"): ("SumaZuzycia", False),              # HAR-248
+        ("GET", "/api/zuzycie"): ("ZuzycieZespolu", False),
     }
     rzeczywiste = {k: _model_odpowiedzi(schemat, k) for k in oczekiwane}
     assert rzeczywiste == oczekiwane
@@ -394,6 +400,7 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("PUT", "/api/workflows/{name}"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/workflows/{name}/validate"), {"401", "403", "404", "409", "422", "500"}),
     (("POST", "/api/workflows/{name}/run"), {"401", "403", "404", "409", "422", "500"}),
+    (("GET", "/api/workflows/{name}/presets"), {"401", "403", "404", "409", "422", "500"}),  # HAR-248
     (("GET", "/api/workflows/{name}"), {"401", "403", "404", "409", "422", "500"}),   # HAR-279
     (("POST", "/api/workflows/{name}/validate"), {"401", "403", "404", "409", "422", "500"}),
     (("PUT", "/api/workflows/{name}/structure"), {"401", "403", "404", "409", "422", "500"}),
@@ -405,6 +412,7 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/workflow-import"), {"401", "403", "404", "409", "422", "500"}),
     (("GET", "/api/runs"), {"401", "422", "500"}),
     (("GET", "/api/runs/{run_id}/graf"), {"401", "403", "404", "409", "422", "500"}),   # HAR-213
+    (("GET", "/api/runs/{run_id}/konsensus/{step_id}"), {"401", "404", "422", "500"}),   # HAR-215
     (("GET", "/api/runs/{run_id}"), {"401", "404", "422", "500"}),   # HAR-202: po_seq
     (("GET", "/api/runs/{run_id}/diff"), {"401", "404", "409", "422", "500"}),
     (("POST", "/api/runs/{run_id}/integrate"), {"401", "403", "404", "409", "422", "500"}),
@@ -451,6 +459,9 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/powiadomienia/{id}/przeczytane"), {"401", "403", "404", "500"}),
     (("GET", "/api/powiadomienia/ustawienia"), {"401", "500"}),
     (("PUT", "/api/powiadomienia/ustawienia"), {"401", "403", "404", "422", "500"}),
+    # HAR-248: brak uprawnienia do sumy runu to 200 ze stanem, do agregatow 403
+    (("GET", "/api/runs/{run_id}/zuzycie"), {"401", "404", "500"}),
+    (("GET", "/api/zuzycie"), {"401", "403", "422", "500"}),
 ],ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else "kody")
 def test_trasa_opisuje_kody_bledow_ktore_faktycznie_moze_zwrocic(schemat, klucz, oczekiwane):
     assert oczekiwane <= _kody_bledow(schemat, klucz)
@@ -532,7 +543,7 @@ def test_sciezka_artefaktu_w_schemacie_to_parametr_p_bez_konwertera_a_projekt_st
     assert {(p["name"], p["in"]) for p in artefakt["parameters"]} == {
         ("run_id", "path"), ("p", "path")}
     assert {(p["name"], p["in"]) for p in start["parameters"]} == {
-        ("name", "path"), ("project", "query")}
+        ("name", "path"), ("project", "query"), ("preset", "query")}   # preset: HAR-248
 
 
 def test_detail_bledu_dopuszcza_napis_i_liste_bledow_walidacji(schemat):
@@ -574,7 +585,13 @@ POLA_MODELI = {
     "RunNaLiscie": {"id": {S}, "workflow": {S}, "status": {S}, "created_at": {S},
                     "project_id": {S, N}, "ticket_id": {S, N}},
     # HAR-213: zaleznosci kroku z definicji runu
-    "KrokGrafu": {"id": {S}, "needs": {"array"}},
+    "KrokGrafu": {"id": {S}, "needs": {"array"}, "consensus": {INT, N}},
+    # HAR-215: konsensus kroku; brak danych to null, klucz zawsze obecny
+    "KonsensusKroku": {"step_id": {S}, "k": {INT, N}, "n": {INT, N}, "status": {S, N},
+                       "zgodne": {INT, N}, "warianty": {"array"}},
+    "WariantKonsensusu": {"agent_id": {S}, "model": {S, N}, "backend": {S, N},
+                          "werdykt": {S, N}, "powod": {S, N}, "sciezka": {S, N},
+                          "odstaje": {B, N}},
     "Projekt": {"id": {S}, "runner_id": {S}, "path": {S}, "name": {S}, "stack": {"array"},
                 "created_at": {S}},
     "NowyProjekt": {"runner_id": {S}, "path": {S}},
@@ -651,6 +668,18 @@ POLA_MODELI = {
     "WynikSprawdzenia": {"stan": {S}, "kod_wyjscia": {INT, N}, "wyjscie": {S}, "powod": {S, N}},
     "Gotowosc": {"warunki": {"array"}},
     "WarunekGotowosci": {"warunek": {S}, "stan": {S}, "powod": {S, N}},
+    # HAR-248: brak pomiaru to null, nigdy zero; `stan` mowi, czy suma jest pelna
+    "SumaZuzycia": {"stan": {S}, "tokens_in": {INT, N}, "tokens_out": {INT, N},
+                    "cost_usd": {"number", N}, "cost_estimate_usd": {"number", N}},
+    "ZuzycieModelu": {"model": {S, N}, "stan": {S}, "tokens_in": {INT, N}, "tokens_out": {INT, N},
+                      "cost_usd": {"number", N}, "cost_estimate_usd": {"number", N}},
+    "ZuzycieRunu": {"run_id": {S}, "stan": {S}, "tokens_in": {INT, N}, "tokens_out": {INT, N},
+                    "cost_usd": {"number", N}, "cost_estimate_usd": {"number", N}},
+    "ZuzycieZespolu": {"suma": {"object"}, "modele": {"array"}, "najdrozsze": {"array"}},
+    # HAR-248: `procesy` nie obejmuje krokow z listy `foreach`, te sa wymienione osobno
+    "PodsumowaniePresetow": {"presety": {"array"}},
+    "PodsumowaniePresetu": {"preset": {S}, "kroki": {INT}, "procesy": {INT},
+                            "foreach": {"array"}, "ostrzezenia": {"array"}},
 }
 
 
@@ -712,6 +741,7 @@ def test_rodzaj_runnera_w_schemacie_to_zamknieta_lista_rodzajow(schemat):
     ("DowodyRunu", "braki", "BrakOdbioru"),
     ("DowodyRunu", "pomiary", "PomiarKrokuOdbioru"),
     ("Gotowosc", "warunki", "WarunekGotowosci"),   # HAR-280
+    ("PodsumowaniePresetow", "presety", "PodsumowaniePresetu"),   # HAR-248
 ])
 def test_pole_listowe_modelu_wskazuje_model_elementu(schemat, model, pole, element):
     wlasciwosc = schemat["components"]["schemas"][model]["properties"][pole]
@@ -736,6 +766,7 @@ def test_pole_listowe_modelu_wskazuje_model_elementu(schemat, model, pole, eleme
     ("WynikSprawdzenia", "stan", {"zaliczona", "niezaliczona", "limit_czasu"}),   # HAR-280
     ("WarunekGotowosci", "stan", {"tak", "nie", "nie_sprawdzono"}),               # HAR-280
     ("WyborKatalogu", "wynik", {"wybrano", "anulowano", "brak_sesji", "przekroczony_czas"}),
+    ("PodsumowaniePresetu", "preset", {"szybki", "standardowy", "dokladny"}),      # HAR-248
 ])
 def test_pole_odbioru_w_schemacie_to_zamknieta_lista_wartosci(schemat, model, pole, wartosci):
     wlasciwosc = schemat["components"]["schemas"][model]["properties"][pole]

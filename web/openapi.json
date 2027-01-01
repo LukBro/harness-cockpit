@@ -821,6 +821,19 @@
             "title": "Agent Type",
             "type": "string"
           },
+          "artefakt": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Artefakt"
+          },
           "artefakty": {
             "anyOf": [
               {
@@ -850,6 +863,24 @@
               }
             ],
             "title": "Attempt"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "bez_agenta": {
+            "default": false,
+            "title": "Bez Agenta",
+            "type": "boolean"
           },
           "cost_source": {
             "default": "unavailable",
@@ -983,6 +1014,32 @@
             ],
             "title": "Manifest"
           },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "model_profilu": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Profilu"
+          },
           "num_turns": {
             "anyOf": [
               {
@@ -1076,6 +1133,19 @@
               }
             ],
             "title": "Tokens Out"
+          },
+          "tool_calls": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool Calls"
           },
           "verdict": {
             "anyOf": [
@@ -1262,9 +1332,94 @@
         "title": "KonfiguracjaKonta",
         "type": "object"
       },
+      "KonsensusKroku": {
+        "properties": {
+          "k": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "K"
+          },
+          "n": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "zdany",
+                  "nieudany",
+                  "w_toku"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "step_id": {
+            "title": "Step Id",
+            "type": "string"
+          },
+          "warianty": {
+            "items": {
+              "$ref": "#/components/schemas/WariantKonsensusu"
+            },
+            "title": "Warianty",
+            "type": "array"
+          },
+          "zgodne": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Zgodne"
+          }
+        },
+        "required": [
+          "step_id",
+          "k",
+          "n",
+          "status",
+          "zgodne",
+          "warianty"
+        ],
+        "title": "KonsensusKroku",
+        "type": "object"
+      },
       "KrokGrafu": {
         "description": "Zaleznosci kroku z definicji zapisanej w katalogu runu (HAR-213).",
         "properties": {
+          "consensus": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Consensus"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -1279,7 +1434,8 @@
         },
         "required": [
           "id",
-          "needs"
+          "needs",
+          "consensus"
         ],
         "title": "KrokGrafu",
         "type": "object"
@@ -1945,6 +2101,61 @@
         "title": "PocztaTestowaWyslana",
         "type": "object"
       },
+      "PodsumowaniePresetow": {
+        "properties": {
+          "presety": {
+            "items": {
+              "$ref": "#/components/schemas/PodsumowaniePresetu"
+            },
+            "title": "Presety",
+            "type": "array"
+          }
+        },
+        "required": [
+          "presety"
+        ],
+        "title": "PodsumowaniePresetow",
+        "type": "object"
+      },
+      "PodsumowaniePresetu": {
+        "description": "Pierwszy przebieg presetu; `procesy` bez krokow z listy `foreach` (HAR-248).",
+        "properties": {
+          "foreach": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Foreach",
+            "type": "array"
+          },
+          "kroki": {
+            "title": "Kroki",
+            "type": "integer"
+          },
+          "ostrzezenia": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ostrzezenia",
+            "type": "array"
+          },
+          "preset": {
+            "$ref": "#/components/schemas/Preset"
+          },
+          "procesy": {
+            "title": "Procesy",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "preset",
+          "kroki",
+          "procesy",
+          "foreach",
+          "ostrzezenia"
+        ],
+        "title": "PodsumowaniePresetu",
+        "type": "object"
+      },
       "PokrycieRunu": {
         "properties": {
           "pominiete": {
@@ -2168,6 +2379,16 @@
         ],
         "title": "Pozycja",
         "type": "object"
+      },
+      "Preset": {
+        "description": "Preset glebokosci runu (HAR-248); zamknieta lista.",
+        "enum": [
+          "szybki",
+          "standardowy",
+          "dokladny"
+        ],
+        "title": "Preset",
+        "type": "string"
       },
       "ProblemKroku": {
         "properties": {
@@ -2434,6 +2655,22 @@
             "default": false,
             "title": "Potwierdz Rownolegly",
             "type": "boolean"
+          },
+          "preset": {
+            "anyOf": [
+              {
+                "enum": [
+                  "szybki",
+                  "standardowy",
+                  "dokladny"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preset"
           },
           "project_id": {
             "anyOf": [
@@ -3062,6 +3299,74 @@
         "title": "StrukturaWorkflowu",
         "type": "object"
       },
+      "SumaZuzycia": {
+        "description": "Suma zuzycia (HAR-248): null = brak pomiaru, nigdy 0; `niepelna` niesie sume znanego.",
+        "properties": {
+          "cost_estimate_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Estimate Usd"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "stan": {
+            "enum": [
+              "pelna",
+              "niepelna",
+              "nieraportowane",
+              "brak_uprawnien"
+            ],
+            "title": "Stan",
+            "type": "string"
+          },
+          "tokens_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens In"
+          },
+          "tokens_out": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Out"
+          }
+        },
+        "required": [
+          "stan",
+          "tokens_in",
+          "tokens_out",
+          "cost_usd",
+          "cost_estimate_usd"
+        ],
+        "title": "SumaZuzycia",
+        "type": "object"
+      },
       "TicketJsonOdp": {
         "description": "Kształt `ticket.json` (HAR-41) odwzorowany bez importu z runnera.",
         "properties": {
@@ -3485,6 +3790,92 @@
           "kroki"
         ],
         "title": "WalidacjaStruktury",
+        "type": "object"
+      },
+      "WariantKonsensusu": {
+        "description": "Ostatnia proba jednego wariantu (HAR-215); null to brak danych, nigdy zgadywana wartosc.",
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "odstaje": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Odstaje"
+          },
+          "powod": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Powod"
+          },
+          "sciezka": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sciezka"
+          },
+          "werdykt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Werdykt"
+          }
+        },
+        "required": [
+          "agent_id",
+          "model",
+          "backend",
+          "werdykt",
+          "powod",
+          "sciezka",
+          "odstaje"
+        ],
+        "title": "WariantKonsensusu",
         "type": "object"
       },
       "WarunekGotowosci": {
@@ -4177,6 +4568,185 @@
           "rola"
         ],
         "title": "ZmianaRoliIn",
+        "type": "object"
+      },
+      "ZuzycieModelu": {
+        "properties": {
+          "cost_estimate_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Estimate Usd"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "stan": {
+            "enum": [
+              "pelna",
+              "niepelna",
+              "nieraportowane",
+              "brak_uprawnien"
+            ],
+            "title": "Stan",
+            "type": "string"
+          },
+          "tokens_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens In"
+          },
+          "tokens_out": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Out"
+          }
+        },
+        "required": [
+          "model",
+          "stan",
+          "tokens_in",
+          "tokens_out",
+          "cost_usd",
+          "cost_estimate_usd"
+        ],
+        "title": "ZuzycieModelu",
+        "type": "object"
+      },
+      "ZuzycieRunu": {
+        "properties": {
+          "cost_estimate_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Estimate Usd"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "stan": {
+            "enum": [
+              "pelna",
+              "niepelna",
+              "nieraportowane",
+              "brak_uprawnien"
+            ],
+            "title": "Stan",
+            "type": "string"
+          },
+          "tokens_in": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens In"
+          },
+          "tokens_out": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Out"
+          }
+        },
+        "required": [
+          "run_id",
+          "stan",
+          "tokens_in",
+          "tokens_out",
+          "cost_usd",
+          "cost_estimate_usd"
+        ],
+        "title": "ZuzycieRunu",
+        "type": "object"
+      },
+      "ZuzycieZespolu": {
+        "properties": {
+          "modele": {
+            "items": {
+              "$ref": "#/components/schemas/ZuzycieModelu"
+            },
+            "title": "Modele",
+            "type": "array"
+          },
+          "najdrozsze": {
+            "items": {
+              "$ref": "#/components/schemas/ZuzycieRunu"
+            },
+            "title": "Najdrozsze",
+            "type": "array"
+          },
+          "suma": {
+            "$ref": "#/components/schemas/SumaZuzycia"
+          }
+        },
+        "required": [
+          "suma",
+          "modele",
+          "najdrozsze"
+        ],
+        "title": "ZuzycieZespolu",
         "type": "object"
       }
     }
@@ -7776,6 +8346,94 @@
         "summary": "Integruj Run"
       }
     },
+    "/api/runs/{run_id}/konsensus/{step_id}": {
+      "get": {
+        "operationId": "konsensus_kroku_api_runs__run_id__konsensus__step_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step_id",
+            "required": true,
+            "schema": {
+              "title": "Step Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KonsensusKroku"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Konsensus Kroku"
+      }
+    },
     "/api/runs/{run_id}/pominiecie-ostrzezenia": {
       "post": {
         "operationId": "pomin_ostrzezenie_api_runs__run_id__pominiecie_ostrzezenia_post",
@@ -7873,6 +8531,75 @@
           }
         },
         "summary": "Pomin Ostrzezenie"
+      }
+    },
+    "/api/runs/{run_id}/zuzycie": {
+      "get": {
+        "operationId": "zuzycie_runu_api_runs__run_id__zuzycie_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SumaZuzycia"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Zuzycie Runu"
       }
     },
     "/api/skills": {
@@ -9503,6 +10230,105 @@
         "summary": "Eksportuj Workflow"
       }
     },
+    "/api/workflows/{name}/presets": {
+      "get": {
+        "operationId": "podsumowanie_presetow_api_workflows__name__presets_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "title": "Project",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PodsumowaniePresetow"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Podsumowanie Presetow"
+      }
+    },
     "/api/workflows/{name}/run": {
       "post": {
         "operationId": "uruchom_workflow_api_workflows__name__run_post",
@@ -9524,6 +10350,22 @@
               "maxLength": 36,
               "title": "Project",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "preset",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Preset"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Preset"
             }
           }
         ],
@@ -10814,6 +11656,116 @@
           }
         },
         "summary": "Token Csrf"
+      }
+    },
+    "/api/zuzycie": {
+      "get": {
+        "operationId": "zuzycie_zespolu_api_zuzycie_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "od",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Od"
+            }
+          },
+          {
+            "in": "query",
+            "name": "do",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Do"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ZuzycieZespolu"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Zuzycie Zespolu"
       }
     }
   }

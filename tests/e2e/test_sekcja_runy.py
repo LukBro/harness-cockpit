@@ -614,7 +614,7 @@ def test_koszt_znany_tylko_dla_czesci_krokow_nie_udaje_kosztu_calego_runu(
     expect(page.locator(TABELA_WIERSZE)).to_have_count(2, timeout=LIMIT_MS)
     for selektor, zmierzone in ((KOSZT, "$1.25"), (TOKENY, "1200")):
         expect(page.locator(selektor)).to_contain_text(zmierzone)
-        expect(page.locator(selektor)).to_contain_text("nieraportowane")
+        expect(page.locator(selektor)).to_contain_text("suma niepełna")
 
 
 @pytest.mark.parametrize("sesja",["sesja-abc-123", None], ids=["z_sesja", "bez_sesji"])

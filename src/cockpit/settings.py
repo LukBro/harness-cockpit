@@ -1,6 +1,12 @@
 """Konfiguracja: zmienna srodowiskowa ma pierwszenstwo nad plikiem (BRO-98)."""
-from pydantic import Field, SecretStr, model_validator
+from pydantic import BaseModel, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class CenaModelu(BaseModel):
+    """Cena modelu w USD za milion tokenow (HAR-248)."""
+    wejscie_usd_za_mln: float = Field(ge=0, allow_inf_nan=False)
+    wyjscie_usd_za_mln: float = Field(ge=0, allow_inf_nan=False)
 
 
 class Settings(BaseSettings):
@@ -20,6 +26,9 @@ class Settings(BaseSettings):
     # Co ile sekund otwarty strumien runu sprawdza sesje (HAR-70; env COCKPIT_SESJA_KONTROLA_S).
     # Bez tego cisza w szynie trzymalaby strumien wygaslej sesji. ge=1: 0 sprawdzalby bez przerwy.
     sesja_kontrola_s: int = Field(default=15, ge=1)
+    # Cennik do kosztu szacunkowego (HAR-248; env COCKPIT_CENNIK jako JSON
+    # {model: {wejscie_usd_za_mln, wyjscie_usd_za_mln}}). Pusty: szacunku nie ma, cen nie zgadujemy.
+    cennik: dict[str, CenaModelu] = {}
     # Ciasteczko sesji z flaga Secure (HAR-48; env COCKPIT_CIASTECZKO_SECURE). Lokalny development
     # po http://localhost ustawia COCKPIT_CIASTECZKO_SECURE=0, inaczej przegladarka nie odesle ciasteczka.
     ciasteczko_secure: bool = True

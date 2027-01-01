@@ -123,6 +123,11 @@ def dodaj_wlasciciela(s: AsyncSession, tenant_id: str, user_id: str) -> None:
     s.add(Membership(tenant_id=tenant_id, user_id=user_id, rola=RolaWZespole.owner))
 
 
+def czy_wlasciciel(kontekst: Kontekst) -> bool:
+    """Agregaty kosztu zespolu i sume cudzego runu widzi tylko wlasciciel (HAR-248)."""
+    return kontekst.rola == RolaWZespole.owner
+
+
 def wymagaj(kontekst: Kontekst, uprawnienie: Uprawnienie) -> None:
     if uprawnienie not in MACIERZ_ROL[kontekst.rola]:
         raise Zabronione(f"rola {kontekst.rola.value} nie może {_CZYNNOSCI[uprawnienie]}")

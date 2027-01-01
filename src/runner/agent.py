@@ -192,9 +192,10 @@ def _nadpisania_z_pliku(plik: Path, backend: str) -> dict[Tier, str]:
 
 @dataclass(frozen=True)
 class ProfilBackendu:
-    """Model per Tier. Pelny profil backendu to BRO-98; tu tylko mapa modeli."""
+    """Model per Tier i nazwa backendu. Pelny profil backendu to BRO-98."""
 
     modele: Mapping[Tier, str]
+    backend: str = "claude"
 
     def model(self, tier: Tier) -> str:
         nazwa = self.modele.get(tier)
@@ -234,7 +235,7 @@ class ProfilBackendu:
             wartosc = zrodlo.get(f"COCKPIT_MODEL_{tier.value.upper()}", "").strip()
             if wartosc:
                 modele[tier] = wartosc
-        return cls(modele=MappingProxyType(modele))
+        return cls(modele=MappingProxyType(modele), backend=backend)
 
 
 def _sekcja(naglowek: str, linie: list[str]) -> list[str]:

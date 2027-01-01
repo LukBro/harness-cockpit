@@ -964,7 +964,8 @@ async def test_krok_mutantow_bez_przodka_diff_konczy_sie_porazka_kroku_bez_uruch
     przygotowany = SimpleNamespace(
         workflow=workflow,
         projekt=SimpleNamespace(capabilities={CAPABILITY: polecenie}),
-        worktree=SimpleNamespace(sciezka=tmp_path / "repo", katalog_runu=tmp_path / "run"))
+        worktree=SimpleNamespace(sciezka=tmp_path / "repo", katalog_runu=tmp_path / "run"),
+        pominiete_presetem=frozenset())
     krok = next(krok for krok in workflow.kroki if krok.id == "mutanty")
 
     with pytest.raises(PorazkaKroku) as wyjatek:

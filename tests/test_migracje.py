@@ -1221,3 +1221,53 @@ def test_migracja_powiadomien_dodaje_uruchamiajacego_runu_i_tabele_a_cofniecie_j
 
     assert _tabele_i_typy_w_public()[0] == przed
     assert "user_id" not in _kolumny_tabeli("run")
+
+
+# --- HAR-248: zuzycie runu (migracja 0022) ---
+
+KOLUMNY_ZUZYCIA = {"cost_source", "model", "duration_ms", "tool_calls", "cost_estimate_usd"}
+
+
+def _wstaw_krok_z_kosztem(c) -> None:
+    _wstaw_zespol(c)
+    _wstaw_run_ze_statusem(c, "r1", "to_accept")
+    c.execute(text(
+        "INSERT INTO step_run (id, tenant_id, run_id, step_id, agent_id, attempt, status, "
+        "cost_usd, updated_at) VALUES ('k1', 't1', 'r1', 's', '', 1, 'finished', 0.25, now())"))
+    c.commit()
+
+
+def test_dane_sprzed_migracji_zuzycia_maja_po_niej_brak_wartosci_i_zachowany_koszt(cfg):
+    command.upgrade(cfg, "0021")
+    assert not KOLUMNY_ZUZYCIA & set(_kolumny_tabeli("step_run"))  # kontrast
+    assert "preset" not in _kolumny_tabeli("run")
+    _z_polaczeniem(_wstaw_krok_z_kosztem)
+
+    command.upgrade(cfg, "0022")
+
+    kolumny = _kolumny_tabeli("step_run")
+    assert {k: kolumny.get(k) for k in KOLUMNY_ZUZYCIA} == {k: "YES" for k in KOLUMNY_ZUZYCIA}
+    assert _kolumny_tabeli("run").get("preset") == "YES"
+
+    def zapytaj(c):
+        krok = tuple(c.execute(text(
+            f"SELECT cost_usd, {', '.join(sorted(KOLUMNY_ZUZYCIA))} FROM step_run")).one())
+        return krok, c.execute(text("SELECT preset FROM run")).scalar_one()
+
+    assert _z_polaczeniem(zapytaj) == ((0.25, None, None, None, None, None), None)
+
+
+def test_cofniecie_migracji_zuzycia_usuwa_szesc_kolumn_i_zostawia_koszt_zmierzony(cfg):
+    command.upgrade(cfg, "0021")
+    _z_polaczeniem(_wstaw_krok_z_kosztem)
+    command.upgrade(cfg, "0022")
+
+    command.downgrade(cfg, "0021")
+
+    assert not KOLUMNY_ZUZYCIA & set(_kolumny_tabeli("step_run"))
+    assert "preset" not in _kolumny_tabeli("run")
+
+    def zapytaj(c):
+        return c.execute(text("SELECT cost_usd FROM step_run WHERE id = 'k1'")).scalar_one()
+
+    assert _z_polaczeniem(zapytaj) == 0.25

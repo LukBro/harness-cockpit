@@ -138,6 +138,7 @@ class Run(Base):
     bramki_pominiete: Mapped[int | None] = mapped_column(Integer, default=None)
     stan_pokrycia: Mapped[str | None] = mapped_column(String(16), default=None)
     bramki_powody: Mapped[dict | None] = mapped_column(JSON, default=None)  # krok -> kod D4
+    preset: Mapped[str | None] = mapped_column(String(20), default=None)     # HAR-248
 
     events: Mapped[list["Event"]] = relationship(back_populates="run")
 
@@ -201,6 +202,13 @@ class StepRun(Base):
     tokens_out: Mapped[int | None] = mapped_column(Integer, default=None)
     num_turns: Mapped[int | None] = mapped_column(Integer, default=None)
     session_id: Mapped[str | None] = mapped_column(String(100), default=None)
+    # HAR-248: native | unavailable | bez_agenta; NULL = stary wiersz albo krok bez konca
+    cost_source: Mapped[str | None] = mapped_column(String(20), default=None)
+    model: Mapped[str | None] = mapped_column(String(100), default=None)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, default=None)
+    tool_calls: Mapped[int | None] = mapped_column(Integer, default=None)
+    # szacunek z cennika, liczony raz przy zapisie; nigdy nie udaje `cost_usd`
+    cost_estimate_usd: Mapped[float | None] = mapped_column(Float, default=None)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now, onupdate=_now)
 
 

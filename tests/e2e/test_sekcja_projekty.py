@@ -1165,3 +1165,35 @@ def test_zapis_nowej_komendy_w_trakcie_sprawdzenia_nie_jest_zgloszony_jako_zmian
     expect(wiersz.get_by_text("stary-wynik")).to_have_count(0)
     expect(_komenda(page, "lint")).to_have_value("git --exec-path")
     expect(page.get_by_text("zmieniła się w pliku")).to_have_count(0)
+
+
+def test_komenda_wpisana_w_trakcie_sprawdzenia_zostaje_w_polu_mimo_zmiany_w_pliku(projekt_do_gotowosci):
+    page, repo, _ = projekt_do_gotowosci
+    wstrzymane = []
+    page.route(SPRAWDZENIE, lambda r: wstrzymane.append(r))
+    _zmien_lint_w_pliku(repo)
+    with page.expect_request(SPRAWDZENIE, timeout=LIMIT_MS):
+        _start_sprawdzenia(page)
+    _komenda(page, "lint").fill("sh inna.sh")
+    _komenda(page, "lint").fill("sh pada.sh")   # z powrotem komenda sprzed sprawdzenia
+
+    wstrzymane[0].continue_()
+
+    expect(_wiersz(page, "lint").get_by_role("alert")).to_contain_text("zmieniła się w pliku", timeout=LIMIT_MS)
+    expect(_komenda(page, "lint")).to_have_value("sh pada.sh")
+
+
+def test_komenda_wpisana_w_trakcie_ponownego_odczytu_zostaje_w_polu(projekt_do_gotowosci):
+    page, repo, _ = projekt_do_gotowosci
+    odczyty = []
+    page.route(PROJEKT, lambda r: odczyty.append(r))   # odczyt po zapisie wstrzymany
+    _zapisz_bez_potwierdzenia(page, repo, _konflikt)   # zapis dochodzi do pliku
+    odczytywanie = _wiersz(page, "lint").get_by_text("Odczytuję zapisaną komendę…")
+    expect(odczytywanie).to_be_visible(timeout=LIMIT_MS)
+    assert len(odczyty) == 1
+
+    _komenda(page, "lint").fill("sh pada.sh")   # dokladnie komenda sprzed zapisu
+    odczyty[0].continue_()
+
+    expect(odczytywanie).to_have_count(0, timeout=LIMIT_MS)
+    expect(_komenda(page, "lint")).to_have_value("sh pada.sh")
