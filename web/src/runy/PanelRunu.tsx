@@ -108,15 +108,13 @@ export function PanelRunu({
   );
 }
 
-// API nie ma listy artefaktow, wiec czlowiek podaje sciezke w katalogu runu.
-function PodgladArtefaktu({ runId, stanRunnera }: { runId: string; stanRunnera: StanRunnera }) {
-  const offline = stanRunnera === "offline";
-  const [sciezka, setSciezka] = useState("workflow.yaml");
+// Odczyt pliku z katalogu runu; wspolny dla panelu runu i kart wariantow (HAR-215).
+export function useArtefakt(runId: string) {
   const [plik, setPlik] = useState<Artefakt | null>(null);
   const [blad, setBlad] = useState<string | null>(null);
   const [ladowanie, setLadowanie] = useState(false);
 
-  async function pokaz() {
+  async function pokaz(sciezka: string) {
     setPlik(null);
     setBlad(null);
     const czesci = sciezka.trim().split("/");
@@ -138,16 +136,17 @@ function PodgladArtefaktu({ runId, stanRunnera }: { runId: string; stanRunnera: 
     }
   }
 
+  return { plik, blad, ladowanie, pokaz };
+}
+
+export function WynikArtefaktu({ plik, blad }: { plik: Artefakt | null; blad: string | null }) {
   return (
-    <div style={{ marginTop: 8 }}>
-      {offline && <p style={{ color: "var(--muted)" }}>{KOMUNIKAT_ARTEFAKTY_OFFLINE}</p>}
-      <label>
-        Ścieżka artefaktu <input type="text" value={sciezka} onChange={(e) => setSciezka(e.target.value)} />
-      </label>{" "}
-      <button type="button" onClick={() => void pokaz()} disabled={offline || ladowanie || sciezka.trim() === ""} {...opisOffline(offline)}>
-        {ladowanie ? "Wczytuję…" : "Pokaż artefakt"}
-      </button>
-      {blad && <p style={{ color: "var(--fail)" }}>Artefakt niedostępny: {blad}</p>}
+    <>
+      {blad && (
+        <p role="alert" style={{ color: "var(--fail)" }}>
+          Artefakt niedostępny: {blad}
+        </p>
+      )}
       {plik && (
         <>
           {plik.text === "" && <p style={{ color: "var(--muted)" }}>Plik jest pusty.</p>}
@@ -155,6 +154,26 @@ function PodgladArtefaktu({ runId, stanRunnera }: { runId: string; stanRunnera: 
           <pre style={{ whiteSpace: "pre-wrap", maxHeight: 300, overflow: "auto" }}>{plik.text}</pre>
         </>
       )}
+    </>
+  );
+}
+
+// API nie ma listy artefaktow, wiec czlowiek podaje sciezke w katalogu runu.
+function PodgladArtefaktu({ runId, stanRunnera }: { runId: string; stanRunnera: StanRunnera }) {
+  const offline = stanRunnera === "offline";
+  const [sciezka, setSciezka] = useState("workflow.yaml");
+  const { plik, blad, ladowanie, pokaz } = useArtefakt(runId);
+
+  return (
+    <div style={{ marginTop: 8 }}>
+      {offline && <p style={{ color: "var(--muted)" }}>{KOMUNIKAT_ARTEFAKTY_OFFLINE}</p>}
+      <label>
+        Ścieżka artefaktu <input type="text" value={sciezka} onChange={(e) => setSciezka(e.target.value)} />
+      </label>{" "}
+      <button type="button" onClick={() => void pokaz(sciezka)} disabled={offline || ladowanie || sciezka.trim() === ""} {...opisOffline(offline)}>
+        {ladowanie ? "Wczytuję…" : "Pokaż artefakt"}
+      </button>
+      <WynikArtefaktu plik={plik} blad={blad} />
     </div>
   );
 }

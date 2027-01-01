@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { fetchZSesja } from "./Konto";
 import type { KrokGrafu, KrokRunu, ZdarzenieRunu } from "./api";
 import { napisStanuKroku, type StanRunnera } from "./WidokRunu";
+import { Konsensus } from "./runy/Konsensus";
 import { StrumienSubagenta } from "./runy/StrumienSubagenta";
 
 const KOMUNIKAT_BRAK_ZALEZNOSCI = "Brak danych o zależnościach kroków";
@@ -90,6 +91,7 @@ export function PrzebiegKrokow({
   const rozpoczete = [...new Set(kroki.map((k) => k.step_id))];
   const graf = useGraf(runId, stanRunnera, rozpoczete.length);
   const [wybrany, setWybrany] = useState<{ step: string; agent: string } | null>(null);
+  const [konsensus, setKonsensus] = useState<string | null>(null);
   const rzedy = graf ? rzedyGrafu(graf) : null;
   const agenci = subagenci(kroki, zdarzenia);
   const wGrafie = new Set(rzedy?.flat());
@@ -113,6 +115,16 @@ export function PrzebiegKrokow({
             {typ || "subagent"} · {agent}
           </button>
         ))}
+        {stan !== undefined && graf?.find((k) => k.id === stepId)?.consensus != null && (
+          <button
+            type="button"
+            aria-pressed={konsensus === stepId}
+            onClick={() => setKonsensus(konsensus === stepId ? null : stepId)}
+            style={{ display: "block", marginTop: 4 }}
+          >
+            Konsensus
+          </button>
+        )}
         {stan !== undefined && (
           <button type="button" disabled title="Powtórzenie kroku nie jest jeszcze dostępne." style={{ marginTop: 4 }}>
             Powtórz krok
@@ -147,6 +159,16 @@ export function PrzebiegKrokow({
           {karta(id)}
         </div>
       ))}
+      {konsensus && (
+        // nowa proba kroku montuje widok od zera: werdykty i podglady starej proby znikaja
+        <Konsensus
+          key={`${konsensus}:${Math.max(0, ...kroki.filter((k) => k.step_id === konsensus).map((k) => k.attempt))}`}
+          runId={runId}
+          stepId={konsensus}
+          zdarzenia={zdarzenia}
+          stanRunnera={stanRunnera}
+        />
+      )}
       {wybrany && <StrumienSubagenta stepId={wybrany.step} agentId={wybrany.agent} zdarzenia={zdarzenia} />}
     </section>
   );

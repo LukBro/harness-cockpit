@@ -25,8 +25,9 @@ steps:
     skill: programista
     needs: [plan, testy]
 """
-GRAF = [{"id": "plan", "needs": []}, {"id": "testy", "needs": []},
-        {"id": "scal", "needs": ["plan", "testy"]}]
+GRAF = [{"id": "plan", "needs": [], "consensus": None},
+        {"id": "testy", "needs": [], "consensus": None},
+        {"id": "scal", "needs": ["plan", "testy"], "consensus": None}]
 
 
 async def _run_z_definicja(swiat, katalog_runow, tresc: str | None = WORKFLOW) -> str:

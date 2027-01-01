@@ -109,6 +109,10 @@ class EventIn(BaseModel):
     kotwice: _ListaKotwic | None = None
     artefakty: _ListaArtefaktow | None = None
     manifest: _ListaManifestu | None = None    # tylko w context_manifest (HAR-169); egzekwuje services.runs
+    # wariant kroku (HAR-215), tylko w context_manifest; limity jak `LIMITY_POL_WARIANTU` runnera
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+    backend: str | None = Field(default=None, min_length=1, max_length=64)
+    artefakt: str | None = Field(default=None, min_length=1, max_length=500)
 
     def dane(self) -> dict | None:
         """Podane pola dowodowe jako `Event.dane`; zadne nie podane to None (SQL NULL), nie `{}`."""
@@ -123,6 +127,9 @@ class EventIn(BaseModel):
             dane["artefakty"] = self.artefakty
         if self.manifest is not None:
             dane["manifest"] = [w.model_dump() for w in self.manifest]
+        for pole in ("model", "backend", "artefakt"):
+            if (wartosc := getattr(self, pole)) is not None:
+                dane[pole] = wartosc
         return dane or None
 
 
@@ -232,6 +239,27 @@ class KrokGrafu(BaseModel):
     """Zaleznosci kroku z definicji zapisanej w katalogu runu (HAR-213)."""
     id: str
     needs: list[str]
+    consensus: int | None
+
+
+class WariantKonsensusu(BaseModel):
+    """Ostatnia proba jednego wariantu (HAR-215); null to brak danych, nigdy zgadywana wartosc."""
+    agent_id: str
+    model: str | None
+    backend: str | None
+    werdykt: str | None
+    powod: str | None
+    sciezka: str | None       # wzgledem katalogu runu, dla trasy artefaktow
+    odstaje: bool | None
+
+
+class KonsensusKroku(BaseModel):
+    step_id: str
+    k: int | None
+    n: int | None
+    status: Literal["zdany", "nieudany", "w_toku"] | None
+    zgodne: int | None        # liczebnosc najwiekszej grupy werdyktow
+    warianty: list[WariantKonsensusu]
 
 
 class Projekt(BaseModel):

@@ -52,6 +52,7 @@ LIMIT_LISTY_RUNOW = 100  # staly limit listy, bez paginacji (HAR-72)
 STATUSY_AKTYWNE = (RunStatus.pending, RunStatus.running, RunStatus.waiting)  # (HAR-58)
 _KONCZACE_KROK = frozenset({"step_finished", "step_failed"})
 KIND_MANIFESTU = "context_manifest"   # manifest warstw instrukcji kroku (HAR-169); nie rusza statusu runu
+_POLA_MANIFESTU = frozenset({"manifest", "model", "backend", "artefakt"})
 _PROBY_SEQ = 5  # ile razy powtarzamy wyliczenie seq po kolizji (HAR-25)
 _OGRANICZENIE_SEQ = "uq_event_run_seq"  # nazwa z UniqueConstraint(run_id, seq) w modelu
 _KOLUMNY_SEQ_SQLITE = frozenset({"event.run_id", "event.seq"})
@@ -504,7 +505,10 @@ async def zapisz_zdarzenie(
         raise NiespojneDane("kroki_weryfikujace wolno przeslac tylko w zdarzeniu run_finished")
     if dane and "manifest" in dane and kind != KIND_MANIFESTU:
         raise NiespojneDane("manifest wolno przeslac tylko w zdarzeniu context_manifest")
-    if dane and kind not in _KONCZACE_KROK and dane.keys() - {"manifest"}:
+    if dane and dane.keys() & _POLA_MANIFESTU and kind != KIND_MANIFESTU:
+        raise NiespojneDane(
+            "model, backend i artefakt wolno przeslac tylko w zdarzeniu context_manifest")
+    if dane and kind not in _KONCZACE_KROK and dane.keys() - _POLA_MANIFESTU:
         raise NiespojneDane(
             "dowod, verdict, kotwice i artefakty wolno przeslac tylko w zdarzeniu konca kroku")
     # tekst ponad limit nigdy nie udaje calosci: znacznik i pelna dlugosc (HAR-56)

@@ -32,8 +32,8 @@ from sse_starlette.sse import EventSourceResponse
 from cockpit.db import session as db_session
 from cockpit.db.session import get_session
 from cockpit.services import (
-    artefakty, decyzje, dostep, gotowosc_projektu, graf_runu, katalog, kroki, odbior,
-    odbior_dowody, pliki_runnera, projekty, sesje, skille_api, tickety, workflowy_api,
+    artefakty, decyzje, dostep, gotowosc_projektu, graf_runu, katalog, konsensus_runu, kroki,
+    odbior, odbior_dowody, pliki_runnera, projekty, sesje, skille_api, tickety, workflowy_api,
 )
 from cockpit.services import powiadomienia as uslugi_powiadomien
 from cockpit.services import runs as uslugi
@@ -60,6 +60,7 @@ from .schematy import (
     ImportWorkflowuIn,
     Katalog,
     KatalogOdswiezony,
+    KonsensusKroku,
     KrokGrafu,
     KrokRunu,
     ListaPlikow,
@@ -467,6 +468,19 @@ async def zaleznosci_runu(
     dostep.wymagaj(k, Uprawnienie.podglad)
     return await graf_runu.zaleznosci_krokow(
         s, k.tenant_id, run_id, bus.connected_runner_ids(), bus.zapytaj)
+
+
+@app.get("/api/runs/{run_id}/konsensus/{step_id}", response_model=KonsensusKroku,
+         responses=odpowiedzi_bledow(401, 403, 404, 422))
+async def konsensus_kroku(
+    run_id: str,
+    step_id: str,
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.podglad)
+    return await konsensus_runu.konsensus_kroku(
+        s, k.tenant_id, run_id, step_id, bus.connected_runner_ids(), bus.zapytaj)
 
 
 @app.get("/api/runs/{run_id}/diff", response_model=DiffRunu,
