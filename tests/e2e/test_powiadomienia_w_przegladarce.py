@@ -17,6 +17,8 @@ from playwright.sync_api import expect
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from test_zespol import NAZWA_A, NAZWA_B, _dwa_zespoly, _przelacz_na, _przelacznik, _zespoly_sesji
+
 pytestmark = [pytest.mark.e2e, pytest.mark.baza]
 
 LIMIT_MS = 12_000     # front odpytuje co 5 s
@@ -172,3 +174,116 @@ def test_ustawienia_powiadomien_zapisuja_sie_i_wracaja_po_ponownym_wejsciu(
         "email": False,
         "cisza": {"od": "22:00", "do": "07:00", "strefa": "Europe/Warsaw"},
     }
+
+
+def _link(adres: str, zespol: str, run_id: str) -> str:
+    return f"{adres}/?zespol={zespol}&run={run_id}&step_id={BRAMKA}"
+
+
+def _przycisk_przelacz(strona):
+    return strona.get_by_role("button", name=re.compile("Przełącz"))
+
+
+def _przelacz_i_zobacz_krok(strona, adres: str, baza: str, email: str, a: str, b: str, run_id: str):
+    przycisk = _przycisk_przelacz(strona)
+    expect(przycisk).to_be_visible(timeout=LIMIT_MS)
+    expect(przycisk.locator("xpath=..")).to_contain_text(NAZWA_A)
+    assert _zespoly_sesji(baza, email) == {b}          # propozycja, nie samoczynne przelaczenie
+
+    przycisk.click()
+
+    expect(strona.locator(f"[data-krok='{BRAMKA}']")).to_be_in_viewport(timeout=LIMIT_MS)
+    expect(strona).to_have_url(_link(adres, a, run_id))
+    assert _zespoly_sesji(baza, email) == {a}
+
+
+def test_link_do_runu_innego_zespolu_proponuje_przelaczenie_i_po_nim_pokazuje_czekajacy_krok(
+    zalogowana_strona, adres_kokpitu, token_runnera, dane_wlasciciela, czysta_baza
+):
+    strona = zalogowana_strona
+    email = dane_wlasciciela[0]
+    run_id = _run_na_bramce(adres_kokpitu, token_runnera, email)   # przed drugim runnerem
+    a, b = _dwa_zespoly(czysta_baza, email)
+    _w_bazie("UPDATE sesja SET tenant_id = :b", {"b": b}, zapis=True)
+    strona.set_viewport_size({"width": 1280, "height": 400})
+    strona.goto(_link(adres_kokpitu, a, run_id))
+
+    _przelacz_i_zobacz_krok(strona, adres_kokpitu, czysta_baza, email, a, b, run_id)
+
+    _przelacz_na(strona, NAZWA_B)                      # zwykle przelaczenie w belce (HAR-217)
+    expect(strona).to_have_url(f"{adres_kokpitu}/")
+
+
+def test_link_z_zespolem_przezywa_logowanie_na_konto_ktore_zaczyna_w_innym_zespole(
+    page, adres_kokpitu, token_runnera, dane_wlasciciela, czysta_baza
+):
+    email, haslo = dane_wlasciciela
+    run_id = _run_na_bramce(adres_kokpitu, token_runnera, email)
+    a, b = _dwa_zespoly(czysta_baza, email)
+    # logowanie wybiera najstarsze czlonkostwo
+    _w_bazie("UPDATE membership SET created_at = '2000-01-01' WHERE tenant_id = :b", {"b": b},
+             zapis=True)
+    page.set_viewport_size({"width": 1280, "height": 400})
+    page.goto(_link(adres_kokpitu, a, run_id))
+
+    page.get_by_label("E-mail").fill(email)
+    page.get_by_label("Hasło", exact=True).fill(haslo)
+    page.get_by_role("button", name="Zaloguj", exact=True).click()
+
+    _przelacz_i_zobacz_krok(page, adres_kokpitu, czysta_baza, email, a, b, run_id)
+
+
+def test_link_do_zespolu_do_ktorego_ktos_nie_nalezy_nie_proponuje_przelaczenia(
+    zalogowana_strona, adres_kokpitu
+):
+    zalogowana_strona.goto(_link(adres_kokpitu, str(uuid.uuid4()), str(uuid.uuid4())))
+
+    expect(zalogowana_strona.get_by_text("Nie znaleziono runu o tym identyfikatorze.")).to_be_visible(
+        timeout=LIMIT_MS)
+    # lista zespolow juz pobrana: dopiero teraz brak przycisku cos znaczy
+    expect(_przelacznik(zalogowana_strona)).to_be_visible(timeout=LIMIT_MS)
+    expect(_przycisk_przelacz(zalogowana_strona)).to_have_count(0)
+
+
+def test_w_trakcie_zapisu_ustawien_zadnego_pola_nie_da_sie_zmienic(
+    zalogowana_strona, adres_kokpitu
+):
+    strona = zalogowana_strona
+    wstrzymane = []
+
+    def wstrzymaj_zapis(route):
+        if route.request.method == "PUT":
+            wstrzymane.append(route)
+        else:
+            route.fallback()
+
+    strona.route("**/api/powiadomienia/ustawienia", wstrzymaj_zapis)
+    strona.get_by_test_id("pasek-boczny").get_by_role("button", name="Ustawienia").click()
+    sekcja = strona.get_by_role("region", name="Powiadomienia")
+    sekcja.get_by_label("Cisza nocna").check(timeout=LIMIT_MS)
+    sekcja.get_by_label("Strefa czasowa").fill("Europe/Warsaw")
+    pola = sekcja.locator("input")
+    expect(pola).to_have_count(9)
+
+    sekcja.get_by_role("button", name="Zapisz powiadomienia").click()
+
+    for i in range(9):
+        expect(pola.nth(i)).to_be_disabled(timeout=3000)
+    assert len(wstrzymane) == 1
+    wstrzymane[0].continue_()
+    expect(sekcja.get_by_role("status")).to_have_text("Zapisano.", timeout=LIMIT_MS)
+    for i in range(9):
+        expect(pola.nth(i)).to_be_enabled()
+    zapisane = strona.request.get(
+        f"{adres_kokpitu}/api/powiadomienia/ustawienia", timeout=LIMIT_MS).json()
+    for napis, wlaczone in (
+        ("Czeka na decyzję", zapisane["zdarzenia"]["approval"]),
+        ("Do odbioru", zapisane["zdarzenia"]["do_odbioru"]),
+        ("Przerwany", zapisane["zdarzenia"]["przerwany"]),
+        ("Nieudany", zapisane["zdarzenia"]["nieudany"]),
+        ("E-mail", zapisane["email"]),
+        ("Cisza nocna", zapisane["cisza"] is not None),
+    ):
+        expect(sekcja.get_by_role("checkbox", name=napis, exact=True)).to_be_checked(checked=wlaczone)
+    for napis, klucz in (("Od", "od"), ("Do", "do"), ("Strefa czasowa", "strefa")):
+        expect(sekcja.get_by_label(napis, exact=True)).to_have_value(zapisane["cisza"][klucz])

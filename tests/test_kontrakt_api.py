@@ -450,7 +450,7 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("GET", "/api/powiadomienia"), {"401", "500"}),
     (("POST", "/api/powiadomienia/{id}/przeczytane"), {"401", "403", "404", "500"}),
     (("GET", "/api/powiadomienia/ustawienia"), {"401", "500"}),
-    (("PUT", "/api/powiadomienia/ustawienia"), {"401", "403", "422", "500"}),
+    (("PUT", "/api/powiadomienia/ustawienia"), {"401", "403", "404", "422", "500"}),
 ],ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else "kody")
 def test_trasa_opisuje_kody_bledow_ktore_faktycznie_moze_zwrocic(schemat, klucz, oczekiwane):
     assert oczekiwane <= _kody_bledow(schemat, klucz)

@@ -641,6 +641,20 @@ class UstawieniaPowiadomien(BaseModel):
     cisza: CiszaNocna | None
 
 
+# Odpowiedz bez walidacji wejscia: strefa zapisana kiedys moze zniknac z bazy stref,
+# a czlowiek musi ja odczytac, zeby poprawic.
+class CiszaNocnaZapisana(BaseModel):
+    od: str
+    do: str
+    strefa: str
+
+
+class UstawieniaPowiadomienZapisane(BaseModel):
+    zdarzenia: ZdarzeniaPowiadomien
+    email: bool
+    cisza: CiszaNocnaZapisana | None
+
+
 class Powiadomienie(BaseModel):
     id: str
     rodzaj: Literal["approval", "do_odbioru", "przerwany", "nieudany"]

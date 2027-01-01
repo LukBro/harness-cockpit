@@ -15,7 +15,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cockpit.db.models import Membership, Powiadomienie, Run, RunStatus, User
+from cockpit.db.models import Membership, Powiadomienie, Run, RunStatus, Tenant, User
 
 from . import poczta, reset_hasla
 from .errors import BladPoczty, NieZnaleziono
@@ -67,11 +67,14 @@ async def dodaj(
     )).one_or_none()
     if czlonek is None or not (czlonek[0] or DOMYSLNE)["zdarzenia"][rodzaj]:
         return
+    # bez poczty rekord zostaje w aplikacji, ale nie czeka na list: po wlaczeniu nie ma zaleglej
+    # paczki, a brak konfiguracji nie kasuje listow wstrzymanych wczesniej cisza
+    pominiete_at = None if poczta.stan().skonfigurowana else datetime.now(timezone.utc)
     wstaw = sqlite.insert if s.get_bind().dialect.name == "sqlite" else postgresql.insert
     await s.execute(
         wstaw(Powiadomienie)
         .values(tenant_id=tenant_id, user_id=user_id, run_id=run_id, rodzaj=rodzaj,
-                step_id=step_id or None)
+                step_id=step_id or None, pominiete_at=pominiete_at)
         .on_conflict_do_nothing(index_elements=["run_id", "rodzaj"])
     )
 
@@ -84,8 +87,10 @@ async def ustawienia(s: AsyncSession, tenant_id: str, user_id: str) -> dict:
 
 
 async def zapisz_ustawienia(s: AsyncSession, tenant_id: str, user_id: str, nowe: dict) -> dict:
-    await s.execute(
+    wynik = await s.execute(
         update(Membership).where(*_czlonkostwo(tenant_id, user_id)).values(powiadomienia=nowe))
+    if wynik.rowcount == 0:
+        raise NieZnaleziono("czlonkostwo nieznane")
     await s.commit()
     return nowe
 
@@ -143,7 +148,7 @@ def _jedna_linia(tekst: str) -> str:
     return " ".join(tekst.split())
 
 
-def _list(wiersze: list) -> tuple[str, str]:
+def _list(wiersze: list, zespol: str) -> tuple[str, str]:
     adres = reset_hasla._adres_publiczny()
     tematy, akapity = [], []
     for p, workflow, ticket in wiersze:
@@ -153,13 +158,14 @@ def _list(wiersze: list) -> tuple[str, str]:
         if ticket:
             akapit += f", ticket {_jedna_linia(ticket)}"
         if adres:
-            parametry = {"run": p.run_id}
+            parametry = {"zespol": p.tenant_id, "run": p.run_id}
             if p.step_id:
                 parametry["step_id"] = p.step_id
             akapit += f"\n{adres}/?{urlencode(parametry)}"
         akapity.append(akapit)
     temat = tematy[0] if len(tematy) == 1 else f"powiadomienia o runach ({len(tematy)})"
-    return f"Harness Cockpit: {temat}", "\n\n".join(akapity) + "\n"
+    naglowek = f"Zespół: {_jedna_linia(zespol)}"
+    return f"Harness Cockpit: {temat}", "\n\n".join([naglowek, *akapity]) + "\n"
 
 
 async def wyslij_oczekujace(s: AsyncSession, teraz: datetime | None = None) -> int:
@@ -173,10 +179,6 @@ async def wyslij_oczekujace(s: AsyncSession, teraz: datetime | None = None) -> i
     teraz = teraz or datetime.now(timezone.utc)
     oczekuje = (Powiadomienie.wyslane_at.is_(None), Powiadomienie.pominiete_at.is_(None))
     if not poczta.stan().skonfigurowana:
-        # bez zaleglej paczki po wlaczeniu poczty
-        await s.execute(update(Powiadomienie).where(*oczekuje).values(pominiete_at=teraz)
-                        .execution_options(synchronize_session=False))
-        await s.commit()
         return 0
     odbiorcy = (await s.execute(
         select(Powiadomienie.tenant_id, Powiadomienie.user_id).where(*oczekuje).distinct()
@@ -207,8 +209,9 @@ async def _wyslij_odbiorcy(
         .with_for_update(of=Powiadomienie, skip_locked=True)
     )).all()
     czlonek = (await s.execute(
-        select(User.email, Membership.powiadomienia)
+        select(User.email, Membership.powiadomienia, Tenant.name)
         .join(Membership, Membership.user_id == User.id)
+        .join(Tenant, Tenant.id == Membership.tenant_id)
         .where(*_czlonkostwo(tenant_id, user_id))
     )).one_or_none()
     ustawione = None if czlonek is None else czlonek[1] or DOMYSLNE
@@ -222,7 +225,7 @@ async def _wyslij_odbiorcy(
         await s.rollback()
     else:
         try:
-            await poczta.wyslij(czlonek[0], *_list(wiersze))
+            await poczta.wyslij(czlonek[0], *_list(wiersze, czlonek[2]))
         except BladPoczty as e:
             await s.rollback()      # zostaje oczekujace: ponowienie w nastepnym przebiegu
             logger.warning("powiadomienie nie wyslane: %s", e)

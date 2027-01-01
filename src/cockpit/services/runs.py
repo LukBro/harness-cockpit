@@ -720,6 +720,10 @@ async def anuluj_run(
             )
         run.status = RunStatus.aborted
         run.reason = POWOD_ANULOWANIA
+        if run.user_id != user_id:      # o wlasnym anulowaniu czlowiek juz wie
+            # przed `s.add`, jak w przerwij_runy_offline
+            await powiadomienia.dodaj(
+                s, tenant_id=tenant_id, user_id=run.user_id, run_id=run_id, status=run.status)
         ev = Event(tenant_id=tenant_id, run_id=run_id, kind=KIND_ANULOWANIA,
                    text=POWOD_ANULOWANIA, text_full_len=len(POWOD_ANULOWANIA),
                    dane={"user_id": user_id},

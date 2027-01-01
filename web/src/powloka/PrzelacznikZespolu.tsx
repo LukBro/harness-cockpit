@@ -18,14 +18,15 @@ async function pobierzZespoly(): Promise<ZespolUzytkownika[]> {
 }
 
 // Pelne przeladowanie: zadne dane ani ?run= poprzedniego zespolu nie zostaja.
-async function przelacz(zespolId: string): Promise<void> {
+// `cel` inny niz "/" tylko dla linku z listu, ktorego run nalezy do zespolu docelowego.
+async function przelacz(zespolId: string, cel = "/"): Promise<void> {
   const r = await fetchZSesja("/api/zespoly/aktywny", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ zespol_id: zespolId }),
   });
   if (!r.ok) throw new Error(`aktywny: ${r.status}`);
-  window.location.assign("/");
+  window.location.assign(cel);
 }
 
 // Wspolna obietnica (jak odswiezanie w Konto): dwa przebiegi uniewaznialyby sobie token CSRF.
@@ -66,9 +67,22 @@ export function PrzelacznikZespolu({ moznaPorzucic }: { moznaPorzucic: () => boo
     };
   }, []);
 
+  function wybierz(zespolId: string, cel?: string) {
+    if (!moznaPorzucic()) return;
+    setZajety(true);
+    setBladPrzelaczenia(false);
+    przelacz(zespolId, cel).catch(() => {
+      setBladPrzelaczenia(true);
+      setZajety(false);
+    });
+  }
+
   if (zespoly === "ladowanie") return <p className="m-0 text-muted">Ładowanie zespołów…</p>;
   if (zespoly === "blad") return <p className="m-0 text-fail">Nie udało się pobrać zespołów.</p>;
   if (zespoly.length === 0) return <p className="m-0 text-muted">Brak zespołów.</p>;
+  // Link z listu (?zespol=) do innego zespolu: tylko propozycja, i tylko czlonkowi tego zespolu.
+  const zLinku = new URLSearchParams(window.location.search).get("zespol");
+  const proponowany = zespoly.find((z) => z.id === zLinku && !z.aktywny);
   return (
     <>
       <label className="flex min-w-0 items-center gap-2.5">
@@ -76,15 +90,7 @@ export function PrzelacznikZespolu({ moznaPorzucic }: { moznaPorzucic: () => boo
         <select
           value={zespoly.find((z) => z.aktywny)?.id ?? ""}
           disabled={zajety}
-          onChange={(e) => {
-            if (!moznaPorzucic()) return;
-            setZajety(true);
-            setBladPrzelaczenia(false);
-            przelacz(e.target.value).catch(() => {
-              setBladPrzelaczenia(true);
-              setZajety(false);
-            });
-          }}
+          onChange={(e) => wybierz(e.target.value)}
           className="min-w-0 rounded-control border border-solid border-control-line bg-control-bg px-[13px] py-2 font-sans text-[14px] font-medium text-ink"
         >
           {zespoly.map((z) => (
@@ -94,6 +100,14 @@ export function PrzelacznikZespolu({ moznaPorzucic }: { moznaPorzucic: () => boo
           ))}
         </select>
       </label>
+      {proponowany && (
+        <p role="status" className="m-0">
+          Ten link prowadzi do zespołu {proponowany.nazwa}.{" "}
+          <button type="button" disabled={zajety} onClick={() => wybierz(proponowany.id, `/${window.location.search}`)}>
+            Przełącz zespół
+          </button>
+        </p>
+      )}
       {bladPrzelaczenia && (
         <p role="alert" className="m-0 text-fail">
           Nie udało się przełączyć zespołu.

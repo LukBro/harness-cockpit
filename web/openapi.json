@@ -262,6 +262,29 @@
         "title": "CiszaNocna",
         "type": "object"
       },
+      "CiszaNocnaZapisana": {
+        "properties": {
+          "do": {
+            "title": "Do",
+            "type": "string"
+          },
+          "od": {
+            "title": "Od",
+            "type": "string"
+          },
+          "strefa": {
+            "title": "Strefa",
+            "type": "string"
+          }
+        },
+        "required": [
+          "od",
+          "do",
+          "strefa"
+        ],
+        "title": "CiszaNocnaZapisana",
+        "type": "object"
+      },
       "CzlonekZespolu": {
         "properties": {
           "dolaczyl_at": {
@@ -3406,6 +3429,34 @@
         "title": "UstawieniaPowiadomien",
         "type": "object"
       },
+      "UstawieniaPowiadomienZapisane": {
+        "properties": {
+          "cisza": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CiszaNocnaZapisana"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "email": {
+            "title": "Email",
+            "type": "boolean"
+          },
+          "zdarzenia": {
+            "$ref": "#/components/schemas/ZdarzeniaPowiadomien"
+          }
+        },
+        "required": [
+          "zdarzenia",
+          "email",
+          "cisza"
+        ],
+        "title": "UstawieniaPowiadomienZapisane",
+        "type": "object"
+      },
       "WalidacjaStruktury": {
         "additionalProperties": false,
         "properties": {
@@ -5143,7 +5194,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UstawieniaPowiadomien"
+                  "$ref": "#/components/schemas/UstawieniaPowiadomienZapisane"
                 }
               }
             },
@@ -5199,7 +5250,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UstawieniaPowiadomien"
+                  "$ref": "#/components/schemas/UstawieniaPowiadomienZapisane"
                 }
               }
             },
@@ -5224,6 +5275,16 @@
               }
             },
             "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
           },
           "409": {
             "content": {

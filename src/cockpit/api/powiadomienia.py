@@ -10,7 +10,12 @@ from cockpit.db.session import get_session
 from cockpit.services import dostep, powiadomienia
 from cockpit.services.dostep import Kontekst, Uprawnienie
 
-from .schematy import ListaPowiadomien, UstawieniaPowiadomien, odpowiedzi_bledow
+from .schematy import (
+    ListaPowiadomien,
+    UstawieniaPowiadomien,
+    UstawieniaPowiadomienZapisane,
+    odpowiedzi_bledow,
+)
 from .zaleznosci import kontekst_sesji
 
 router = APIRouter(prefix="/api/powiadomienia")
@@ -37,7 +42,7 @@ async def przeczytane(
     return Response(status_code=204)
 
 
-@router.get("/ustawienia", response_model=UstawieniaPowiadomien,
+@router.get("/ustawienia", response_model=UstawieniaPowiadomienZapisane,
             responses=odpowiedzi_bledow(401, 403))
 async def odczytaj_ustawienia(
     k: Kontekst = Depends(kontekst_sesji), s: AsyncSession = Depends(get_session),
@@ -46,8 +51,8 @@ async def odczytaj_ustawienia(
     return await powiadomienia.ustawienia(s, k.tenant_id, k.user_id)
 
 
-@router.put("/ustawienia", response_model=UstawieniaPowiadomien,
-            responses=odpowiedzi_bledow(401, 403, 409, 422))
+@router.put("/ustawienia", response_model=UstawieniaPowiadomienZapisane,
+            responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
 async def zapisz_ustawienia(
     body: UstawieniaPowiadomien,
     k: Kontekst = Depends(kontekst_sesji), s: AsyncSession = Depends(get_session),

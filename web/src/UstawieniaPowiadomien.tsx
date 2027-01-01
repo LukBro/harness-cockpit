@@ -75,52 +75,55 @@ export function SekcjaPowiadomien() {
       )}
       {ustawienia !== null && (
         <form onSubmit={(e) => void zapisz(e)}>
-          <fieldset>
-            <legend>Zdarzenia</legend>
-            {(Object.keys(ZDARZENIA) as (keyof typeof ZDARZENIA)[]).map((klucz) => (
-              <label key={klucz} style={{ display: "block" }}>
-                <input
-                  type="checkbox"
-                  checked={ustawienia.zdarzenia[klucz]}
-                  onChange={(e) => zmien({ ...ustawienia, zdarzenia: { ...ustawienia.zdarzenia, [klucz]: e.target.checked } })}
-                />{" "}
-                {ZDARZENIA[klucz]}
-              </label>
-            ))}
+          {/* Zmiana w trakcie PUT dostalaby "Zapisano.", choc nie poszla do serwera. */}
+          <fieldset disabled={zapisuje} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+            <fieldset>
+              <legend>Zdarzenia</legend>
+              {(Object.keys(ZDARZENIA) as (keyof typeof ZDARZENIA)[]).map((klucz) => (
+                <label key={klucz} style={{ display: "block" }}>
+                  <input
+                    type="checkbox"
+                    checked={ustawienia.zdarzenia[klucz]}
+                    onChange={(e) => zmien({ ...ustawienia, zdarzenia: { ...ustawienia.zdarzenia, [klucz]: e.target.checked } })}
+                  />{" "}
+                  {ZDARZENIA[klucz]}
+                </label>
+              ))}
+            </fieldset>
+            <label style={{ display: "block", marginTop: 8 }}>
+              <input type="checkbox" checked={ustawienia.email} onChange={(e) => zmien({ ...ustawienia, email: e.target.checked })} /> E-mail
+            </label>
+            <label style={{ display: "block", marginTop: 8 }}>
+              <input
+                type="checkbox"
+                checked={cisza !== null}
+                onChange={(e) =>
+                  zmien({
+                    ...ustawienia,
+                    cisza: e.target.checked ? { od: "22:00", do: "07:00", strefa: Intl.DateTimeFormat().resolvedOptions().timeZone } : null,
+                  })
+                }
+              />{" "}
+              Cisza nocna
+            </label>
+            {cisza !== null && (
+              <div>
+                <label>
+                  Od <input type="time" required value={cisza.od} onChange={(e) => zmien({ ...ustawienia, cisza: { ...cisza, od: e.target.value } })} />
+                </label>{" "}
+                <label>
+                  Do <input type="time" required value={cisza.do} onChange={(e) => zmien({ ...ustawienia, cisza: { ...cisza, do: e.target.value } })} />
+                </label>{" "}
+                <label>
+                  Strefa czasowa{" "}
+                  <input type="text" required maxLength={64} value={cisza.strefa} onChange={(e) => zmien({ ...ustawienia, cisza: { ...cisza, strefa: e.target.value } })} />
+                </label>
+              </div>
+            )}
+            <button type="submit" style={{ marginTop: 8 }}>
+              Zapisz powiadomienia
+            </button>
           </fieldset>
-          <label style={{ display: "block", marginTop: 8 }}>
-            <input type="checkbox" checked={ustawienia.email} onChange={(e) => zmien({ ...ustawienia, email: e.target.checked })} /> E-mail
-          </label>
-          <label style={{ display: "block", marginTop: 8 }}>
-            <input
-              type="checkbox"
-              checked={cisza !== null}
-              onChange={(e) =>
-                zmien({
-                  ...ustawienia,
-                  cisza: e.target.checked ? { od: "22:00", do: "07:00", strefa: Intl.DateTimeFormat().resolvedOptions().timeZone } : null,
-                })
-              }
-            />{" "}
-            Cisza nocna
-          </label>
-          {cisza !== null && (
-            <div>
-              <label>
-                Od <input type="time" required value={cisza.od} onChange={(e) => zmien({ ...ustawienia, cisza: { ...cisza, od: e.target.value } })} />
-              </label>{" "}
-              <label>
-                Do <input type="time" required value={cisza.do} onChange={(e) => zmien({ ...ustawienia, cisza: { ...cisza, do: e.target.value } })} />
-              </label>{" "}
-              <label>
-                Strefa czasowa{" "}
-                <input type="text" required maxLength={64} value={cisza.strefa} onChange={(e) => zmien({ ...ustawienia, cisza: { ...cisza, strefa: e.target.value } })} />
-              </label>
-            </div>
-          )}
-          <button type="submit" disabled={zapisuje} style={{ marginTop: 8 }}>
-            Zapisz powiadomienia
-          </button>
           {zapisano && <p role="status">Zapisano.</p>}
           {blad && (
             <p role="alert" style={{ color: "var(--fail)" }}>

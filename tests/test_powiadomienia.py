@@ -20,16 +20,17 @@ from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from cockpit.api import app as app_mod
 from cockpit.api import bus
 from cockpit.db import session as db_session
-from cockpit.db.models import Base, Membership, RolaWZespole, Run, Runner, RunStatus
+from cockpit.db.models import Base, Membership, RolaWZespole, Run, Runner, RunStatus, Tenant
 from cockpit.services import poczta
 from cockpit.services import runs as uslugi
+from cockpit.services.errors import NieZnaleziono
 from cockpit.settings import settings
 from sesja_testowa import zaloguj_klienta, zaloz_czlonka, zaloz_runnera, zaloz_wlasciciela
 from test_poczta import atrapa_smtp, poczta_skonfigurowana
@@ -342,7 +343,7 @@ async def test_ponowione_zakonczenie_runu_bez_zmiany_stanu_nie_tworzy_powiadomie
     assert await _rekordy(swiat) == []
 
 
-async def test_anulowanie_runu_przez_czlowieka_nie_tworzy_powiadomienia(swiat):
+async def test_anulowanie_wlasnego_runu_nie_tworzy_powiadomienia(swiat):
     klient = await swiat.klient(swiat.wlasciciel)
     await _ustaw(klient, do_odbioru=True, nieudany=True)
     run_id = await _na_bramce(swiat, klient)
@@ -352,6 +353,32 @@ async def test_anulowanie_runu_przez_czlowieka_nie_tworzy_powiadomienia(swiat):
     assert odp.status_code == 200, odp.text
     assert await _status(swiat, run_id) == RunStatus.aborted
     assert await _rekordy(swiat) == [("approval", run_id)]     # tylko to z bramki
+
+
+async def test_anulowanie_cudzego_runu_powiadamia_o_przerwaniu_tego_kto_go_uruchomil(swiat):
+    uruchamiajacy = await swiat.klient(swiat.czlonek)
+    kolega = await swiat.klient(swiat.wlasciciel)
+    run_id = await _start(uruchamiajacy)
+
+    odp = await kolega.post(f"/api/runs/{run_id}/cancel")
+
+    assert odp.status_code == 200, odp.text
+    assert await _status(swiat, run_id) == RunStatus.aborted
+    assert await _rekordy(swiat) == [("przerwany", run_id)]
+    assert [p["rodzaj"] for p in (await _moje(uruchamiajacy))["powiadomienia"]] == ["przerwany"]
+    assert (await _moje(kolega))["powiadomienia"] == []
+
+
+async def test_odrzucone_anulowanie_zakonczonego_cudzego_runu_nie_tworzy_powiadomienia(swiat):
+    uruchamiajacy = await swiat.klient(swiat.czlonek)
+    run_id = await _start(uruchamiajacy)
+    for krok, kind in ZAKONCZENIA["do_odbioru"]:
+        await _zdarzenie(uruchamiajacy, "token-a", run_id, krok, kind)
+
+    odp = await (await swiat.klient(swiat.wlasciciel)).post(f"/api/runs/{run_id}/cancel")
+
+    assert odp.status_code == 409, odp.text
+    assert await _rekordy(swiat) == []
 
 
 async def test_odrzucenie_na_bramce_nie_tworzy_powiadomienia(swiat):
@@ -433,7 +460,8 @@ async def test_list_idzie_w_przebiegu_w_tle_a_nie_w_trakcie_przyjmowania_zdarzen
     assert list_["To"] == "czlonek@example.com"       # uruchamiajacy, nie wlasciciel zespolu
     for czesc in (str(list_["Subject"]), list_.get_content()):
         assert WORKFLOW in czesc and TICKET in czesc, czesc
-    assert f"{ADRES}/?run={run_id}&step_id={BRAMKA}" in list_.get_content()
+    assert f"{ADRES}/?zespol={swiat.tenant}&run={run_id}&step_id={BRAMKA}" in list_.get_content()
+    assert "Browarek" in list_.get_content()
     assert await _poczta(swiat) == 0                  # wyslanego nie ponawiamy
     assert len(atrapa_smtp.wiadomosci) == 1
 
@@ -448,7 +476,9 @@ async def test_bez_adresu_publicznego_list_wychodzi_bez_linku(
 
     (list_,) = atrapa_smtp.wiadomosci
     tresc = list_.get_content()
-    assert "?run=" not in tresc and "://" not in tresc and "None" not in tresc
+    assert "run=" not in tresc and "zespol=" not in tresc
+    assert "://" not in tresc and "None" not in tresc
+    assert "Browarek" in tresc                       # bez linku tylko nazwa mowi, gdzie szukac
     assert WORKFLOW in _calosc(list_) and TICKET in _calosc(list_)
 
 
@@ -534,7 +564,38 @@ async def test_ticket_ze_znakiem_nowej_linii_nie_zatrzymuje_listow_do_pozostalyc
 
     await _poczta(swiat)
 
-    assert "czlonek@example.com" in _adresaci(atrapa_smtp)
+    assert _adresaci(atrapa_smtp) == ["a@example.com", "czlonek@example.com"]
+
+
+async def test_nazwa_zespolu_ze_znakiem_nowej_linii_stoi_w_liscie_w_jednej_linii(
+    swiat, poczta_skonfigurowana, atrapa_smtp,
+):
+    async with swiat.maker() as s:
+        await s.execute(update(Tenant).where(Tenant.id == swiat.tenant).values(name="Bro\nwarek"))
+        await s.commit()
+    await _na_bramce(swiat, await swiat.klient(swiat.wlasciciel))
+
+    assert await _poczta(swiat) == 1
+
+    assert "Bro warek" in atrapa_smtp.wiadomosci[0].get_content()
+
+
+async def test_list_z_czasu_ciszy_przetrwal_brak_poczty_i_wychodzi_po_jej_naprawieniu(
+    swiat, poczta_skonfigurowana, atrapa_smtp, monkeypatch,
+):
+    klient = await swiat.klient(swiat.wlasciciel)
+    await _ustaw(klient, cisza=NOC)
+    await _na_bramce(swiat, klient)
+    assert await _poczta(swiat, _o(23)) == 0
+    host = settings.smtp_host
+    monkeypatch.setattr(settings, "smtp_host", None)       # restart bez konfiguracji
+    assert await _poczta(swiat, _o(23, 30)) == 0
+    monkeypatch.setattr(settings, "smtp_host", host)
+    rano = _o(6, 30) + timedelta(days=1)
+
+    assert await _poczta(swiat, rano) == 1
+
+    assert _adresaci(atrapa_smtp) == ["a@example.com"]
 
 
 async def test_adresat_usuniety_z_zespolu_przed_wysylka_nie_dostaje_listu(
@@ -663,7 +724,8 @@ async def test_po_ciszy_wszystkie_zalegle_powiadomienia_ida_jedna_zbiorcza_wiado
 
     (list_,) = atrapa_smtp.wiadomosci
     for fragment in ("wydanie", "porzadki", "T-1", "T-2",
-                     f"?run={pierwszy}&step_id={BRAMKA}", f"?run={drugi}&step_id={BRAMKA}"):
+                     f"?zespol={swiat.tenant}&run={pierwszy}&step_id={BRAMKA}",
+                     f"?zespol={swiat.tenant}&run={drugi}&step_id={BRAMKA}"):
         assert fragment in _calosc(list_), fragment
     assert await _poczta(swiat, rano + timedelta(minutes=30)) == 0
     assert len(atrapa_smtp.wiadomosci) == 1
@@ -727,6 +789,54 @@ async def test_zla_strefa_albo_godzina_ciszy_jest_odrzucona_a_ustawienia_zostaja
 
     assert odp.status_code == 422, odp.text
     assert (await klient.get("/api/powiadomienia/ustawienia")).json() == {**DOMYSLNE, "cisza": NOC}
+
+
+async def test_zapis_ustawien_po_utracie_czlonkostwa_jest_bledem_a_nie_potwierdzeniem(swiat):
+    from cockpit.services import powiadomienia
+
+    async with swiat.maker() as s:
+        await s.execute(delete(Membership).where(Membership.user_id == swiat.czlonek.id))
+        await s.commit()
+
+    async with swiat.maker() as s:
+        with pytest.raises(NieZnaleziono):
+            await powiadomienia.zapisz_ustawienia(
+                s, swiat.tenant, swiat.czlonek.id, {**DOMYSLNE, "email": False})
+
+
+ZNIKLA_STREFA = {**DOMYSLNE, "cisza": {**NOC, "strefa": "Mars/Olympus"}}
+
+
+async def _wpisz_wprost(swiat, user_id: str, ustawienia: dict) -> None:
+    """Strefa, ktora byla poprawna przy zapisie, a potem znikla z bazy stref."""
+    async with swiat.maker() as s:
+        await s.execute(update(Membership).where(
+            Membership.tenant_id == swiat.tenant, Membership.user_id == user_id,
+        ).values(powiadomienia=ustawienia))
+        await s.commit()
+
+
+async def test_nieznana_juz_zapisana_strefa_nie_blokuje_odczytu_ani_poprawienia_ustawien(swiat):
+    klient = await swiat.klient(swiat.wlasciciel)
+    await _wpisz_wprost(swiat, swiat.wlasciciel.id, ZNIKLA_STREFA)
+
+    odp = await klient.get("/api/powiadomienia/ustawienia")
+
+    assert (odp.status_code, odp.json()) == (200, ZNIKLA_STREFA)
+    await _ustaw(klient, cisza=NOC)
+    assert (await klient.get("/api/powiadomienia/ustawienia")).json() == {**DOMYSLNE, "cisza": NOC}
+
+
+async def test_nieznana_strefa_jednego_odbiorcy_nie_zatrzymuje_listu_do_drugiego(
+    swiat, poczta_skonfigurowana, atrapa_smtp,
+):
+    await _na_bramce(swiat, await swiat.klient(swiat.wlasciciel), ticket="T-1")
+    await _na_bramce(swiat, await swiat.klient(swiat.czlonek), ticket="T-2")
+    await _wpisz_wprost(swiat, swiat.wlasciciel.id, ZNIKLA_STREFA)
+
+    await _poczta(swiat)
+
+    assert "czlonek@example.com" in _adresaci(atrapa_smtp)
 
 
 async def _klient_w_drugim_zespole(swiat) -> AsyncClient:
