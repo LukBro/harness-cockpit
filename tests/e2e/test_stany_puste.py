@@ -131,6 +131,13 @@ def test_stan_pusty_ma_nazwe_jedno_zdanie_i_jeden_przycisk_ktory_prowadzi_dalej(
         assert len(re.findall(r"[.!?](?=\s|$)", kontener.locator("p").inner_text())) == 1
         expect(kontener.locator("button, a, input, select")).to_have_count(1)
         expect(kontener).not_to_contain_text(re.compile("brak danych", re.IGNORECASE))
+        if stan == "brak-runnera":
+            # obok stanu nie ma zwyklej pustej listy
+            lista = page.get_by_role("region", name="Lista projektów", exact=True)
+            expect(lista).not_to_contain_text("Nie ma jeszcze projektów")
+            expect(lista).not_to_contain_text(re.compile("brak danych", re.IGNORECASE))
+        if stan == "zero-projektow":
+            expect(obszar.get_by_test_id("stan-pusty")).to_have_count(1)
         if stan == "zero-skilli":
             # globalne kafelki zostaja obok stanu pustego
             expect(page.get_by_role("article", name=f"Skill {GLOBALNY}", exact=True)).to_be_visible()
