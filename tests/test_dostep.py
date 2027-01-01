@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from datetime import datetime, timezone
 from types import MappingProxyType
 
 import pytest
@@ -28,7 +29,9 @@ from cockpit.services.dostep import (
     zmien_role,
 )
 from cockpit.services import dostep
-from cockpit.services.errors import BladDziedziny, NieZnaleziono, StanNiemozliwy, Zabronione
+from cockpit.services.errors import (
+    BladDziedziny, BrakCzlonkostwa, NieZnaleziono, StanNiemozliwy, Zabronione,
+)
 
 URL = os.environ.get("COCKPIT_TEST_DATABASE_URL", "")
 tylko_postgres = pytest.mark.skipif(
@@ -826,3 +829,96 @@ async def test_dodany_wlasciciel_ma_w_bazie_czlonkostwo_z_rola_owner_we_wlasciwy
     async with maker() as s:
         wiersze = (await s.execute(select(Membership.tenant_id, Membership.user_id))).all()
     assert [tuple(w) for w in wiersze] == [(a, user_id)]
+
+
+# --- luki z przebiegu mutacyjnego (HAR-304) ------------------------------------------------------
+
+
+async def test_zmiana_w_zespole_zaczyna_sie_od_blokady_wiersza_tego_zespolu(maker):
+    t = await _zespol(maker, "A")
+    ja = await _czlonek(maker, t, OWNER, "o@przyklad.pl")
+    cel = await _czlonek(maker, t, MEMBER, "c@przyklad.pl")
+    async with _szpieg(maker)() as s:
+        await usun_czlonka(s, _ctx(t, ja, OWNER), cel)
+
+    blokada = s.zapytania[0]
+    sql = _poczatek_zapytania(blokada)
+    assert "FROM tenant WHERE tenant.id = " in sql, sql
+    assert sql.endswith("FOR NO KEY UPDATE"), sql   # nie wstrzymuje wstawiania wierszy z FK
+    assert list(blokada.compile().params.values()) == [t]
+
+
+async def test_przeniesienie_wlasnosci_blokuje_wlascicieli_wlasnego_zespolu(maker):
+    t = await _zespol(maker, "A")
+    ja = await _czlonek(maker, t, OWNER, "o@przyklad.pl")
+    cel = await _czlonek(maker, t, MEMBER, "c@przyklad.pl")
+    async with _szpieg(maker)() as s:
+        await dostep.przenies_wlasnosc(s, _ctx(t, ja, OWNER), cel)
+
+    [blokada] = _zapytania_o_wlascicieli(s.zapytania)
+    assert t in blokada.compile().params.values()
+
+
+@pytest.mark.parametrize(("operacja", "odmowa"), [
+    ("obcy", BrakCzlonkostwa), ("zaproszenie_na_admina", Zabronione),
+    ("usuniecie_admina", Zabronione), ("wlasnosc_na_siebie", StanNiemozliwy),
+])
+async def test_odmowa_dostepu_zawsze_podaje_powod(maker, operacja, odmowa):
+    t = await _zespol(maker, "A")
+    ja = await _czlonek(maker, t, OWNER, "o@przyklad.pl")
+    admin = await _czlonek(maker, t, ADMIN, "a@przyklad.pl")
+    async with maker() as s:
+        with pytest.raises(odmowa) as blad:
+            if operacja == "obcy":
+                await dostep.opusc(s, _ctx(t, "obcy", MEMBER))
+            elif operacja == "zaproszenie_na_admina":
+                dostep.wymagaj_zaproszenia(_ctx(t, admin, ADMIN), ADMIN)
+            elif operacja == "usuniecie_admina":
+                await usun_czlonka(s, _ctx(t, admin, ADMIN), admin)
+            else:
+                await dostep.przenies_wlasnosc(s, _ctx(t, ja, OWNER), ja)
+
+    [powod] = blad.value.args
+    assert isinstance(powod, str) and powod
+
+
+def _czlonkostwa_z_remisem(uzytkownik, zespol) -> list[Membership]:
+    """Najstarsze czlonkostwo ma najwieksze id; dwa mlodsze maja te sama date i sa zapisane
+    w kolejnosci przeciwnej do id. `uzytkownik` i `zespol` daja klucze obce, ktore tez jej przecza."""
+    dawniej, pozniej = (datetime(2026, 1, d, tzinfo=timezone.utc) for d in (1, 2))
+    return [
+        Membership(id=id_, tenant_id=zespol(n), user_id=uzytkownik(n), rola=MEMBER, created_at=kiedy)
+        for id_, n, kiedy in (("m3", "c", dawniej), ("m2", "a", pozniej), ("m1", "b", pozniej))
+    ]
+
+
+async def test_czlonkowie_sa_w_kolejnosci_dolaczenia_a_remis_rozstrzyga_identyfikator(maker):
+    async with maker() as s:
+        s.add(Tenant(id="t", name="A"))
+        s.add_all([User(id=f"u-{n}", email=f"{n}@przyklad.pl", haslo_skrot="x") for n in "abc"])
+        await s.flush()
+        for m in _czlonkostwa_z_remisem(lambda n: f"u-{n}", lambda n: "t"):
+            s.add(m)
+            await s.flush()
+        await s.commit()
+
+    async with maker() as s:
+        lista = await dostep.lista_czlonkow(s, _ctx("t", "u-a", OWNER))
+
+    assert [c["user_id"] for c in lista] == ["u-c", "u-b", "u-a"]
+
+
+async def test_zespoly_sa_w_kolejnosci_dolaczenia_a_remis_rozstrzyga_identyfikator(maker):
+    async with maker() as s:
+        s.add_all([Tenant(id=f"t-{n}", name=n) for n in "abc"])
+        s.add(User(id="u", email="u@przyklad.pl", haslo_skrot="x"))
+        await s.flush()
+        for m in _czlonkostwa_z_remisem(lambda n: "u", lambda n: f"t-{n}"):
+            s.add(m)
+            await s.flush()
+        await s.commit()
+
+    async with maker() as s:
+        lista = await dostep.lista_zespolow(s, "u", "t-a")
+
+    assert [z["id"] for z in lista] == ["t-c", "t-b", "t-a"]

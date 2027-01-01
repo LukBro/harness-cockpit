@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import tempfile
 
 import pytest
 
@@ -608,3 +609,48 @@ async def test_utworzenie_pliku_ze_zlym_zapytaniem_daje_zle_dane(projekt, dane):
     odp = await _wyk("create_file", **dane)
 
     _blad(odp, "zle_dane")
+
+
+# --- nowy plik: plik tymczasowy (HAR-304) --------------------------------------------------------
+
+
+async def test_nowy_plik_powstaje_przez_plik_tymczasowy_obok_celu_ukryty_i_z_koncowka_tmp(
+    projekt, monkeypatch,
+):
+    prawdziwy_link = os.link
+    migawki: list[list[str]] = []
+
+    def link_ze_migawka(zrodlo, cel):
+        migawki.append(_nazwy(projekt.korzen))
+        return prawdziwy_link(zrodlo, cel)
+
+    monkeypatch.setattr(os, "link", link_ze_migawka)
+
+    odp = await _wyk("create_file", sciezka=str(projekt.korzen / "a.txt"), tresc="nowe")
+
+    assert odp["ok"] is True, odp
+    [[tymczasowy]] = migawki
+    assert tymczasowy.startswith(".a.txt.") and tymczasowy.endswith(".tmp"), tymczasowy
+
+
+async def test_nowy_plik_nie_zalezy_od_systemowego_katalogu_tymczasowego(projekt, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(projekt.baza / "nie-ma"))
+
+    odp = await _wyk("create_file", sciezka=str(projekt.korzen / "a.txt"), tresc="nowe")
+
+    assert odp["ok"] is True, odp
+    assert (projekt.korzen / "a.txt").read_text(encoding="utf-8") == "nowe"
+
+
+async def test_nowy_plik_powstaje_takze_gdy_nie_da_sie_posprzatac_pliku_tymczasowego(
+    projekt, monkeypatch,
+):
+    def zepsute_unlink(*a, **kw):
+        raise OSError(errno.EIO, "odmowa przy unlink")
+
+    monkeypatch.setattr(os, "unlink", zepsute_unlink)
+
+    odp = await _wyk("create_file", sciezka=str(projekt.korzen / "a.txt"), tresc="nowe")
+
+    assert odp["ok"] is True, odp
+    assert (projekt.korzen / "a.txt").read_text(encoding="utf-8") == "nowe"

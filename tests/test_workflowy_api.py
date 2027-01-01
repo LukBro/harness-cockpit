@@ -34,6 +34,8 @@ from types import SimpleNamespace
 
 from httpx import AsyncClient
 from ruamel.yaml import YAML
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import async_sessionmaker
 from transport_asgi import TransportASGIStrumieniujacy
 
 from cockpit.api import bus
@@ -43,6 +45,7 @@ from cockpit.db.models import Project, Run, RunStatus
 from cockpit.services import workflowy_api
 from cockpit.services.invariants import Rola
 from cockpit.services.skills import Rejestr
+from cockpit.services.workflow import LIMIT_LISTY_STRUKTURY
 from procesy import uruchom_i_zbierz
 from sesja_testowa import zaloguj_klienta, zaloz_runnera, zaloz_wlasciciela
 from test_dostep import LIMIT_S, _czeka_na_blokade_wiersza, maker_pg, tylko_postgres
@@ -59,6 +62,7 @@ from test_skille_api import (
     _wstaw_definicje,
 )
 from test_skille_api import _lista as _lista_skilli
+from test_skille_zapis_api import _SesjaZeSzpiegiem
 from test_workflow_model import PLIK_NIEKANONICZNY, PLIK_Z_KOMENTARZAMI_I_CUDZYSLOWAMI
 
 FIXTURY_Z_INNYCH_TESTOW = (swiat,)   # fixture pytest zzaimportowana z innego pliku testow
@@ -1568,6 +1572,7 @@ async def test_struktura_dajaca_plik_wiekszy_niz_limit_odczytu_runnera_nie_jest_
         wersja=_sha(tresc))
 
     assert odp.status_code == 422, odp.text[:300]
+    assert "512 KB" in odp.json()["detail"]
     _nietkniety(swiat, plik, tresc)
 
 
@@ -1583,6 +1588,7 @@ async def test_zapis_po_zmianie_pliku_od_wczytania_jest_odrzucony_a_plik_nietkni
         klient, "x", swiat.projekt_a, [_k("plan", skill="planner")], wersja=wersja)
 
     assert odp.status_code == 409, odp.text
+    assert odp.json()["detail"] not in ("", "None")
     _nietkniety(swiat, plik, zmieniona)
 
 
@@ -1818,6 +1824,7 @@ async def test_cykl_tysiaca_krokow_to_odmowa_a_nie_awaria_i_plik_zostaje(swiat, 
             klient, "x", swiat.projekt_a, kroki, wersja=_sha(WF_POPRAWNY))
 
     assert odp.status_code == 422, odp.text[:300]
+    assert odp.json()["detail"] not in ("", "None")
     _nietkniety(swiat, plik, WF_POPRAWNY)
 
 
@@ -1828,6 +1835,7 @@ async def test_odczyt_workflow_z_nazwa_kroku_ktorej_nie_da_sie_odeslac_to_409_a_
     odp = await _czytaj(klient, "x", swiat.projekt_a)
 
     assert odp.status_code == 409, odp.text[:300]
+    assert odp.json()["detail"] not in ("", "None")
     _nietkniety(swiat, plik, tresc)
 
 
@@ -3030,11 +3038,12 @@ async def test_duplikat_pliku_nie_do_wczytania_to_422_i_nie_powstaje_kopia(swiat
     odp = await _duplikuj(klient, "x", swiat.projekt_a, "kopia")
 
     assert odp.status_code == 422, odp.text
+    assert odp.json()["detail"] not in ("", "None")
     assert not _plik_wf(swiat, "kopia").exists()
 
 
 @pytest.mark.parametrize("cialo", [
-    {}, {"new_name": 5}, {"new_name": None}, {"new_name": "kopia", "tresc": "x"},
+    {}, {"new_name": 5},{"new_name": None}, {"new_name": "kopia", "tresc": "x"},
 ], ids=["brak_nazwy", "liczba", "null", "obce_pole"])
 async def test_zle_cialo_duplikatu_to_422_bez_pytania_runnera(swiat, cialo):
     klient, _ = await _swiat_z_plikiem(swiat, WF_POPRAWNY)
@@ -3396,3 +3405,148 @@ async def test_dwa_przeplecione_importy_tej_samej_nazwy_wygrywa_dokladnie_jeden(
     assert sorted(o.status_code for o in odpowiedzi) == [201, 409], [o.text for o in odpowiedzi]
     zwyciezca = tresci[[o.status_code for o in odpowiedzi].index(201)]
     assert _plik_wf(swiat, "ok").read_bytes() == zwyciezca.encode()
+
+
+# =================================================================================
+# HAR-304: blokada projektu, limity struktury, nazwa w pliku, odwolania do skilli
+# =================================================================================
+
+@pytest.mark.parametrize("akcja", ["zapis", "zapis_struktury", "usuniecie", "duplikat", "import"])
+async def test_kazda_zmiana_pliku_workflow_blokuje_wiersz_projektu_w_postgresql(
+    swiat, monkeypatch, akcja,
+):
+    # SQLite ignoruje FOR UPDATE, wiec sprawdzamy zapytania skompilowane dla PostgreSQL
+    _skille_testowe(swiat)
+    _zapisz_wf_na_dysku(swiat, "x", WF_POPRAWNY)
+    klient = await _klient_z_katalogiem(swiat)
+    _SesjaZeSzpiegiem.zapytania = []
+    monkeypatch.setattr(db_session, "SessionLocal", async_sessionmaker(
+        swiat.maker.kw["bind"], class_=_SesjaZeSzpiegiem, expire_on_commit=False))
+
+    if akcja == "zapis":
+        odp = await _zapisz(klient, "x", swiat.projekt_a, WF_POPRAWNY)
+    elif akcja == "zapis_struktury":
+        odp = await _zapisz_strukture(
+            klient, "nowy", swiat.projekt_a, [_k("plan", skill="planner")], wersja=None)
+    elif akcja == "usuniecie":
+        odp = await _usun(klient, "x", swiat.projekt_a)
+    elif akcja == "duplikat":
+        odp = await _duplikuj(klient, "x", swiat.projekt_a, "kopia")
+    else:
+        odp = await _importuj(klient, swiat.projekt_a, "kopia", WF_POPRAWNY)
+
+    assert odp.status_code < 300, odp.text
+    sql = [str(z.compile(dialect=postgresql.dialect())) for z in _SesjaZeSzpiegiem.zapytania]
+    blokady = [q for q in sql if q.rstrip().endswith("FOR NO KEY UPDATE")]
+    assert len(blokady) == 1, sql
+    assert "FROM project" in blokady[0]
+
+
+@pytest.mark.parametrize(("zaleznosci", "status"), [
+    (LIMIT_LISTY_STRUKTURY, 200), (LIMIT_LISTY_STRUKTURY + 1, 409),
+], ids=["rowno_limit", "ponad_limit"])
+async def test_odczyt_kroku_z_zaleznosciami_ponad_limit_struktury_to_odmowa(
+    swiat, zaleznosci, status,
+):
+    tresc = WF_JEDEN_KROK + (
+        "  b:\n    skill: planner\n    needs: [" + ", ".join(["a"] * zaleznosci) + "]\n")
+    klient, _ = await _swiat_z_plikiem(swiat, tresc)
+
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == status, odp.text[:300]
+    if status == 409:
+        assert str(LIMIT_LISTY_STRUKTURY) in odp.json()["detail"]
+
+
+async def test_plik_rowny_limitowi_wielkosci_da_sie_odczytac_i_sprawdzic(swiat, monkeypatch):
+    klient, _ = await _swiat_z_plikiem(swiat)
+    monkeypatch.setattr(
+        workflowy_api, "LIMIT_PLIKU_WORKFLOW_B", len(WF_Z_POZYCJAMI.encode()))
+
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+    assert odczyt.status_code == 200, odczyt.text
+    walidacja = await _waliduj_strukture(
+        klient, "x", swiat.projekt_a, odczyt.json()["kroki"], odczyt.json()["pozycje"])
+
+    assert walidacja.status_code == 200, walidacja.text
+
+
+async def test_odczyt_za_duzego_pliku_workflow_podaje_limit_w_kilobajtach(swiat, monkeypatch):
+    monkeypatch.setenv("COCKPIT_MAX_READ_KB", "2048")
+    klient, _ = await _swiat_z_plikiem(swiat, WF_JEDEN_KROK + "# " + "z" * (512 * 1024) + "\n")
+
+    odp = await _czytaj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 409, odp.text[:300]
+    assert "512 KB" in odp.json()["detail"]
+
+
+async def test_struktura_workflow_ze_skillem_z_katalogu_domowego_czyta_sie_i_sprawdza(swiat):
+    _skill(swiat.dom, PODKATALOG, "domowy")
+    _zapisz_wf_na_dysku(swiat, "x", "name: x\nsteps:\n  a:\n    skill: domowy\n")
+    klient = await _klient_z_katalogiem(swiat)
+
+    odczyt = await _czytaj(klient, "x", swiat.projekt_a)
+    assert odczyt.status_code == 200, odczyt.text
+    walidacja = await _waliduj_strukture(klient, "x", swiat.projekt_a, [_k("a", skill="domowy")])
+
+    assert walidacja.status_code == 200, walidacja.text
+
+
+def test_wersja_pliku_z_samotnym_surogatem_da_sie_policzyc():
+    assert workflowy_api._wersja("\ud800") == hashlib.sha256(b"\xed\xa0\x80").hexdigest()
+
+
+_KROK_A = "steps:\n  a:\n    skill: planner\n"
+
+
+@pytest.mark.parametrize(("tresc", "oczekiwana"), [
+    ("steps:\n  a:\n    needs: []\n    name: w-kroku\n    skill: planner\nname: x\n",
+     'steps:\n  a:\n    needs: []\n    name: w-kroku\n    skill: planner\nname: "kopia"\n'),
+    ("opis: name\nname: x\n" + _KROK_A, 'opis: name\nname: "kopia"\n' + _KROK_A),
+    (_KROK_A + "name:\n", _KROK_A + 'name: "kopia"\n'),
+], ids=["name_w_kroku_po_pustej_liscie", "wartosc_name_przed_kluczem", "puste_name_po_krokach"])
+async def test_import_podmienia_tylko_nazwe_workflow_a_nie_inne_wystapienia_slowa_name(
+    swiat, tresc, oczekiwana,
+):
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _importuj(klient, swiat.projekt_a, "kopia", tresc)
+
+    assert odp.status_code < 300, odp.text
+    assert _plik_wf(swiat, "kopia").read_text(encoding="utf-8") == oczekiwana
+
+
+async def test_import_nazwy_z_kotwica_uzywana_gdzie_indziej_to_422_i_nic_nie_powstaje(swiat):
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _importuj(
+        klient, swiat.projekt_a, "kopia", "name: &n x\nopis: *n\n" + _KROK_A)
+
+    assert odp.status_code == 422, odp.text
+    assert odp.json()["detail"] not in ("", "None")
+    assert not _plik_wf(swiat, "kopia").exists()
+
+
+async def test_eksport_wymienia_skill_takze_gdy_wczesniejszy_krok_nie_ma_skilla(swiat):
+    _zapisz_wf_na_dysku(
+        swiat, "x", "name: x\nsteps:\n  a:\n    fanout: 2\n  b:\n    skill: planner\n")
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = await _eksportuj(klient, "x", swiat.projekt_a)
+
+    assert odp.status_code == 200, odp.text
+    assert [s["id"] for s in odp.json()["skille"]] == ["planner"]
+
+
+@pytest.mark.parametrize("akcja", ["eksport", "sprawdzenie_importu"])
+async def test_nazwa_skilla_nie_do_odeslania_to_409_a_nie_awaria(swiat, akcja):
+    tresc = 'name: x\nsteps:\n  a:\n    skill: "\\ud800"\n'
+    _zapisz_wf_na_dysku(swiat, "x", tresc)
+    klient = await _klient_z_katalogiem(swiat)
+
+    odp = (await _eksportuj(klient, "x", swiat.projekt_a) if akcja == "eksport"
+           else await _sprawdz_import(klient, swiat.projekt_a, "kopia", tresc))
+
+    assert odp.status_code == 409, odp.text[:300]

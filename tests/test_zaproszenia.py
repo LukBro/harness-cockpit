@@ -8,15 +8,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import false, select
+from sqlalchemy import false, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import Session
 
 from cockpit.api.app import app
 from cockpit.api.zaleznosci import CIASTECZKO_SESJI, NAGLOWEK_CSRF, NAGLOWEK_ZESPOLU
@@ -27,7 +28,7 @@ from cockpit.db.models import (
 from cockpit.services import dostep, konta, poczta, sesje, zespol
 from cockpit.services.dostep import OSTATNI_WLASCICIEL, ZESPOL_ZMIENIONY, Kontekst
 from cockpit.services.errors import (
-    BrakCzlonkostwa, NieZnaleziono, StanNiemozliwy, Zabronione,
+    BrakCzlonkostwa, NiespojneDane, NieZnaleziono, StanNiemozliwy, Zabronione,
 )
 from cockpit.settings import settings
 from sesja_testowa import HASLO_TESTOWE, zaloguj_klienta, zaloz_czlonka, zaloz_wlasciciela
@@ -200,13 +201,16 @@ async def test_dwa_rownolegle_przyjecia_tego_samego_zaproszenia_daja_jedno_czlon
 # --- AC2: siedem dni --------------------------------------------------------------------------
 
 
-async def test_zaproszenie_wygasa_po_siedmiu_dniach_od_wystawienia(swiat):
-    await _zapros(await swiat.jako(swiat.owner))
+async def test_zaproszenie_wygasa_po_siedmiu_dniach_od_wystawienia(swiat, monkeypatch):
+    klient = await swiat.jako(swiat.owner)
+    chwila = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=5)
+    monkeypatch.setattr(sesje, "teraz", lambda: chwila)   # obie daty z jednego zegara
+
+    await _zapros(klient)
 
     [z] = await _zaproszenia(swiat)
-
-    waznosc = sesje.na_utc(z.wygasa_at) - sesje.na_utc(z.created_at)
-    assert abs(waznosc - timedelta(days=7)) < timedelta(minutes=1)
+    assert sesje.na_utc(z.created_at) == chwila
+    assert sesje.na_utc(z.wygasa_at) == chwila + timedelta(days=7)
 
 
 async def test_zaproszenie_sprzed_szesciu_dni_jest_przyjmowane(swiat):
@@ -368,8 +372,9 @@ async def test_nieznany_link_zaproszenia_jest_odrzucony_bez_bledu_serwera(swiat,
 
 async def test_niezapisywalny_token_zaproszenia_to_nieznany_link_takze_bez_modelu_wejscia(swiat):
     async with swiat.maker() as s:
-        with pytest.raises(NieZnaleziono):
+        with pytest.raises(NieZnaleziono) as odmowa:
             await zespol.przyjmij(s, "sesja", swiat.gosc.id, "\ud800")
+    assert odmowa.value.args == (zespol.KOMUNIKAT_LINKU,)
 
 
 @pytest.mark.parametrize(("sesja", "kod"), [(False, 401), (True, 403)], ids=["bez_sesji", "bez_csrf"])
@@ -477,6 +482,7 @@ async def test_zaproszenie_przegrywajace_wyscig_o_ten_sam_adres_dostaje_konflikt
     odp = await wlasciciel.post(ZAPROSZENIA, json={"email": GOSC, "rola": "member"})
 
     assert odp.status_code == 409
+    assert odp.json()["detail"] not in (None, "", "None")
     assert [z.id for z in await _aktywne(swiat)] == [pierwsze.id]
 
 
@@ -1236,3 +1242,229 @@ async def test_zwykly_zapis_poza_zespolem_nie_wymaga_wskazania_zespolu(swiat):
 
     assert odp.is_success, odp.text
     assert await _liczba_runnerow(swiat) == 1
+
+
+# --- luki z przebiegu mutacyjnego (HAR-304) ------------------------------------------------------
+
+
+def _wlasciciel(swiat) -> Kontekst:
+    return Kontekst(user_id=swiat.owner.id, tenant_id=swiat.a, rola=OWNER)
+
+
+@pytest.mark.parametrize(("operacja", "odmowa"), [
+    ("zly_adres", NiespojneDane), ("juz_czlonek", StanNiemozliwy),
+    ("cudza_rola", Zabronione), ("nieznane_id", NieZnaleziono),
+    ("nieznany_token", NieZnaleziono), ("inny_adres", Zabronione),
+])
+async def test_odmowa_w_sprawie_zaproszenia_zawsze_podaje_powod(swiat, operacja, odmowa):
+    wystawione = await _zapros(await swiat.jako(swiat.owner), rola="admin")
+    admin = Kontekst(user_id=swiat.admin.id, tenant_id=swiat.a, rola=ADMIN)
+
+    async with swiat.maker() as s:
+        with pytest.raises(odmowa) as blad:
+            if operacja == "zly_adres":
+                await zespol.zapros(s, _wlasciciel(swiat), "bez-malpy", "member")
+            elif operacja == "juz_czlonek":
+                await zespol.zapros(s, _wlasciciel(swiat), swiat.member.email, "member")
+            elif operacja == "cudza_rola":
+                await zespol.zapros(s, admin, GOSC, "member")
+            elif operacja == "nieznane_id":
+                await zespol.odwolaj(s, _wlasciciel(swiat), "nie-ma")
+            elif operacja == "nieznany_token":
+                await zespol.przyjmij(s, "sesja", swiat.gosc.id, "nie-ma")
+            else:
+                await zespol.przyjmij(s, "sesja", swiat.obcy_owner.id, _token(wystawione["link"]))
+
+    [powod] = blad.value.args
+    assert isinstance(powod, str) and powod
+
+
+async def test_adres_o_dlugosci_320_znakow_dostaje_zaproszenie(swiat):
+    adres = "a" * (320 - len("@example.com")) + "@example.com"
+
+    async with swiat.maker() as s:
+        await zespol.zapros(s, _wlasciciel(swiat), adres, "member")
+
+    assert [z.email for z in await _zaproszenia(swiat)] == [adres]
+
+
+async def test_adres_ktory_po_zmniejszeniu_liter_ma_321_znakow_nie_dostaje_zaproszenia(swiat):
+    adres = "\u0130" + "a" * (319 - len("@example.com")) + "@example.com"
+    assert (len(adres), len(adres.lower())) == (320, 321)
+
+    async with swiat.maker() as s:
+        with pytest.raises(NiespojneDane):
+            await zespol.zapros(s, _wlasciciel(swiat), adres, "member")
+
+    assert await _zaproszenia(swiat) == []
+
+
+async def test_zaproszenie_tego_samego_adresu_w_innym_zespole_nie_przeszkadza_i_zostaje_czynne(swiat):
+    cudze = await _zapros(await swiat.jako(swiat.obcy_owner), "nowa@example.com", "admin")
+
+    nasze = await _zapros(await swiat.jako(swiat.admin), "nowa@example.com", "member")
+
+    assert {(z.id, z.tenant_id) for z in await _aktywne(swiat)} == {
+        (cudze["id"], swiat.b), (nasze["id"], swiat.a)}
+
+
+@pytest.mark.parametrize("operacja", ["ponow", "odwolaj"])
+async def test_administrator_nie_dowiaduje_sie_o_zaproszeniu_na_admina_w_cudzym_zespole(swiat, operacja):
+    cudze = await _zapros(await swiat.jako(swiat.obcy_owner), "nowa@example.com", "admin")
+    przed = await _wiersze(swiat)
+    admin = Kontekst(user_id=swiat.admin.id, tenant_id=swiat.a, rola=ADMIN)
+
+    async with swiat.maker() as s:
+        with pytest.raises(NieZnaleziono):
+            await getattr(zespol, operacja)(s, admin, cudze["id"])
+
+    assert await _wiersze(swiat) == przed
+
+
+async def test_zaproszenie_zamkniete_w_trakcie_ponawiania_nie_dostaje_nowego_linku(swiat, monkeypatch):
+    wystawione = await _zapros(await swiat.jako(swiat.owner))
+    przed = await _wiersze(swiat)
+    oryginal = AsyncSession.execute
+    zamkniecia: list = []
+
+    async def zamknij_po_odczycie(self, statement, *args, **kwargs):
+        wynik = await oryginal(self, statement, *args, **kwargs)
+        if str(statement).startswith("SELECT zaproszenie.email, zaproszenie.rola"):
+            zamkniecia.append(await oryginal(
+                self, update(Zaproszenie).values(przyjete_at=sesje.teraz())))
+        return wynik
+
+    monkeypatch.setattr(AsyncSession, "execute", zamknij_po_odczycie)
+
+    async with swiat.maker() as s:
+        with pytest.raises(NieZnaleziono) as odmowa:
+            await zespol.ponow(s, _wlasciciel(swiat), wystawione["id"])
+
+    assert len(zamkniecia) == 1, "zamknięcie nie weszło między odczyt a zapis"
+    [powod] = odmowa.value.args
+    assert isinstance(powod, str) and powod
+    assert await _wiersze(swiat) == przed
+
+
+async def test_ponowne_wyslanie_trafia_na_adres_zaproszonego_z_tematem(swiat, smtp, monkeypatch):
+    wlasciciel = await swiat.jako(swiat.owner)
+    wystawione = await _zapros(wlasciciel)
+    listy: list = []
+    monkeypatch.setattr(poczta, "_wyslij_blokujaco",
+                        lambda wiadomosc, host, do: listy.append((do, wiadomosc["Subject"])))
+
+    odp = await wlasciciel.post(f"{ZAPROSZENIA}/{wystawione['id']}/ponow")
+
+    assert odp.status_code == 200, odp.text
+    [(do, temat)] = listy
+    assert do == GOSC
+    assert str(temat) not in ("", "None")
+
+
+async def test_zaproszenie_w_chwili_uplywu_terminu_nie_jest_juz_przyjmowane(swiat, monkeypatch):
+    token = _token((await _zapros(await swiat.jako(swiat.owner)))["link"])
+    async with swiat.maker() as s:
+        sesja, _ = await sesje.utworz(s, await s.get(User, swiat.gosc.id))
+    [z] = await _zaproszenia(swiat)
+    termin = sesje.na_utc(z.wygasa_at)
+    monkeypatch.setattr(sesje, "teraz", lambda: termin)
+
+    async with swiat.maker() as s:
+        with pytest.raises(NieZnaleziono) as odmowa:
+            await zespol.przyjmij(s, sesja, swiat.gosc.id, token)
+
+    assert odmowa.value.args == (zespol.KOMUNIKAT_LINKU,)
+    assert await _rola(swiat, swiat.a, swiat.gosc) is None
+
+
+async def test_przyjecie_zaproszenia_blokuje_zespol_ktory_zaprasza(swiat, monkeypatch):
+    """SQLite ignoruje blokady, więc sprawdzamy zapytanie i jego parametry."""
+    token = _token((await _zapros(await swiat.jako(swiat.owner)))["link"])
+    klient = await swiat.jako(swiat.gosc)
+    zapytania: list = []
+    oryginal = AsyncSession.execute
+
+    async def szpieg(self, statement, *args, **kwargs):
+        zapytania.append(statement)
+        return await oryginal(self, statement, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, "execute", szpieg)
+
+    assert (await _przyjmij(klient, token)).status_code == 200
+
+    blokady = [z.compile(dialect=postgresql.dialect()) for z in zapytania
+               if " ".join(str(z).split()).startswith("SELECT tenant.id FROM tenant ")]
+    assert [list(b.params.values()) for b in blokady] == [[swiat.a]]
+    assert str(blokady[0]).rstrip().endswith("FOR NO KEY UPDATE")
+
+
+async def test_link_z_zaproszenia_i_z_ponowienia_niesie_token_z_32_losowych_bajtow(swiat):
+    wlasciciel = await swiat.jako(swiat.owner)
+    pierwsze = await _zapros(wlasciciel)
+
+    ponowione = await wlasciciel.post(f"{ZAPROSZENIA}/{pierwsze['id']}/ponow")
+
+    assert ponowione.status_code == 200, ponowione.text
+    # 32 bajty w base64 URL bez dopelnienia to 43 znaki
+    assert [len(_token(w["link"])) for w in (pierwsze, ponowione.json())] == [43, 43]
+
+
+def _kolizja_w_slowach_postgresql(monkeypatch, model, ograniczenie: str) -> None:
+    """PostgreSQL podaje w błędzie nazwę ograniczenia, bez kolumn; SQLite odwrotnie."""
+    oryginal = Session.flush
+
+    def flush(self, *args, **kwargs):
+        if any(isinstance(obiekt, model) for obiekt in self.new):
+            raise IntegrityError("INSERT", {}, Exception(
+                f'duplicate key value violates unique constraint "{ograniczenie}"'))
+        return oryginal(self, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "flush", flush)
+
+
+async def test_kolizja_czynnych_zaproszen_zgloszona_przez_postgresql_to_konflikt(swiat, monkeypatch):
+    _kolizja_w_slowach_postgresql(monkeypatch, Zaproszenie, "uq_zaproszenie_czynne")
+
+    async with swiat.maker() as s:
+        with pytest.raises(StanNiemozliwy):
+            await zespol.zapros(s, _wlasciciel(swiat), GOSC, "member")
+
+    assert await _zaproszenia(swiat) == []
+
+
+async def test_inny_blad_zapisu_zaproszenia_nie_udaje_kolizji_adresow(swiat, monkeypatch):
+    _kolizja_w_slowach_postgresql(monkeypatch, Zaproszenie, "uq_zaproszenie_token_skrot")
+
+    async with swiat.maker() as s:
+        with pytest.raises(IntegrityError):
+            await zespol.zapros(s, _wlasciciel(swiat), GOSC, "member")
+
+
+async def test_czlonkostwo_zgloszone_przez_postgresql_jako_istniejace_zuzywa_link(swiat, monkeypatch):
+    token = _token((await _zapros(await swiat.jako(swiat.owner)))["link"])
+    async with swiat.maker() as s:
+        sesja, _ = await sesje.utworz(s, await s.get(User, swiat.gosc.id))
+    _kolizja_w_slowach_postgresql(monkeypatch, Membership, "uq_membership_tenant_user")
+
+    async with swiat.maker() as s:
+        assert await zespol.przyjmij(s, sesja, swiat.gosc.id, token) == swiat.a
+
+    assert (await _zaproszenia(swiat))[0].przyjete_at is not None
+
+
+async def test_oczekujace_zaproszenia_sa_w_kolejnosci_wystawienia_a_remis_rozstrzyga_identyfikator(
+    swiat,
+):
+    dawniej, pozniej = (datetime(2026, 1, d, tzinfo=timezone.utc) for d in (1, 2))
+    async with swiat.maker() as s:
+        # kolejność zapisu i adresów przeciwna do oczekiwanej przy remisie
+        for id_, adres, kiedy in (("z3", "c", dawniej), ("z2", "a", pozniej), ("z1", "b", pozniej)):
+            s.add(Zaproszenie(id=id_, tenant_id=swiat.a, email=f"{adres}@example.com", rola=MEMBER,
+                              token_skrot=id_, created_at=kiedy, wygasa_at=kiedy))
+            await s.flush()
+        await s.commit()
+
+    async with swiat.maker() as s:
+        lista = await zespol.oczekujace(s, _wlasciciel(swiat))
+
+    assert [z.id for z in lista] == ["z3", "z1", "z2"]
