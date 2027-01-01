@@ -237,7 +237,7 @@ export function PanelUruchomienia({
   }
 
   return (
-    <aside className="md:bg-panel lg:order-last lg:w-[340px] lg:flex-none lg:border-0 lg:border-l lg:border-solid lg:border-line">
+    <div className="md:bg-panel lg:order-last lg:w-[340px] lg:flex-none lg:border-0 lg:border-l lg:border-solid lg:border-line">
       <div ref={oknoRef} className="box-border text-[13px] max-md:text-[14px] md:p-6 lg:sticky lg:top-0 lg:max-h-screen lg:overflow-y-auto">
         <h2 className="m-0 text-[16px] font-semibold max-md:hidden">{opisywany ? `Uruchomienie: ${opisywany}` : "Uruchomienie"}</h2>
         <p className="m-0 mt-1 mb-5 text-muted max-md:hidden">Sprawdź, zanim ruszy.</p>
@@ -351,6 +351,6 @@ export function PanelUruchomienia({
         )}
         {bladUruchomienia && <p className="text-fail">{bladUruchomienia}</p>}
       </div>
-    </aside>
+    </div>
   );
 }

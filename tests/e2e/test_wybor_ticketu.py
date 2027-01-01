@@ -315,7 +315,9 @@ def _wpisz_identyfikator(page, ticket: str) -> None:
 
 
 def _przycisk_uruchom(page):
-    return page.get_by_role("button", name="Uruchom", exact=True)
+    # po wczytaniu liczb przycisk panelu nazywa sie "Uruchom N agentow" (HAR-323)
+    return page.get_by_role(
+        "button", name=re.compile(r"^Uruchom( (co najmniej )?\d+ (agenta|agentów))?$"))
 
 
 def _uruchom(page) -> None:

@@ -375,7 +375,7 @@ def test_start_bez_ticketu_nie_obiecuje_agentow_i_nie_wysyla_presetu(panel):
     with page.expect_request(
         lambda z: z.method == "POST" and z.url.endswith("/api/runs"), timeout=LIMIT_MS
     ) as zadanie:
-        _przycisk_uruchom(page).click()
+        _przycisk(page, "Uruchom").click()    # sam napis: bez obietnicy agentow
 
     cialo = zadanie.value.post_data_json
     assert cialo["workflow"] == "szkielet"
