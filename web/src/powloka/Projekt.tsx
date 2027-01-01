@@ -57,12 +57,12 @@ export function WyborProjektu({ projekt: { projekty, projektId, wybierz } }: { p
   if (projekty === "blad") return <p className="m-0 text-fail">Nie udało się pobrać projektów.</p>;
   if (projekty.length === 0) return <p className="m-0 text-muted">Brak projektów. Uruchomienie wklejonego ticketu wymaga projektu.</p>;
   return (
-    <label className="flex min-w-0 items-center gap-2.5">
+    <label className="flex min-w-0 items-center gap-2.5 whitespace-nowrap max-md:flex-1">
       Projekt{" "}
       <select
         value={projektId}
         onChange={(e) => wybierz(e.target.value)}
-        className="min-w-0 rounded-control border border-solid border-control-line bg-control-bg px-[13px] py-2 font-sans text-[14px] font-medium text-ink"
+        className="min-w-0 flex-1 rounded-control border border-solid border-control-line bg-control-bg px-[13px] py-2 font-sans text-[14px] font-medium text-ink"
       >
         <option value="">— wybierz —</option>
         {projekty.map((p) => (

@@ -10,11 +10,36 @@ import type {
 } from "./api";
 import { fetchZSesja, przeladujPoZgodzie } from "./Konto";
 import { pobierzTokenZespolow } from "./powloka/PrzelacznikZespolu";
+import { cn, Przycisk } from "./ui/Przycisk";
 
 const KOMUNIKAT_SIEC = "Brak połączenia z kokpitem.";
 const KOMUNIKAT_OGOLNY = "Nie udało się. Spróbuj ponownie.";
 const stylBlad: CSSProperties = { color: "var(--fail)" };
 const stylSzary: CSSProperties = { color: "var(--muted)" };
+
+// Ramka, nie tylko napis: akcje usuwajace maja sie odrozniac od reszty.
+export const stylGrozny: CSSProperties = { color: "var(--fail)", borderColor: "var(--fail-line)" };
+
+// Wspolne dla sekcji Ustawien: naglowek nad biala karta i pole z etykieta nad nim na telefonie.
+export const SEKCJA = "mb-6 text-[13px]";
+export const KARTA = "mb-6 rounded-card border border-solid border-line bg-panel p-4 text-[13px] md:px-[18px] *:first:mt-0 *:last:mb-0";
+// Pozycja listy: na telefonie przyciski pod tekstem, na desktopie po prawej.
+export const POZYCJA_LISTY =
+  "flex flex-col gap-2 border-0 border-b border-solid border-line py-2.5 last:border-b-0 md:flex-row md:items-center md:justify-between md:gap-4";
+// Male przyciski przy pozycjach na desktopie (plansza 1360: 28 px). Z rodzica: wlasna klasa zabralaby styl bazowy.
+const MALE_PRZYCISKI = "md:[&_button]:px-3 md:[&_button]:py-1.5 md:[&_button]:text-[12px]";
+export const AKCJE_POZYCJI = cn("flex flex-wrap gap-2 max-md:gap-2.5 max-md:*:flex-1 md:shrink-0 md:justify-end", MALE_PRZYCISKI);
+export const POLE = "flex flex-col gap-1.5 md:flex-row md:items-center md:gap-2 max-md:text-[14px] max-md:font-medium";
+export const FORMULARZ = "flex flex-col gap-3 md:flex-row md:flex-wrap md:items-center";
+
+export function Naglowek({ tytul, zdanie }: { tytul: string; zdanie: string }) {
+  return (
+    <>
+      <h2 className="m-0 text-[16px] font-semibold">{tytul}</h2>
+      <p className="mt-1 mb-3.5 text-muted">{zdanie}</p>
+    </>
+  );
+}
 
 const NAZWY_ROL: Record<RolaNazwa, string> = {
   owner: "właściciel",
@@ -22,6 +47,33 @@ const NAZWY_ROL: Record<RolaNazwa, string> = {
   member: "członek",
   viewer: "obserwator",
 };
+const WIERSZ =
+  "border-0 border-b border-solid border-line max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-2.5 max-md:px-4 max-md:py-3";
+const KOMORKA = "md:px-0 md:py-3 md:first:pl-4 md:last:pr-4 max-md:p-0";
+const NAGLOWEK_KOLUMNY = "bg-table-head text-[12px] font-semibold lowercase text-muted md:py-2.5";
+const ZNACZNIK = "inline-block whitespace-nowrap rounded-chip max-md:rounded-[5px] bg-info-bg px-2 py-[3px] text-[12px] font-medium text-(--link-hover)";
+
+const DOBA_MS = 24 * 60 * 60 * 1000;
+// Dni kalendarzowe od dzisiaj; round, bo doba przy zmianie czasu nie ma 24 h.
+function zaIleDni(iso: string): number {
+  return Math.round((new Date(iso).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / DOBA_MS);
+}
+
+function dataDolaczenia(iso: string): string {
+  const dni = zaIleDni(iso);
+  if (dni === 0) return "dzisiaj";
+  if (dni === -1) return "wczoraj";
+  const d = new Date(iso);
+  const rok = d.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  return d.toLocaleDateString("pl-PL", { day: "numeric", month: "long", year: rok });
+}
+
+function wygasniecie(iso: string): string {
+  if (new Date(iso).getTime() <= Date.now()) return "wygasło";
+  const dni = zaIleDni(iso);
+  if (dni === 0) return "wygasa dzisiaj";
+  return dni === 1 ? "wygasa jutro" : `wygasa za ${dni} dni`;
+}
 // Administrator rusza tylko role ponizej swojej; wlasciciela nie zaprasza nikt.
 const PONIZEJ_ADMINA: RolaNazwa[] = ["member", "viewer"];
 
@@ -167,134 +219,175 @@ export function SekcjaZespolu({ rola, email, moznaPorzucic }: { rola: string; em
   }
 
   return (
-    <section aria-label="Zespół">
-      <h2 style={{ fontSize: 16 }}>Zespół</h2>
+    <section aria-label="Zespół" className={SEKCJA}>
+      {/* Telefon: tytul daje zakladka, plansza nie ma tu naglowka; zostaje dla czytnika. */}
+      <div className="max-md:sr-only">
+        <h2 className="m-0 text-[20px] font-semibold">Członkowie zespołu</h2>
+        <p className="mt-1 mb-[18px] text-muted">
+          Definicje workflow i skilli są współdzielone przez repozytorium. Runner, ścieżki i tokeny integracji pozostają osobiste.
+        </p>
+      </div>
       {blad && (
         <p role="alert" style={stylBlad}>
           {blad}
         </p>
       )}
-      {czlonkowie === null && !bladPobrania && <p style={stylSzary}>Ładowanie…</p>}
-      {bladPobrania && (
-        <p role="alert" style={stylBlad}>
-          Nie udało się pobrać danych zespołu.
-        </p>
-      )}
-      {czlonkowie?.length === 0 && <p style={stylSzary}>Brak członków.</p>}
-      {czlonkowie !== null && czlonkowie.length > 0 && (
-        <table style={{ borderCollapse: "collapse", width: "100%", textAlign: "left" }}>
-          <thead>
-            <tr>
-              <th>Osoba</th>
-              <th>Rola</th>
-              <th>Dołączył</th>
-              <th>Akcje</th>
-            </tr>
-          </thead>
-          <tbody>
-            {czlonkowie.map((c) => (
-              <tr key={c.user_id}>
-                <td>{c.email}</td>
-                <td>
-                  {moze(c.rola) ? (
-                    <select aria-label={`Rola: ${c.email}`} value={c.rola} disabled={zajety} onChange={(e) => zmienRole(c, e.target.value as RolaNazwa)}>
-                      {roleDoZmiany(c.rola).map((r) => (
-                        <option key={r} value={r}>
-                          {NAZWY_ROL[r]}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    NAZWY_ROL[c.rola]
-                  )}
-                </td>
-                <td>{new Date(c.dolaczyl_at).toLocaleDateString("pl-PL")}</td>
-                <td>
-                  {c.email === email ? (
-                    <button type="button" onClick={opusc} disabled={zajety}>
-                      Opuść zespół
-                    </button>
-                  ) : (
-                    <>
-                      {moze(c.rola) && (
-                        <button type="button" onClick={() => usun(c)} disabled={zajety}>
-                          Usuń
-                        </button>
-                      )}{" "}
-                      {wlasciciel && (
-                        <button type="button" onClick={() => przekaz(c)} disabled={zajety}>
-                          Przekaż własność
-                        </button>
-                      )}
-                    </>
-                  )}
-                </td>
+      <div className="mb-3.5 overflow-hidden rounded-[12px] border border-solid border-line bg-panel md:rounded-card">
+        {czlonkowie === null && !bladPobrania && <p className="px-4" style={stylSzary}>Ładowanie…</p>}
+        {bladPobrania && (
+          <p role="alert" className="px-4" style={stylBlad}>
+            Nie udało się pobrać danych zespołu.
+          </p>
+        )}
+        {czlonkowie?.length === 0 && <p className="px-4" style={stylSzary}>Brak członków.</p>}
+        {czlonkowie !== null && czlonkowie.length > 0 && (
+          // Na telefonie wiersz staje sie kafelkiem; `display` gubi semantyke tabeli, stad jawne role.
+          <table role="table" className="w-full border-collapse text-left max-md:block">
+            <thead role="rowgroup" className="max-md:sr-only">
+              <tr role="row" className={WIERSZ}>
+                <th role="columnheader" className={cn(KOMORKA, NAGLOWEK_KOLUMNY, "md:w-[260px]")}>Osoba</th>
+                <th role="columnheader" className={cn(KOMORKA, NAGLOWEK_KOLUMNY, "md:w-[150px]")}>Rola</th>
+                <th role="columnheader" className={cn(KOMORKA, NAGLOWEK_KOLUMNY)}>Dołączył</th>
+                <th role="columnheader" className={cn(KOMORKA, NAGLOWEK_KOLUMNY)}>
+                  <span className="sr-only">Akcje</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+            </thead>
+            <tbody role="rowgroup" className="max-md:block">
+              {czlonkowie.map((c) => {
+                const ja = c.email === email;
+                const edytowalna = moze(c.rola);
+                return (
+                  <tr role="row" key={c.user_id} className={`${WIERSZ} last:border-b-0`}>
+                    <td role="cell" className={cn(KOMORKA, "max-md:min-w-0 max-md:text-[15px] font-medium [overflow-wrap:anywhere]", edytowalna ? "max-md:basis-full" : "max-md:flex-1", ja && edytowalna && "max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-2")}>
+                      {c.email}
+                      {ja && edytowalna && <span className={cn(ZNACZNIK, "md:hidden")}>to Ty</span>}
+                    </td>
+                    <td role="cell" className={cn(KOMORKA, edytowalna && "max-md:min-w-0 max-md:flex-1")}>
+                      {edytowalna ? (
+                        <select className="max-md:min-h-11 max-md:w-full max-md:text-[14px] md:h-[26px] md:py-0 md:text-[12px]" aria-label={`Rola: ${c.email}`} value={c.rola} disabled={zajety} onChange={(e) => zmienRole(c, e.target.value as RolaNazwa)}>
+                          {roleDoZmiany(c.rola).map((r) => (
+                            <option key={r} value={r}>
+                              {NAZWY_ROL[r]}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className={ZNACZNIK}>
+                          {NAZWY_ROL[c.rola]}
+                          {ja && <span className="md:hidden">, to Ty</span>}
+                        </span>
+                      )}
+                    </td>
+                    <td role="cell" className={cn(KOMORKA, "text-muted max-md:hidden")}>{dataDolaczenia(c.dolaczyl_at)}</td>
+                    {/* Telefon: `contents`, zeby "Usun" stanal obok listy rol. */}
+                    <td role="cell" className={cn(KOMORKA, "max-md:contents")}>
+                      <div className={cn("flex flex-wrap items-center gap-2 max-md:contents md:justify-end md:[&>button]:min-w-[90px]", MALE_PRZYCISKI)}>
+                        {ja ? (
+                          <>
+                            <span className={cn("md:contents", !edytowalna && "max-md:basis-full max-md:*:w-full")}>
+                              <button type="button" onClick={opusc} disabled={zajety}>
+                                Opuść zespół
+                              </button>
+                            </span>
+                            <span className="text-[12px] text-skipped max-md:hidden">to Ty</span>
+                          </>
+                        ) : (
+                          <>
+                            {edytowalna && (
+                              <button type="button" onClick={() => usun(c)} disabled={zajety} style={stylGrozny}>
+                                Usuń
+                              </button>
+                            )}
+                            {wlasciciel && (
+                              <span className="max-md:basis-full max-md:*:w-full md:contents">
+                                <button type="button" onClick={() => przekaz(c)} disabled={zajety}>
+                                  Przekaż własność
+                                </button>
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
       {zarzadza && (
         <>
-          <h3 style={{ fontSize: 14 }}>Zaproś do zespołu</h3>
-          <p style={stylSzary}>Link jest jednorazowy i wygasa po 7 dniach.</p>
-          <form aria-label="Zaproś do zespołu" onSubmit={zapros}>
-            <label>
-              E-mail <input type="email" value={adresat} onChange={(e) => setAdresat(e.target.value)} required maxLength={320} />
-            </label>{" "}
-            <label>
-              Rola{" "}
-              <select value={nowaRola} onChange={(e) => setNowaRola(e.target.value as RolaNazwa)}>
-                {roleDoZaproszenia.map((r) => (
-                  <option key={r} value={r}>
-                    {NAZWY_ROL[r]}
-                  </option>
-                ))}
-              </select>
-            </label>{" "}
-            <button type="submit" disabled={zajety}>
-              Zaproś
-            </button>
-          </form>
-          {wystawione && link && (
-            <div>
-              <p role="status">
-                {wystawione.wyslano
-                  ? "Wysłaliśmy zaproszenie e-mailem. Możesz też przekazać link."
-                  : "E-mail nie został wysłany. Skopiuj link i przekaż go zaproszonej osobie."}
-              </p>
-              <label>
-                Link zaproszenia <input readOnly value={link} size={60} />
-              </label>{" "}
-              <button type="button" onClick={() => void kopiuj(link)}>
-                Kopiuj
-              </button>{" "}
-              <button type="button" onClick={() => setWystawione(null)}>
-                Zamknij
-              </button>
-              {kopia && <p role="status">{kopia}</p>}
-            </div>
-          )}
-          <h3 style={{ fontSize: 14 }}>Oczekujące</h3>
+          {/* Karta tylko na telefonie: plansza 1360 ma formularz wprost na tle. */}
+          <div className="mt-6 mb-[22px] max-md:mt-0 max-md:mb-3.5 max-md:rounded-[12px] max-md:border max-md:border-solid max-md:border-line max-md:bg-panel max-md:p-4">
+            <h3 className="m-0 text-[15px] font-semibold md:text-[16px]">Zaproś do zespołu</h3>
+            <p className="mt-1 mb-3.5 text-muted">Link jest jednorazowy i wygasa po 7 dniach. Przyjmie go wyłącznie konto o tym adresie.</p>
+            <form aria-label="Zaproś do zespołu" onSubmit={zapros} className={cn(FORMULARZ, "md:gap-2.5 md:[&_:is(input,select,button)]:h-[39px] md:[&_button]:py-0")}>
+              <label className={`${POLE} md:flex-1`}>
+                <span className="md:sr-only">Adres e-mail</span>
+                <input className="min-w-0 md:flex-1" type="email" placeholder="adres e-mail" value={adresat} onChange={(e) => setAdresat(e.target.value)} required maxLength={320} />
+              </label>
+              <label className={POLE}>
+                <span className="md:sr-only">Rola</span>
+                <select value={nowaRola} onChange={(e) => setNowaRola(e.target.value as RolaNazwa)}>
+                  {roleDoZaproszenia.map((r) => (
+                    <option key={r} value={r}>
+                      {NAZWY_ROL[r]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <Przycisk type="submit" className="max-md:mt-0.5 max-md:w-full" disabled={zajety}>
+                Zaproś
+              </Przycisk>
+            </form>
+            {wystawione && link && (
+              <div>
+                <p role="status">
+                  {wystawione.wyslano
+                    ? "Wysłaliśmy zaproszenie e-mailem. Możesz też przekazać link."
+                    : "E-mail nie został wysłany. Skopiuj link i przekaż go zaproszonej osobie."}
+                </p>
+                <div className={FORMULARZ}>
+                  <label className={`${POLE} md:flex-1`}>
+                    Link zaproszenia <input className="min-w-0 md:flex-1" readOnly value={link} />
+                  </label>
+                  <button type="button" onClick={() => void kopiuj(link)}>
+                    Kopiuj
+                  </button>
+                  <button type="button" onClick={() => setWystawione(null)}>
+                    Zamknij
+                  </button>
+                </div>
+                {kopia && <p role="status">{kopia}</p>}
+              </div>
+            )}
+          </div>
+          <h3 className="mt-0 mb-2.5 text-[13px] font-semibold uppercase text-muted max-md:sr-only">Oczekujące</h3>
           {zaproszenia === null && !bladPobrania && <p style={stylSzary}>Ładowanie…</p>}
           {zaproszenia?.length === 0 && <p style={stylSzary}>Brak oczekujących zaproszeń.</p>}
-          <ul aria-label="Oczekujące zaproszenia">
+          <ul aria-label="Oczekujące zaproszenia" className="m-0 flex list-none flex-col gap-2.5 p-0">
             {zaproszenia?.map((z) => (
-              <li key={z.id}>
-                <strong>{z.email}</strong> <span>{NAZWY_ROL[z.rola]}</span>
-                <span style={stylSzary}>
-                  {" "}
-                  · {new Date(z.wygasa_at).getTime() <= Date.now() ? "wygasło" : "wygasa"}: {new Date(z.wygasa_at).toLocaleString("pl-PL")}
-                </span>{" "}
+              <li key={z.id} className="flex flex-col gap-2.5 rounded-[12px] border border-solid border-line bg-panel p-4 md:flex-row md:items-center md:rounded-card md:py-3">
+                <div className="min-w-0 [overflow-wrap:anywhere] md:flex md:flex-1 md:items-center">
+                  <span className="block text-[15px] font-medium md:box-border md:w-[260px] md:pr-3 md:text-[13px] md:font-normal">{z.email}</span>
+                  <span className="text-muted md:w-[150px]">{NAZWY_ROL[z.rola]}</span>
+                  <span className="text-muted md:hidden"> · </span>
+                  <span className="text-wait" title={new Date(z.wygasa_at).toLocaleString("pl-PL")}>
+                    <span className="md:hidden">zaproszenie </span>
+                    {wygasniecie(z.wygasa_at)}
+                  </span>
+                </div>
                 {moze(z.rola) && (
-                  <>
+                  <div className={cn(AKCJE_POZYCJI, "max-md:[&>button:first-child]:flex-[1.3] max-md:[&>button:first-child]:px-2 max-md:[&>button:last-child]:px-4")}>
                     <button type="button" onClick={() => ponow(z)} disabled={zajety}>
                       Wyślij ponownie
-                    </button>{" "}
-                    <button type="button" onClick={() => odwolaj(z)} disabled={zajety}>
+                    </button>
+                    <button type="button" onClick={() => odwolaj(z)} disabled={zajety} style={stylGrozny}>
                       Odwołaj
                     </button>
-                  </>
+                  </div>
                 )}
               </li>
             ))}
