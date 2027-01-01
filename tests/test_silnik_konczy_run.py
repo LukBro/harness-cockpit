@@ -201,6 +201,11 @@ CZYSTE = {
         "kroki_do_powtorzenia",
     ),
     **_grupa(
+        "czysta funkcja na modelu w pamieci (HAR-248); jedyny jej wyjatek to nieznany preset, a ten "
+        "odrzuca walidacja polecenia i checkpointu przed wywolaniem (test_presety_glebokosci)",
+        "zastosuj_preset",
+    ),
+    **_grupa(
         "wyszukanie w slowniku wykonawcow; blad wykonawcy pokrywa wpis `wykonawca`",
         "WYKONAWCY_SYSTEMOWI.get",
     ),

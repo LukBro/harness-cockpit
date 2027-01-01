@@ -487,7 +487,7 @@ async def test_run_z_projektem_zespolu_wysyla_runnerowi_projektu_polecenie_run_w
     run_id = r.json()["run_id"]
     assert _w_kolejce(swiat.wiekszy) == [
         {"type": "run_workflow", "run_id": run_id, "workflow": "budowa",
-         "sciezka": "/home/b/repo-wiekszy"}]
+         "sciezka": "/home/b/repo-wiekszy", "preset": "standardowy"}]
     assert _w_kolejce(swiat.mniejszy) == []     # nie runner wybrany domyslnie
 
 
@@ -508,7 +508,7 @@ async def test_polecenie_run_workflow_nie_niesie_argv_ani_operacji(swiat):
     await swiat.klient.post("/api/runs", json={"project_id": swiat.projekt})
 
     (polecenie,) = _w_kolejce(swiat.wiekszy)
-    assert set(polecenie) == {"type", "run_id", "workflow", "sciezka"}
+    assert set(polecenie) == {"type", "run_id", "workflow", "sciezka", "preset"}
     assert polecenie["workflow"] == "szkielet"       # domyslna nazwa z RunCreate
 
 

@@ -75,7 +75,7 @@ WF_POPRAWNY = (
 WF_JEDEN_BLAD_I_JEDNO_OSTRZEZENIE = (
     "name: zeta\nsteps:\n"
     "  plan:\n    skill: planner\n"
-    "  review:\n    skill: recenzent\n    needs: [plan]\n    optional: true\n"
+    "  review:\n    skill: recenzent\n    needs: [plan]\n    role: author\n"
     "  koniec:\n    skill: ghost\n    needs: [review]\n")
 WF_DWA_BLEDY = (
     "name: dwa\nsteps:\n"
@@ -178,7 +178,7 @@ async def test_ostrzezenie_nie_liczy_sie_do_liczby_bledow_na_liscie(swiat):
 async def test_workflow_z_samym_ostrzezeniem_ma_zero_bledow_na_liscie(swiat):
     _skille_testowe(swiat)
     _zapisz_wf_na_dysku(swiat, "tylko-ostrzezenie", (
-        "name: tylko-ostrzezenie\nsteps:\n  plan:\n    skill: planner\n    optional: true\n"))
+        "name: tylko-ostrzezenie\nsteps:\n  plan:\n    skill: planner\n    role: reviewer\n"))
     klient = await _klient_z_katalogiem(swiat)
 
     odp = await _lista(klient, swiat.projekt_a)
@@ -314,20 +314,20 @@ async def test_ostrzezenie_jest_ostrzezeniem_a_nie_bledem_i_idzie_obok_bledu(swi
     odp = await _waliduj(klient, "zeta", swiat.projekt_a)
 
     assert _problemy(odp) == [
-        (OSTRZEZENIE, "review", "pole optional nie ma jeszcze skutku: silnik go nie odczytuje"),
+        (OSTRZEZENIE, "review", "role w kroku jest ignorowane: krok pojdzie z rola reviewer"),
         (BLAD, "koniec", "nieznany skill: ghost"),
     ]
 
 
 async def test_workflow_z_samym_ostrzezeniem_ma_na_liscie_problemow_tylko_ostrzezenie(swiat):
     _skille_testowe(swiat)
-    _zapisz_wf_na_dysku(swiat, "x", "name: x\nsteps:\n  plan:\n    skill: planner\n    optional: true\n")
+    _zapisz_wf_na_dysku(swiat, "x", "name: x\nsteps:\n  plan:\n    skill: planner\n    role: reviewer\n")
     klient = await _klient_z_katalogiem(swiat)
 
     odp = await _waliduj(klient, "x", swiat.projekt_a)
 
     assert _problemy(odp) == [
-        (OSTRZEZENIE, "plan", "pole optional nie ma jeszcze skutku: silnik go nie odczytuje")]
+        (OSTRZEZENIE, "plan", "role w kroku jest ignorowane: krok pojdzie z rola author")]
 
 
 async def test_rola_wpisana_w_kroku_jest_ostrzezeniem_z_rola_skilla_z_rejestru_projektu(swiat):
@@ -1047,13 +1047,13 @@ async def test_pominiety_skill_nie_przerywa_rejestru_wiec_skille_po_nim_sa_znane
 def test_rejestr_workflow_niesie_pola_skilla_z_katalogu_ale_bez_tresci_briefu():
     wiersz = SimpleNamespace(
         sciezka=".cockpit/skills/x/SKILL.md", rola="reviewer", problem=None, klucz="x",
-        nazwa="Skill X", consumes=None, produces=["raport.md"])
+        nazwa="Skill X", consumes=None, produces=["raport.md"], needs=["docker"])
 
     rejestr = workflowy_api._rejestr([wiersz], SimpleNamespace(path="/repo"), "/home/u")
 
     skill = rejestr.skille["x"]
     assert (skill.id, skill.name, skill.role) == ("x", "Skill X", Rola.reviewer)
-    assert (skill.consumes, skill.produces) == ([], ["raport.md"])
+    assert (skill.consumes, skill.produces, skill.needs) == ([], ["raport.md"], ["docker"])
     assert skill.brief == ""
     assert str(skill.katalog) == "/repo/.cockpit/skills/x"
     assert rejestr.pominiete == []

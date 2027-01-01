@@ -16,7 +16,6 @@ from cockpit.services.skills import Rejestr, rozstrzygnij_rejestr
 from cockpit.services.workflow import Poziom, Workflow, ma_bledy, wczytaj_workflow
 from cockpit.services.workflow_walidacja import (
     NIEPRZENOSNY_SKILL,
-    POLE_BEZ_KONSUMENTA,
     waliduj_workflow,
 )
 from runner.graf import PowodPominiecia, StanKroku, nastepne
@@ -64,11 +63,10 @@ def test_workflow_budowy_nie_wola_skilli_zaleznych_od_maszyny_autora(tmp_path):
     assert [p for p in problemy if p.kod == NIEPRZENOSNY_SKILL] == []
 
 
-def test_jedynym_ostrzezeniem_workflow_budowy_jest_pole_optional_bez_konsumenta(tmp_path):
+def test_workflow_budowy_nie_ma_zadnych_ostrzezen(tmp_path):
     workflow, rejestr, dom = wczytaj(tmp_path)
     problemy = waliduj_workflow(workflow, rejestr, dom)
-    ostrzezenia = {(p.krok, p.kod) for p in problemy if p.poziom == Poziom.ostrzezenie}
-    assert ostrzezenia == {("capture-lesson", POLE_BEZ_KONSUMENTA)}
+    assert [p for p in problemy if p.poziom == Poziom.ostrzezenie] == []
 
 
 def test_workflow_budowy_uzywa_wszystkich_szesciu_skilli_budowy(tmp_path):

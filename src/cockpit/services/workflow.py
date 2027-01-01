@@ -131,6 +131,45 @@ class Workflow(BaseModel):
         return self.model_dump() != self._migawka
 
 
+class Preset(StrEnum):
+    """Preset glebokosci runu (HAR-248); zamknieta lista."""
+
+    szybki = "szybki"
+    standardowy = "standardowy"
+    dokladny = "dokladny"
+
+
+MNOZNIK_PONOWIEN_DOKLADNY = 2    # nie wynika ze zrodel: wlasciciel moze zmienic
+
+
+def zastosuj_preset(workflow: Workflow, preset: str) -> tuple[Workflow, frozenset[str]]:
+    """(workflow efektywny, id krokow wylaczonych). Krokow nie usuwa; krok z `approval` nie wypada.
+
+    Kopii efektywnej NIGDY nie zapisujemy do pliku (`_zmieniony()` widzi ja jako edycje)."""
+    try:
+        preset = Preset(preset)
+    except ValueError:
+        raise NiespojneDane(f"nieznany preset: {preset!r}") from None
+    if preset == Preset.standardowy:
+        return workflow, frozenset()
+
+    def krok_presetu(krok: Krok) -> Krok:
+        zmiany: dict[str, Any] = {}
+        if preset == Preset.szybki:
+            zmiany["fanout"] = 1
+        if krok.on_fail is not None:
+            maks = (1 if preset == Preset.szybki
+                    else krok.on_fail.max * MNOZNIK_PONOWIEN_DOKLADNY)
+            zmiany["on_fail"] = krok.on_fail.model_copy(update={"max": maks})
+        return krok.model_copy(update=zmiany)
+
+    wylaczone = frozenset(
+        k.id for k in workflow.kroki
+        if preset == Preset.szybki and k.optional and not k.approval)
+    kroki = [krok_presetu(k) for k in workflow.kroki]
+    return workflow.model_copy(update={"kroki": kroki}), wylaczone
+
+
 # napis z pliku workflow nie przekroczy limitu odczytu runnera, wiec odczyt nie odbije sie od modelu
 NapisStruktury = Annotated[str, Field(max_length=512 * 1024)]
 # wieksza liczba calkowita nie przejdzie przez JSON ani do kanwy

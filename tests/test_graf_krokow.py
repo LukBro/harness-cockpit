@@ -979,6 +979,7 @@ def test_stany_krokow_i_powody_pominiec_maja_ustalone_wartosci_tekstowe():
         "pusty_foreach",
         "brak_wejscia",
         "zaleznosc_nieudana",
+        "wylaczony_presetem",
     ]
 
 

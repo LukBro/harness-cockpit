@@ -8,7 +8,8 @@ Modul nie dotyka bazy.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 from cockpit.services.invariants import profil_roli
@@ -18,6 +19,7 @@ from cockpit.services.kroki_systemowe import (
     SYSTEM_CHECK,
     opis_kroku,
 )
+from cockpit.services.pokrycie import PowodPominiecia
 from cockpit.services.skills import Rejestr, Skill
 from cockpit.services.walidacja import KLUCZ_ROLI, KLUCZE_DEFINICJI, waliduj_definicje
 from cockpit.services.workflow import Krok, Poziom, Problem, Workflow
@@ -35,7 +37,6 @@ FOREACH_NA_KROKU_SYSTEMOWYM = "foreach_na_kroku_systemowym"
 RETRY_NIE_WSTECZ = "retry_nie_wstecz"
 NIEPRZENOSNY_SKILL = "nieprzenosny_skill"
 NIEZNANY_KLUCZ = "nieznany_klucz"
-POLE_BEZ_KONSUMENTA = "pole_bez_konsumenta"
 ROLA_W_KROKU_IGNOROWANA = "rola_w_kroku_ignorowana"
 SKILL_I_SYSTEM = "skill_i_system"
 NIEZNANY_KROK_SYSTEMOWY = "nieznany_krok_systemowy"
@@ -60,9 +61,122 @@ _LINIA_O_TICKECIE = re.compile(r"ticket\.json|ticket\[")
 # Nazwa capability trafia do nazwy pliku dowodu (`dowod-<capability>.json`).
 WZORZEC_CAPABILITY = r"[A-Za-z0-9_-]{1,64}"
 
-_POLA_BEZ_KONSUMENTA = ("optional",)
-
 _POLA_KROKU = frozenset(Krok.model_fields) - {"id"}
+
+
+def kaskada_pominiec(
+    workflow: Workflow,
+    rejestr: Rejestr,
+    capabilities: Collection[str],
+    stany: Mapping[str, str],
+    wylaczone: Collection[str] = frozenset(),
+) -> tuple[dict[str, tuple[PowodPominiecia, str]], frozenset[str]]:
+    """Pominiecia krokow `oczekuje` do punktu stalego: wspolna regula silnika (`runner.graf`)
+    i podsumowania przed startem. `stany` to wartosci `StanKroku`; brak wpisu = `oczekuje`.
+
+    Zwraca (nowe pominiecia, kroki pominiete przez preset takze kaskadowo). Krok z `approval`
+    nie wypada przez utrate wejscia, ktorej zrodlem jest preset; inne powody dzialaja jak dla
+    kazdego kroku."""
+    ids = [k.id for k in workflow.kroki]
+    needs = {k.id: list(k.needs) for k in workflow.kroki}
+    krok_po_id = {k.id: k for k in workflow.kroki}
+    kontrakty = {k.id: _kontrakt(k, rejestr) for k in workflow.kroki}
+    przodkowie = {i: _przodkowie(i, needs) for i in ids}
+    lokalne = {i: stany.get(i, "oczekuje") for i in ids}
+    pominiecia: dict[str, tuple[PowodPominiecia, str]] = {}
+    z_presetu: set[str] = set()     # zrodla kaskady presetu
+
+    def utracone(producent: str) -> bool:
+        """Pominiety nic nie zapisal; nieudany tez nie, poza krokiem `check` (dowod porazki)."""
+        stan = lokalne[producent]
+        return stan == "pominiety" or (
+            stan == "nieudany" and krok_po_id[producent].system != SYSTEM_CHECK)
+
+    def brak_wejscia(i: str) -> tuple[tuple[PowodPominiecia, str] | None, bool]:
+        """(powod, czy zrodlem jest preset); utrata spoza presetu wygrywa."""
+        presetowy = None
+        consumes = kontrakty[i].consumes
+        zrodlo = (krok_po_id[i].foreach or "").partition("#")[0]    # tez wejscie kroku (HAR-248)
+        for artefakt in dict.fromkeys([*consumes, zrodlo]):
+            producenci = [
+                p for p in ids if p in przodkowie[i] and artefakt in kontrakty[p].produces]
+            if not producenci or not all(utracone(p) for p in producenci):
+                continue
+            wpis = (PowodPominiecia.brak_wejscia,
+                    f"brak wejścia: {artefakt} z kroku {producenci[0]}")
+            if not z_presetu.intersection(producenci):
+                if artefakt not in consumes:
+                    continue    # samo zrodlo `foreach` liczy sie tylko przy presecie
+                return wpis, False
+            presetowy = presetowy or wpis
+        return presetowy, presetowy is not None
+
+    def ma_capabilities(i: str) -> bool:
+        return all(c in capabilities for c in kontrakty[i].needs)
+
+    def powod(i: str) -> tuple[PowodPominiecia, str] | None:
+        # utracone wejscie jest dokladniejsza przyczyna niz nieudany przodek w ogole, wiec idzie
+        # przed `zaleznosc_nieudana`
+        wejscie, presetem = brak_wejscia(i)
+        if wejscie is not None and not (presetem and krok_po_id[i].approval):
+            if presetem and ma_capabilities(i):
+                z_presetu.add(i)
+            return wejscie
+        for przodek in ids:
+            if przodek in przodkowie[i] and lokalne[przodek] == "nieudany":
+                return PowodPominiecia.zaleznosc_nieudana, f"zależność nieudana: {przodek}"
+        for capability in kontrakty[i].needs:
+            if capability not in capabilities:
+                return PowodPominiecia.brak_capability, f"brak capability {capability}"
+        return None
+
+    # pominiete wczesniej: powodu w stanach nie ma, wiec zrodla presetu liczymy od nowa,
+    # od przodkow do potomkow
+    for i in sorted(ids, key=lambda i: len(przodkowie[i])):
+        if lokalne[i] != "pominiety" or not ma_capabilities(i):
+            continue
+        if i in wylaczone or (brak_wejscia(i)[1] and not krok_po_id[i].approval):
+            z_presetu.add(i)
+
+    # z presetem od przodkow do potomkow: zrodla kaskady musza byc znane przed konsumentem,
+    # inaczej wynik zalezalby od kolejnosci krokow w pliku i roznil sie po wznowieniu
+    kolejnosc = sorted(ids, key=lambda i: len(przodkowie[i])) if wylaczone else ids
+    while True:
+        liczba = len(pominiecia)
+        for i in kolejnosc:
+            if lokalne[i] != "oczekuje":
+                continue
+            if i in wylaczone:
+                znaleziony = (PowodPominiecia.wylaczony_presetem,
+                              "krok opcjonalny wyłączony presetem")
+                if ma_capabilities(i):
+                    z_presetu.add(i)
+            else:
+                znaleziony = powod(i)
+            if znaleziony is not None:
+                lokalne[i] = "pominiety"
+                pominiecia[i] = znaleziony
+        if len(pominiecia) == liczba:
+            break
+    uporzadkowane = {i: pominiecia[i] for i in ids if i in pominiecia}
+    return uporzadkowane, frozenset(z_presetu | {i for i in wylaczone if lokalne[i] == "pominiety"})
+
+
+@dataclass(frozen=True)
+class _Kontrakt:
+    """Artefakty i capabilities kroku: ze skilla albo z opisu kroku systemowego."""
+
+    consumes: tuple[str, ...]
+    produces: tuple[str, ...]
+    needs: tuple[str, ...]
+
+
+def _kontrakt(krok: Krok, rejestr: Rejestr) -> _Kontrakt:
+    if krok.skill is None:
+        opis = opis_kroku(krok)
+        return _Kontrakt(opis.consumes, opis.produces, opis.needs)
+    skill = rejestr.skille[krok.skill]
+    return _Kontrakt(tuple(skill.consumes), tuple(skill.produces), tuple(skill.needs))
 
 
 def _przodkowie(start: str, needs: dict[str, list[str]]) -> set[str]:
@@ -153,19 +267,10 @@ def _niezmienniki_kroku(krok: Krok, skill: Skill | None, workflow: Workflow) -> 
 def _ostrzezenia_kroku(krok: Krok, skill: Skill | None, workflow: Workflow) -> list[Problem]:
     """Ostrzezenia o polach kroku bez skutku (HAR-16); nie zmieniaja `ma_bledy()`.
 
-    Pole bez konsumenta: wlaczone `optional`. `role` w surowym kroku jest zawsze ignorowana -
-    rola pochodzi z rejestru - wiec ostrzegamy za kazdym razem, gdy klucz jest w pliku.
+    `role` w surowym kroku jest zawsze ignorowana - rola pochodzi z rejestru - wiec ostrzegamy
+    za kazdym razem, gdy klucz jest w pliku.
     """
-    problemy = [
-        Problem(
-            krok.id,
-            POLE_BEZ_KONSUMENTA,
-            f"pole {pole} nie ma jeszcze skutku: silnik go nie odczytuje",
-            Poziom.ostrzezenie,
-        )
-        for pole in _POLA_BEZ_KONSUMENTA
-        if getattr(krok, pole)
-    ]
+    problemy = []
     if KLUCZ_ROLI in workflow.surowy_krok(krok.id):
         komunikat = (
             f"role w kroku jest ignorowane: krok pojdzie z rola {skill.role.value}"

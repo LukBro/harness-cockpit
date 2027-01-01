@@ -437,8 +437,8 @@ async def test_brak_pliku_workflow_konczy_run_bledem_bez_startu_krokow(tmp_path)
 
 
 async def test_ostrzezenie_walidacji_nie_przerywa_runu(tmp_path):
-    s = swiat(tmp_path, [K("a", extra=", optional: true")])
-    workflow, _ = wczytaj_workflow(s.repo / ".cockpit" / "workflows" / "w.yaml")
+    s = swiat(tmp_path, [K("a", extra=", role: reviewer")])
+    workflow, _ =wczytaj_workflow(s.repo / ".cockpit" / "workflows" / "w.yaml")
     problemy = waliduj_workflow(workflow, rozstrzygnij_rejestr(s.repo, s.dom), s.dom)
     assert problemy and not ma_bledy(problemy)        # wejscie ma ostrzezenie, nie blad
     agent = Szpieg()
@@ -494,11 +494,11 @@ async def test_pozorny_konsensus_jest_w_zdarzeniach_runu_przed_startem_pierwszeg
 
 async def test_kazde_ostrzezenie_walidatora_to_osobne_zdarzenie_przed_pierwszym_krokiem(tmp_path):
     s = swiat(tmp_path, [
-        K("a", extra=", optional: true" + WYMOG_DOSTAWCOW),
+        K("a", extra=", role: reviewer" + WYMOG_DOSTAWCOW),
         K("b", ("a",), extra=WYMOG_DOSTAWCOW),
     ])
     oczekiwane = linie_ostrzezen_walidatora(s, ["gemini"])
-    assert [linia.split(": ")[:2] for linia in oczekiwane].count(["a", "pole_bez_konsumenta"]) == 1
+    assert [linia.split(": ")[:2] for linia in oczekiwane].count(["a", "rola_w_kroku_ignorowana"]) == 1
     assert len(oczekiwane) == 3
 
     zdarzenia = await uruchom(s, Szpieg(), backendy=["gemini"])
@@ -559,13 +559,13 @@ async def test_run_przy_dwoch_roznych_backendach_nie_ma_ostrzezenia_o_konsensusi
 async def test_run_bez_podanej_listy_backendow_ostrzega_ze_konsensus_nie_zostal_oceniony(
     tmp_path,
 ):
-    s = swiat(tmp_path, [K("a", extra=", optional: true" + WYMOG_DOSTAWCOW)])
+    s = swiat(tmp_path, [K("a", extra=", role: reviewer" + WYMOG_DOSTAWCOW)])
     agent = Szpieg()
 
     zdarzenia = await uruchom(s, agent)
 
     assert [z["text"] for z in ostrzezenia_runu(zdarzenia)] == [
-        "a: pole_bez_konsumenta: pole optional nie ma jeszcze skutku: silnik go nie odczytuje",
+        "a: rola_w_kroku_ignorowana: role w kroku jest ignorowane: krok pojdzie z rola author",
         f"a: {NIEOCENIONY}",
     ]
     assert rodzaje(zdarzenia)[:3] == ["warning", "warning", "step_started"]
@@ -596,9 +596,9 @@ async def test_run_z_niepoprawnym_ticketem_konczy_sie_bez_wyslanych_ostrzezen(tm
 async def test_ostrzezenie_jest_przed_czekaniem_na_bramce_a_wznowienie_go_nie_powtarza(tmp_path):
     from runner import silnik
 
-    # `optional` daje ostrzezenie niezalezne od backendow: wznowienie mogloby je wyslac ponownie
+    # `role` daje ostrzezenie niezalezne od backendow: wznowienie mogloby je wyslac ponownie
     s = swiat(tmp_path, [
-        K("a", extra=", approval: true, optional: true" + WYMOG_DOSTAWCOW)])
+        K("a", extra=", approval: true, role: reviewer" + WYMOG_DOSTAWCOW)])
     agent = Szpieg()
 
     przed = await uruchom(s, agent, backendy=["gemini"])

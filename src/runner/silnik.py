@@ -67,7 +67,15 @@ from cockpit.services.kroki_systemowe import (
 from cockpit.services.invariants import profil_roli
 from cockpit.services.projekt import Projekt, wczytaj_projekt
 from cockpit.services.skills import Rejestr, materializuj, rozstrzygnij_rejestr
-from cockpit.services.workflow import Krok, Problem, Workflow, ma_bledy, wczytaj_workflow
+from cockpit.services.workflow import (
+    Krok,
+    Preset,
+    Problem,
+    Workflow,
+    ma_bledy,
+    wczytaj_workflow,
+    zastosuj_preset,
+)
 from cockpit.services.workflow_walidacja import waliduj_workflow
 from runner.agent import (
     ProfilBackendu,
@@ -178,6 +186,11 @@ class Przygotowany:
     repozytorium: Path
     # ostrzezenia walidatora przy starcie runu (HAR-99); wznowienie ich nie niesie
     ostrzezenia: tuple[Problem, ...] = ()
+    # preset runu (HAR-248): `workflow` jest juz po nalozeniu, `wylaczone` to kroki wylaczone
+    preset: str = Preset.standardowy.value
+    wylaczone: frozenset[str] = frozenset()
+    # z ostatniego planu: kroki pominiete presetem, ich artefaktow nie ma na dysku
+    pominiete_presetem: frozenset[str] = frozenset()
 
 
 # Wykonawca kroku systemowego: (krok, przygotowany run) -> wynik. Kazdy krok systemowy ma
@@ -242,6 +255,10 @@ def _przygotuj(
         or nazwa in (".", "..")
     ):
         raise BladStartu(f"niedozwolona nazwa workflow: {nazwa!r}")
+    preset = polecenie.get("preset", Preset.standardowy.value)
+    if preset not in list(Preset):
+        raise BladStartu(f"nieznany preset: {preset!r}")
+    wylaczone = frozenset()
     try:
         if zakres is None:
             zakres = Zakres.z_konfiguracji(scisle=True)
@@ -251,6 +268,7 @@ def _przygotuj(
         plik = wt.sciezka / KATALOG_WORKFLOW / f"{nazwa}.yaml"
         workflow, problemy = wczytaj_workflow(plik)
         if workflow is not None:
+            workflow, wylaczone = zastosuj_preset(workflow, preset)
             problemy += waliduj_workflow(workflow, rejestr, dom, backendy=backendy)
         if workflow is None or ma_bledy(problemy):
             raise BladStartu(_bledy([p for p in problemy if ma_bledy([p])]))
@@ -266,7 +284,7 @@ def _przygotuj(
     return Przygotowany(
         worktree=wt, workflow=workflow, rejestr=rejestr, projekt=projekt, repozytorium=repo,
         # po sprawdzeniu `ma_bledy` wyzej w `problemy` zostaly same ostrzezenia
-        ostrzezenia=tuple(problemy))
+        ostrzezenia=tuple(problemy), preset=preset, wylaczone=wylaczone)
 
 
 def _sciezka_decyzji(step_id: str) -> Path:
@@ -294,7 +312,8 @@ def _sciezka_raportu(cel: str, nr: int) -> Path:
 
 
 def _przodkowie(p: Przygotowany, id_kroku: str) -> Iterator[Krok]:
-    """Przodkowie kroku po `needs`, wszerz: od najblizszych."""
+    """Przodkowie kroku po `needs`, wszerz: od najblizszych. Wspolne miejsce szukania producenta:
+    kroku pominietego presetem nie oddaje (nic nie zapisal, HAR-248), ale idzie przez jego `needs`."""
     kroki = {k.id: k for k in p.workflow.kroki}
     stos = list(kroki[id_kroku].needs)
     odwiedzeni: set[str] = set()
@@ -304,7 +323,8 @@ def _przodkowie(p: Przygotowany, id_kroku: str) -> Iterator[Krok]:
             continue
         odwiedzeni.add(kandydat)
         krok = kroki[kandydat]
-        yield krok
+        if kandydat not in p.pominiete_presetem:
+            yield krok
         stos.extend(krok.needs)
 
 
@@ -470,7 +490,8 @@ def _wejscie(p: Przygotowany, id_kroku: str, artefakt: str) -> list[str]:
             if krok.fanout > 1 and krok.consensus is not None:
                 return [(KATALOG_ARTEFAKTOW / artefakt).as_posix()]   # kopia zwyciezcy (HAR-95)
             return _wejscia_wariantow(p, krok, artefakt) if krok.fanout > 1 else [artefakt]
-    return [artefakt]
+    # wszyscy producenci wypadli presetem: brak wejscia, nie plik o tej nazwie z repozytorium
+    return [] if p.pominiete_presetem else [artefakt]
 
 
 async def _krok_systemowy(krok: Krok, p: Przygotowany) -> WynikKroku:
@@ -577,11 +598,14 @@ async def _krok(
         return await _konsensus(p, krok, skill, ((krok.id, wynik),), jeden=True)
     # fanout (HAR-83): warianty biegna rownolegle i wszystkie dobiegaja konca, takze po porazce
     # jednego; wyjatek wariantu to jego porazka, poza `BladBufora` (zepsuty zapis zdarzen)
+    czasy: dict[str, int] = {}     # czas agenta kazdego wariantu (HAR-248)
     wyniki = await asyncio.gather(*(
         _wariant(run_id, krok, skill, agent_id, True, wejscia_agenta, p, profil, uruchom_agenta,
-                 emit, proba, ogon)
+                 emit, proba, ogon, czasy)
         for agent_id, wejscia_agenta in zip(agenci, wejscia_agentow)), return_exceptions=True)
     wynik = _zbierz_warianty(krok.id, agenci, wyniki)
+    wynik = replace(wynik, warianty=tuple(
+        (a, replace(w, czas_ms=czasy[a] if a in czasy else None)) for a, w in wynik.warianty))
     if krok.consensus is None:
         return wynik
     return await _konsensus(p, krok, skill, wynik.warianty)
@@ -637,7 +661,9 @@ async def _konsensus(
         {a: WynikWariantu(w.status, sciezki[a]) for a, w in warianty}, krok.consensus)
     if jeden:   # artefakty leza juz pod zwykla nazwa: bez kopii i bez wierszy wariantow
         if r.zwyciezca is None:
-            return WynikKroku(status="nieudany", powod=r.opis, kod_wyjscia=None)
+            # agent ruszyl: jego pomiar zostaje przy kroku (HAR-248)
+            return WynikKroku(
+                status="nieudany", powod=r.opis, kod_wyjscia=None, pomiar=warianty[0][1].pomiar)
         return dict(warianty)[r.zwyciezca]
     if r.zwyciezca is None:
         return WynikKroku(
@@ -694,7 +720,7 @@ def _wyjscia_agenta(krok: Krok, skill: Any, agent_id: str, wariant: bool) -> lis
 async def _wariant(
     run_id: str, krok: Krok, skill: Any, agent_id: str, wariant: bool, wejscia: list[str],
     p: Przygotowany, profil: ProfilBackendu, uruchom_agenta: UruchomAgenta, emit: Emit,
-    proba: int, ogon: deque[str] | None,
+    proba: int, ogon: deque[str] | None, czasy: dict[str, int] | None = None,
 ) -> WynikKroku:
     """Jeden agent kroku (caly krok bez fanoutu albo jeden wariant): manifest, spec, prompt,
     polecenie i uruchomienie. Wyjatek wariantu zostaje wyjatkiem, tlumaczy go `_zbierz_warianty`."""
@@ -734,9 +760,15 @@ async def _wariant(
                 ogon.append(str(zdarzenie.get("text", "")))
         await emit(zdarzenie)
 
-    return await uruchom_agenta(
-        spec, argv, p.worktree.sciezka, emit_proby, katalog_runu=p.worktree.katalog_runu,
-        prompt=prompt, **dodatkowe)
+    # bez `czasy` (jeden agent) nie czytamy zegara: czas kroku mierzy petla planu
+    start = 0.0 if czasy is None else time.monotonic()
+    try:
+        return await uruchom_agenta(
+            spec, argv, p.worktree.sciezka, emit_proby, katalog_runu=p.worktree.katalog_runu,
+            prompt=prompt, **dodatkowe)
+    finally:
+        if czasy is not None:
+            czasy[agent_id] = int((time.monotonic() - start) * 1000)
 
 
 def _artefakty_kroku(p: Przygotowany, id_kroku: str) -> list[str]:
@@ -837,6 +869,7 @@ def _checkpoint(
             for i, stan in stany.items()
         },
         waiting_on=czeka,
+        preset=p.preset,
     )
 
 
@@ -847,6 +880,7 @@ def _pola_pomiaru(pomiar: PomiarKroku) -> dict:
         "cost_source": "measured" if pomiar.cost_usd is not None else "unavailable",
         "tokens_in": pomiar.tokens_in, "tokens_out": pomiar.tokens_out,
         "num_turns": pomiar.num_turns, "session_id": pomiar.session_id,
+        "model": pomiar.model, "tool_calls": pomiar.tool_calls,
     }
 
 
@@ -932,7 +966,7 @@ async def _obsluz_porazke(
 async def _blad_przed_startem(emit: Emit, run_id: str, tekst: str) -> None:
     """Dokladnie `step_failed` i `run_finished` kroku walidacji: bez pierwszego kokpit
     wyliczylby z samego `run_finished` falszywe "do odbioru" (evidence_required)."""
-    await emit(_zdarzenie(run_id, "step_failed", KROK_WALIDACJI, "", tekst))
+    await emit(_zdarzenie(run_id, "step_failed", KROK_WALIDACJI, "", tekst, bez_agenta=True))
     await emit(_zdarzenie(
         run_id, "run_finished", KROK_WALIDACJI, "", tekst,
         cost_usd=None, cost_source="unavailable"))
@@ -1013,7 +1047,7 @@ async def _wykonaj_plan(
     per krok (numer proby). Ponowienie kroku z `on_fail` cofa kroki sciezki do `OCZEKUJE`, a te
     z bramka wracaja do bramek: nowa decyzja czlowieka (HAR-109)."""
     capabilities = p.projekt.capabilities
-    w_toku: dict[asyncio.Task, tuple[str, float]] = {}
+    w_toku: dict[asyncio.Task, tuple[str, float | None]] = {}     # None: krok nie ruszyl
     ostatni = "run"
     bramki = {k.id for k in p.workflow.kroki if k.approval and k.id not in zatwierdzone}
     krok_po_id = {k.id: k for k in p.workflow.kroki}
@@ -1030,7 +1064,8 @@ async def _wykonaj_plan(
     try:
         while True:
             zmiana_bez_zadania = False     # krok pominiety przez foreach: plan liczymy od nowa
-            plan = nastepne(p.workflow, p.rejestr, capabilities, stany)
+            plan = nastepne(p.workflow, p.rejestr, capabilities, stany, wylaczone=p.wylaczone)
+            p = replace(p, pominiete_presetem=plan.pominiete_presetem)
             for id_kroku, powod in plan.do_pominiecia.items():
                 stany[id_kroku] = StanKroku.POMINIETY
                 await emit(_zdarzenie(
@@ -1112,7 +1147,7 @@ async def _wykonaj_plan(
                         _krok(
                             run_id, id_kroku, p, profil, uruchom_agenta, emit, zatwierdzone,
                             proba=startowane[id_kroku], ogon=ogony[id_kroku], elementy=elementy))
-                w_toku[zadanie] = (id_kroku, time.monotonic())
+                w_toku[zadanie] = (id_kroku, None if blad_foreach is not None else time.monotonic())
             if not w_toku:
                 if zmiana_bez_zadania:
                     continue
@@ -1138,7 +1173,7 @@ async def _wykonaj_plan(
                 else:
                     udany, powod, pomiar = wynik.status == "zakonczony", wynik.powod, wynik.pomiar
                     dodatkowe = _dodatkowe_wyniku(p, id_kroku, wynik, udany)
-                czas_ms = int((time.monotonic() - start) * 1000)
+                czas_ms = None if start is None else int((time.monotonic() - start) * 1000)
                 stany[id_kroku] = StanKroku.ZAKONCZONY if udany else StanKroku.NIEUDANY
                 ostatni = id_kroku
                 powtarzane: list[str] = []
@@ -1168,7 +1203,8 @@ async def _wykonaj_plan(
                             else f"wariant {agent_id}: {wynik_wariantu.powod}")
                         await emit(_zdarzenie(
                             run_id, "step_finished" if zdany else "step_failed", id_kroku,
-                            agent_id, tekst, attempt=startowane[id_kroku], duration_ms=czas_ms,
+                            agent_id, tekst, attempt=startowane[id_kroku],
+                            duration_ms=wynik_wariantu.czas_ms,
                             **_pola_pomiaru(wynik_wariantu.pomiar),
                             **_dodatkowe_wyniku(p, id_kroku, wynik_wariantu, zdany)))
                 else:
@@ -1177,11 +1213,15 @@ async def _wykonaj_plan(
                     agenci_konca = (
                         wiersze(id_kroku) if wynik is None
                         else [_agent_zdarzenia(id_kroku, wynik, udany)])
+                    # jawny sygnal dla sumy kosztu (HAR-248): kroku systemowego nie wykonuje agent
+                    sygnal_agenta = (
+                        {"bez_agenta": True} if krok_po_id[id_kroku].skill is None else {})
                     for agent_id in agenci_konca:
                         await emit(_zdarzenie(
                             run_id, "step_finished" if udany else "step_failed", id_kroku,
                             agent_id, "" if udany else powod, attempt=startowane[id_kroku],
-                            duration_ms=czas_ms, **_pola_pomiaru(pomiar), **dodatkowe))
+                            duration_ms=czas_ms, **_pola_pomiaru(pomiar), **dodatkowe,
+                            **sygnal_agenta))
                 for powtarzany in powtarzane:
                     stany[powtarzany] = StanKroku.OCZEKUJE
                     if krok_po_id[powtarzany].approval:
@@ -1242,7 +1282,9 @@ def _przygotuj_wznowienie(cp: Checkpoint, katalog: Path, dom: Path) -> Przygotow
         raise BladWznowienia(f"brak worktree runu: {worktree}")
     workflow, problemy = wczytaj_workflow(katalog / "workflow.yaml")
     rejestr = rozstrzygnij_rejestr(worktree, dom)
+    wylaczone = frozenset()
     if workflow is not None:
+        workflow, wylaczone = zastosuj_preset(workflow, cp.preset)
         # ta sama walidacja co przy starcie: skill kroku mogl zniknac miedzy bramka a decyzja
         problemy += waliduj_workflow(workflow, rejestr, dom)
     if workflow is None or ma_bledy(problemy):
@@ -1252,7 +1294,8 @@ def _przygotuj_wznowienie(cp: Checkpoint, katalog: Path, dom: Path) -> Przygotow
         raise BladWznowienia(_bledy(problemy_projektu))
     return Przygotowany(
         worktree=WorktreeRunu(worktree, cp.base_commit, katalog), workflow=workflow,
-        rejestr=rejestr, projekt=projekt, repozytorium=Path(cp.repozytorium))
+        rejestr=rejestr, projekt=projekt, repozytorium=Path(cp.repozytorium),
+        preset=cp.preset, wylaczone=wylaczone)
 
 
 def _stany_z_checkpointu(cp: Checkpoint) -> dict[str, StanKroku]:
@@ -1306,7 +1349,9 @@ def _agenci_bramki(katalog: Path, step_id: str) -> tuple[list[str], int | None]:
     try:
         cp = wczytaj_checkpoint(katalog)
         workflow, _ = wczytaj_workflow(katalog / "workflow.yaml")
-    except BLEDY_GRANICY:       # to samo wejscie moglo juz zawiesc w `_przyjmij_decyzje`
+        if workflow is not None:    # fanout wierszy bramki zalezy od presetu (HAR-248)
+            workflow, _ = zastosuj_preset(workflow, cp.preset)
+    except BLEDY_GRANICY:      # to samo wejscie moglo juz zawiesc w `_przyjmij_decyzje`
         return [step_id], None
     krok = next((k for k in workflow.kroki if k.id == step_id), None) if workflow else None
     if krok is None or step_id not in cp.kroki:

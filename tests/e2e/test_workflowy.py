@@ -59,15 +59,15 @@ DRUGI = "drugi-przeplyw"
 ZEPSUTY = "zepsuty"
 KROK_Z_BLEDEM = "testy-mutacyjne"
 BRAKUJACY_ARTEFAKT = "zmienione-linie.json"
-TEKST_OSTRZEZENIA = "nie ma jeszcze skutku"
+TEKST_OSTRZEZENIA = "jest ignorowane"
 
 YAML_POPRAWNY = "name: {nazwa}\nsteps:\n  sprawdz: {{system: check, capability: smoke}}\n"
 # mutate_diff bez kroku `diff` przed soba: walidator zglasza brak artefaktu (blad);
-# `optional` w drugim kroku to samo ostrzezenie
+# `role` w drugim kroku to samo ostrzezenie
 YAML_ZEPSUTY = (
     "name: {nazwa}\nsteps:\n"
     f"  {KROK_Z_BLEDEM}: {{{{system: check, capability: mutate_diff}}}}\n"
-    "  lint: {{system: check, capability: smoke, optional: true}}\n"
+    "  lint: {{system: check, capability: smoke, role: reviewer}}\n"
 )
 
 NIGDY = "Ostatni run: nigdy uruchamiany"
