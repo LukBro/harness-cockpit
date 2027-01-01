@@ -716,6 +716,7 @@ def test_pusta_wartosc_sekretu_nie_jest_maskowana_bo_nie_ma_czego_ukrywac(komend
             "http://a:fake1@h1 i http://b:fake2@h2", "http://a:***@h1 i http://b:***@h2",
             id="dwa-adresy",
         ),
+        pytest.param("http://jan:fa:ke@h/x", "http://jan:***@h/x", id="dwukropek-w-hasle"),
     ],
 )
 def test_haslo_w_adresie_jest_zamaskowane_a_uzytkownik_i_host_zostaja(tekst, oczekiwany):
@@ -744,6 +745,7 @@ def test_adres_bez_hasla_zostaje_bez_zmian(tekst):
         "ACCESS_TOKEN", "CLIENT_SECRET", "DB_PASSWORD", "DB_PASSWD", "API_KEY", "HTTP_AUTH",
         "TOKENS", "secrets", "PASSWORDS", "KEYS",
         "API_KEY_ID", "KEY-2", "client-secret-id", "KEY2", "keys_old", "apiKey",
+        "api_key-old-1",
     ],
 )
 def test_wartosc_po_dwukropku_przy_nazwie_sekretu_jest_zamaskowana(nazwa):
@@ -774,6 +776,9 @@ def test_wartosc_po_dwukropku_przy_nazwie_sekretu_jest_zamaskowana(nazwa):
             "{'token': 'fake abc def\nnastepna linia", "{'token': ***\nnastepna linia",
             id="niedomkniety-apostrof",
         ),
+        pytest.param('"token":\t"fake"', '"token":\t***', id="tabulator-po-dwukropku-json"),
+        pytest.param('"token"\t: "fake"', '"token"\t: ***', id="tabulator-przed-dwukropkiem-json"),
+        pytest.param("password\t: fake b", "password\t: *** b", id="tabulator-przed-dwukropkiem"),
     ],
 )
 def test_maska_po_dwukropku_obejmuje_cala_wartosc_i_nic_wiecej(tekst, oczekiwany):
@@ -808,6 +813,21 @@ def test_tekst_z_dwukropkiem_ktory_nie_jest_sekretem_zostaje_bez_zmian(tekst):
             "{'Authorization': 'Basic ZmFrZQ=='}", "{'Authorization': 'Basic ***'}",
             id="basic-w-slowniku",
         ),
+        pytest.param(
+            "Authorization: Basic fa-ke b", "Authorization: Basic *** b", id="myslnik-w-wartosci"
+        ),
+        pytest.param(
+            "Authorization: Basic fa.ke b", "Authorization: Basic *** b", id="kropka-w-wartosci"
+        ),
+        pytest.param(
+            "Authorization: Basic fa~ke b", "Authorization: Basic *** b", id="tylda-w-wartosci"
+        ),
+        pytest.param(
+            "Authorization: Basic fa+ke b", "Authorization: Basic *** b", id="plus-w-wartosci"
+        ),
+        pytest.param(
+            "Authorization: Basic fa/ke b", "Authorization: Basic *** b", id="ukosnik-w-wartosci"
+        ),
     ],
 )
 def test_w_naglowku_authorization_schemat_zostaje_a_poswiadczenie_jest_zamaskowane(
@@ -833,6 +853,9 @@ def test_naglowek_authorization_bearer_daje_ten_sam_wynik_co_dotad():
         pytest.param("github_pat_" + "FAKE000000_FAKE000000", id="github-pat"),
         pytest.param("lin_api_" + "FAKE000000", id="lin-api"),
         pytest.param("sk-ant-" + "api03-FAKE000000_FAKE-0000", id="sk-ant"),
+        pytest.param("ghp_" + "fake000000", id="ghp-male-litery"),
+        pytest.param("github_pat_" + "fake000000_fake000000", id="github-pat-male-litery"),
+        pytest.param("lin_api_" + "fake000000", id="lin-api-male-litery"),
     ],
 )
 def test_goly_token_o_znanym_przedrostku_jest_zamaskowany_w_calosci(token):
@@ -884,6 +907,26 @@ def test_token_zamaskowany_jako_znany_sekret_nie_jest_maskowany_drugi_raz():
             '{"Authorization" : "fake123"}', '{"Authorization" : ***}',
             id="spacja-przed-dwukropkiem-json",
         ),
+        pytest.param(
+            "Authorization:\tBasic fake b", "Authorization:\tBasic *** b",
+            id="tabulator-po-dwukropku",
+        ),
+        pytest.param(
+            "Authorization: Basic\tfake b", "Authorization: Basic\t*** b",
+            id="tabulator-po-schemacie",
+        ),
+        pytest.param(
+            '"Authorization":\t"Basic fake"', '"Authorization":\t"Basic ***"',
+            id="tabulator-po-dwukropku-json",
+        ),
+        pytest.param(
+            "Authorization\t: Basic fake b", "Authorization\t: Basic *** b",
+            id="tabulator-przed-dwukropkiem",
+        ),
+        pytest.param(
+            '"Authorization"\t: "Basic fake"', '"Authorization"\t: "Basic ***"',
+            id="tabulator-przed-dwukropkiem-json",
+        ),
     ],
 )
 def test_poswiadczenie_authorization_jest_zamaskowane_przy_kazdym_znanym_zapisie(
@@ -909,6 +952,11 @@ def test_poswiadczenie_authorization_jest_zamaskowane_przy_kazdym_znanym_zapisie
         pytest.param(
             '{\\"password\\": \\"fake haslo\\", \\"id\\": 7}', '{\\"password\\": ***, \\"id\\": 7}',
             id="json-z-ucieczkami",
+        ),
+        pytest.param(
+            r'{\\\"password\\\": \\\"fake haslo\\\", \\\"id\\\": 7}',
+            r'{\\\"password\\\": ***, \\\"id\\\": 7}',
+            id="json-zagniezdzony-dwukrotnie",
         ),
     ],
 )
@@ -979,6 +1027,7 @@ def test_authorization_o_nieznanym_ksztalcie_jest_zamaskowany_w_calosci(tekst, o
         pytest.param("a\\n", id="doslowne-n"),
         pytest.param("a\\t", id="doslowne-t"),
         pytest.param("a\\r", id="doslowne-r"),
+        pytest.param("\x1b[01;31m\x1b[K", id="kolor-i-czyszczenie-linii-grep"),
     ],
 )
 def test_goly_token_po_kodzie_koloru_i_doslownym_znaku_konca_linii_jest_zamaskowany(przed):
@@ -1002,6 +1051,7 @@ def test_token_sklejony_z_literami_bez_ukosnika_i_kodu_koloru_zostaje_bez_zmian(
         pytest.param("auth: Token fake b", "auth: *** b", id="token"),
         pytest.param("auth: ApiKey fake b", "auth: *** b", id="apikey"),
         pytest.param("X-Auth-Token: Token abc b", "X-Auth-Token: *** b", id="x-auth-token"),
+        pytest.param("auth: Basic\tfake b", "auth: *** b", id="tabulator-po-schemacie"),
     ],
 )
 def test_schemat_przed_poswiadczeniem_pod_nazwa_sekretu_znika_razem_z_nim(tekst, oczekiwany):
@@ -1093,6 +1143,11 @@ def test_struktura_bez_napisow_po_nazwie_sekretu_bez_cudzyslowu_znika_cala(tekst
             '{\\"Authorization\\": \\"Basic ***\\", \\"x\\": 1}',
             id="authorization-z-ukosnikami",
         ),
+        pytest.param(
+            r'{\\\"Authorization\\\": \\\"Basic ZmFrZQ==\\\", \\\"x\\\": 1}',
+            r'{\\\"Authorization\\\": \\\"Basic ***\\\", \\\"x\\\": 1}',
+            id="authorization-zagniezdzony-dwukrotnie",
+        ),
     ],
 )
 def test_poswiadczenie_authorization_w_json_zapisanym_w_napisie_jest_zamaskowane(
@@ -1133,3 +1188,24 @@ def test_krotka_wywolanie_i_opis_obiektu_pod_nazwa_sekretu_znikaja_do_konca_lini
 )
 def test_nawias_stojacy_za_sekretem_nie_rozszerza_maski_na_reszte_linii(tekst, oczekiwany):
     assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param(
+            '-H "Authorization: Basic abc" host/1', '-H "Authorization: Basic ***" host/1',
+            id="naglowek-w-cudzyslowie",
+        ),
+        pytest.param(
+            "curl -H 'Authorization: Basic abc' https://h && git push",
+            "curl -H 'Authorization: Basic ***' https://h && git push",
+            id="naglowek-i-dalsze-polecenie",
+        ),
+    ],
+)
+def test_ponowne_maskowanie_zamaskowanej_komendy_niczego_nie_zmienia(tekst, oczekiwany):
+    pierwszy = maskuj_komende(tekst)
+
+    assert pierwszy == oczekiwany
+    assert maskuj_komende(pierwszy) == oczekiwany
