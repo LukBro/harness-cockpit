@@ -235,6 +235,33 @@
         "title": "CapabilitiesProjektu",
         "type": "object"
       },
+      "CiszaNocna": {
+        "additionalProperties": false,
+        "properties": {
+          "do": {
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Do",
+            "type": "string"
+          },
+          "od": {
+            "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+            "title": "Od",
+            "type": "string"
+          },
+          "strefa": {
+            "maxLength": 64,
+            "title": "Strefa",
+            "type": "string"
+          }
+        },
+        "required": [
+          "od",
+          "do",
+          "strefa"
+        ],
+        "title": "CiszaNocna",
+        "type": "object"
+      },
       "CzlonekZespolu": {
         "properties": {
           "dolaczyl_at": {
@@ -1510,6 +1537,27 @@
         "title": "ListaPlikow",
         "type": "object"
       },
+      "ListaPowiadomien": {
+        "properties": {
+          "nieprzeczytane": {
+            "title": "Nieprzeczytane",
+            "type": "integer"
+          },
+          "powiadomienia": {
+            "items": {
+              "$ref": "#/components/schemas/Powiadomienie"
+            },
+            "title": "Powiadomienia",
+            "type": "array"
+          }
+        },
+        "required": [
+          "nieprzeczytane",
+          "powiadomienia"
+        ],
+        "title": "ListaPowiadomien",
+        "type": "object"
+      },
       "ListaRol": {
         "properties": {
           "role": {
@@ -2000,6 +2048,83 @@
           "nowe_haslo"
         ],
         "title": "PotwierdzenieResetu",
+        "type": "object"
+      },
+      "Powiadomienie": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "przeczytane_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Przeczytane At"
+          },
+          "rodzaj": {
+            "enum": [
+              "approval",
+              "do_odbioru",
+              "przerwany",
+              "nieudany"
+            ],
+            "title": "Rodzaj",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "step_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Id"
+          },
+          "ticket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket"
+          },
+          "utworzone_at": {
+            "format": "date-time",
+            "title": "Utworzone At",
+            "type": "string"
+          },
+          "workflow": {
+            "title": "Workflow",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "rodzaj",
+          "run_id",
+          "step_id",
+          "workflow",
+          "ticket",
+          "utworzone_at",
+          "przeczytane_at"
+        ],
+        "title": "Powiadomienie",
         "type": "object"
       },
       "Pozycja": {
@@ -3252,6 +3377,35 @@
         "title": "UstawieniaPoczty",
         "type": "object"
       },
+      "UstawieniaPowiadomien": {
+        "additionalProperties": false,
+        "properties": {
+          "cisza": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CiszaNocna"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "email": {
+            "title": "Email",
+            "type": "boolean"
+          },
+          "zdarzenia": {
+            "$ref": "#/components/schemas/ZdarzeniaPowiadomien"
+          }
+        },
+        "required": [
+          "zdarzenia",
+          "email",
+          "cisza"
+        ],
+        "title": "UstawieniaPowiadomien",
+        "type": "object"
+      },
       "WalidacjaStruktury": {
         "additionalProperties": false,
         "properties": {
@@ -3722,6 +3876,35 @@
           "wyslano"
         ],
         "title": "ZaproszenieWystawione",
+        "type": "object"
+      },
+      "ZdarzeniaPowiadomien": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "title": "Approval",
+            "type": "boolean"
+          },
+          "do_odbioru": {
+            "title": "Do Odbioru",
+            "type": "boolean"
+          },
+          "nieudany": {
+            "title": "Nieudany",
+            "type": "boolean"
+          },
+          "przerwany": {
+            "title": "Przerwany",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "approval",
+          "do_odbioru",
+          "przerwany",
+          "nieudany"
+        ],
+        "title": "ZdarzeniaPowiadomien",
         "type": "object"
       },
       "ZdarzeniePrzyjete": {
@@ -4902,6 +5085,261 @@
           }
         },
         "summary": "Listuj Pliki"
+      }
+    },
+    "/api/powiadomienia": {
+      "get": {
+        "operationId": "lista_api_powiadomienia_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListaPowiadomien"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Lista"
+      }
+    },
+    "/api/powiadomienia/ustawienia": {
+      "get": {
+        "operationId": "odczytaj_ustawienia_api_powiadomienia_ustawienia_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UstawieniaPowiadomien"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Odczytaj Ustawienia"
+      },
+      "put": {
+        "operationId": "zapisz_ustawienia_api_powiadomienia_ustawienia_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UstawieniaPowiadomien"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UstawieniaPowiadomien"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Zapisz Ustawienia"
+      }
+    },
+    "/api/powiadomienia/{id}/przeczytane": {
+      "post": {
+        "operationId": "przeczytane_api_powiadomienia__id__przeczytane_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "maxLength": 36,
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Brak uwierzytelnienia: sesja albo token runnera nieprawidłowy"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Zabronione: brak uprawnienia, tokenu CSRF albo ścieżka poza zakresem runnera"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Nie znaleziono: zasób nie istnieje albo należy do innego zespołu"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Konflikt: stan nie pozwala na tę operację (runner offline, aktywny run, zajęty adres)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Niepoprawne dane wejściowe"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Blad"
+                }
+              }
+            },
+            "description": "Błąd wewnętrzny kokpitu"
+          }
+        },
+        "summary": "Przeczytane"
       }
     },
     "/api/projects": {

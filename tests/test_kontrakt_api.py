@@ -65,6 +65,7 @@ BEZ_TRESCI_204 = {
     ("POST", "/api/zespol/wlasnosc"),
     ("DELETE", "/api/zespol/zaproszenia/{id}"),
     ("DELETE", "/api/workflows/{name}"),    # HAR-282: usuniecie workflow
+    ("POST", "/api/powiadomienia/{id}/przeczytane"),    # HAR-218
 }
 STRUMIENIE_SSE = {
     ("GET", "/api/runners/stream"),
@@ -217,6 +218,8 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("GET", "/api/role"),                                                       # HAR-195
         ("POST", "/api/workflows/{name}/duplicate"), ("GET", "/api/workflows/{name}/export"),  # HAR-282
         ("POST", "/api/workflow-import/check"), ("POST", "/api/workflow-import"),
+        ("GET", "/api/powiadomienia"),                                              # HAR-218
+        ("GET", "/api/powiadomienia/ustawienia"), ("PUT", "/api/powiadomienia/ustawienia"),
     })
     assert znane <= set(TRASY), f"brakuje tras: {sorted(znane - set(TRASY))}"
 
@@ -443,6 +446,11 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     # 409 tylko z HAR-217 (naglowek innego zespolu)
     (("POST", "/api/projects/{project_id}/gotowosc"),
      {"401", "403", "404", "409", "422", "500"}),
+    # HAR-218
+    (("GET", "/api/powiadomienia"), {"401", "500"}),
+    (("POST", "/api/powiadomienia/{id}/przeczytane"), {"401", "403", "404", "500"}),
+    (("GET", "/api/powiadomienia/ustawienia"), {"401", "500"}),
+    (("PUT", "/api/powiadomienia/ustawienia"), {"401", "403", "422", "500"}),
 ],ids=lambda v: f"{v[0]} {v[1]}" if isinstance(v, tuple) else "kody")
 def test_trasa_opisuje_kody_bledow_ktore_faktycznie_moze_zwrocic(schemat, klucz, oczekiwane):
     assert oczekiwane <= _kody_bledow(schemat, klucz)

@@ -62,6 +62,9 @@ export type NowySkill = Schemat["NowySkill"];
 export type CapabilitiesProjektu = Schemat["CapabilitiesProjektu"];
 export type StrukturaWorkflowu = Schemat["StrukturaWorkflowu"];
 export type KrokStruktury = Schemat["KrokStruktury"];
+export type ListaPowiadomien = Schemat["ListaPowiadomien"];
+export type Powiadomienie = Schemat["Powiadomienie"];
+export type UstawieniaPowiadomien = Schemat["UstawieniaPowiadomien"];
 
 // Odpowiedz albo Error z komunikatem kokpitu (`detail` przy 422 bywa tablica).
 export async function odczytaj<T>(url: string, init?: RequestInit): Promise<T> {

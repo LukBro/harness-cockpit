@@ -2,6 +2,7 @@ import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import type { NowyTokenRunnera, PocztaTestowaWyslana, TokenRunnera, TokenRunneraWydany, UstawieniaPoczty } from "./api";
 import { fetchZSesja } from "./Konto";
 import { detail, SekcjaZespolu } from "./Zespol";
+import { SekcjaPowiadomien } from "./UstawieniaPowiadomien";
 
 const KOMUNIKAT_SIEC = "Brak połączenia z kokpitem.";
 const stylBlad: CSSProperties = { color: "var(--fail)" };
@@ -236,6 +237,7 @@ export function Ustawienia({ rola, email, moznaPorzucic }: { rola: string; email
   return (
     <div style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto" }}>
       <SekcjaPoczty rola={rola} />
+      <SekcjaPowiadomien />
       <SekcjaRunnerow rola={rola} />
       <SekcjaZespolu rola={rola} email={email} moznaPorzucic={moznaPorzucic} />
     </div>
