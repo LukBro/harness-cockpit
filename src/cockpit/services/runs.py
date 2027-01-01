@@ -43,6 +43,7 @@ POWOD_ANULOWANIA = "anulowany przez człowieka"
 # sfalszowanym `integrated`.
 KIND_ZINTEGROWANO = "integrated"
 KIND_ZACOMMITOWANO = "committed"
+KIND_ZAPISU_NARZEDZIEM = "hook:PostToolUse"   # slad zapisu narzedzia (HAR-266); nie rusza statusu
 KIND_ODBIORU = "acceptance"   # decyzja odbioru dowodow (HAR-170); tez w `RODZAJE_CZLOWIEKA`
 # "uruchom mimo to": czlowiek pomija ostrzezenie o atrapie bramki (HAR-246); w `RODZAJE_CZLOWIEKA`
 KIND_POMINIECIA = "atrapa_pominieta"
@@ -515,7 +516,9 @@ async def zapisz_zdarzenie(
     if dane and dane.keys() & _POLA_MANIFESTU and kind != KIND_MANIFESTU:
         raise NiespojneDane(
             "model_profilu, backend i artefakt wolno przeslac tylko w zdarzeniu context_manifest")
-    if dane and kind not in _KONCZACE_KROK and dane.keys() - _POLA_MANIFESTU:
+    if dane and "sciezka" in dane and kind != KIND_ZAPISU_NARZEDZIEM:
+        raise NiespojneDane("sciezke wolno przeslac tylko w zdarzeniu hook:PostToolUse")
+    if dane and kind not in _KONCZACE_KROK and dane.keys() - _POLA_MANIFESTU - {"sciezka"}:
         raise NiespojneDane(
             "dowod, verdict, kotwice i artefakty wolno przeslac tylko w zdarzeniu konca kroku")
     # tekst ponad limit nigdy nie udaje calosci: znacznik i pelna dlugosc (HAR-56)

@@ -472,7 +472,8 @@ async def test_koniec_subagenta_dociera_do_bazy_dzieki_odczytowi_po_kroku_gdy_cz
     prawdziwy = hooks.CzytnikHookow
     monkeypatch.setattr(
         hooks, "CzytnikHookow",
-        lambda plik, run_id, step_id: prawdziwy(plik, run_id, step_id, interwal=1000.0))
+        lambda plik, run_id, step_id, worktree: prawdziwy(
+            plik, run_id, step_id, worktree=worktree, interwal=1000.0))
     sw = swiat_z_baza(tmp_path, monkeypatch, z_baza)
 
     await sw.przebieg()

@@ -1,7 +1,7 @@
 """Odbior runu (HAR-89): diff runu zbiera runner, kokpit tylko pyta i pilnuje regul.
 
-Diff jest tylko do odczytu: serwis nic nie zapisuje w bazie. Pytamy runnera TEGO runu
-(`Run.runner_id`), nie pierwszego online - worktree lezy na jego dysku.
+Diff i slad zapisow (HAR-266) sa tylko do odczytu: nic tu nie zapisujemy.
+Pytamy runnera TEGO runu (`Run.runner_id`), nie pierwszego online - worktree lezy na jego dysku.
 
 HAR-179: `integruj_run` i `commituj_run` to osobne akcje czlowieka po odbiorze. Kazda wysyla
 zapytanie do runnera i dopiero po jego sukcesie zapisuje zdarzenie (`integrated`, `committed`)
@@ -28,6 +28,7 @@ from .runs import (
     _nastepny_seq,
     run_dla_najemcy,
 )
+from .slad_zmian import slad_zmian
 from .zapytania_runnera import Wyslij, zapytaj_runnera
 
 _SHA_PELNY = re.compile(r"[0-9a-f]{40}")
@@ -46,14 +47,16 @@ async def run_do_odbioru(s: AsyncSession, run_id: str, tenant_id: str) -> Run:
 
 async def diff_runu(
     s: AsyncSession, run_id: str, tenant_id: str, polaczone: frozenset[str], wyslij: Wyslij,
-) -> str:
+) -> tuple[str, dict]:
+    """(diff od runnera, slad zapisow narzedzi z bazy)."""
     run = await run_do_odbioru(s, run_id, tenant_id)
     wynik = await zapytaj_runnera(
         s, tenant_id, run.runner_id, "collect",
         {"run_id": run.id, "base_commit": run.base_commit}, polaczone, wyslij)
     if not isinstance(wynik, dict) or not isinstance(wynik.get("diff"), str):
         raise StanNiemozliwy("runner zwrocil zly wynik collect")
-    return wynik["diff"]
+    diff = wynik["diff"]
+    return diff, await slad_zmian(s, run_id, tenant_id, diff)
 
 
 @dataclass(frozen=True)

@@ -543,8 +543,9 @@ async def diff_runu(
     k: Kontekst = Depends(kontekst_sesji),
     s: AsyncSession = Depends(get_session),
 ) -> DiffRunu:
-    diff = await odbior.diff_runu(s, run_id, k.tenant_id, bus.connected_runner_ids(), bus.zapytaj)
-    return DiffRunu(diff=diff)
+    diff, slad = await odbior.diff_runu(
+        s, run_id, k.tenant_id, bus.connected_runner_ids(), bus.zapytaj)
+    return DiffRunu(diff=diff, slad=slad)
 
 
 @app.post("/api/runs/{run_id}/integrate", response_model=Zintegrowano,

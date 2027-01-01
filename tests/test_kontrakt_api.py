@@ -649,7 +649,11 @@ POLA_MODELI = {
                            "stan": {S}},
     "OdpowiedzZapisuStruktury": {"problemy": {"array"}, "run_startuje_ze": {S}, "stan": {S},
                                  "wersja": {S}},
-    "DiffRunu": {"diff": {S}},
+    # HAR-266: obok diffu slad zapisow narzedzi; puste listy, nigdy brak pola
+    "DiffRunu": {"diff": {S}, "slad": {"object"}},
+    "SladZmian": {"zapisy": {"array"}, "poza_sladem": {"array"}, "kolizje": {"array"}},
+    "ZapisNarzedzia": {"sciezka": {S}, "step_id": {S}, "agent_id": {S}},
+    "KolizjaZapisu": {"sciezka": {S}, "kroki": {"array"}},
     "PlikOdczytany": {"sciezka": {S}, "tresc": {S}, "rozmiar": {INT}},
     "WpisPliku": {"sciezka": {S}, "katalog": {B}},
     "ListaPlikow": {"pliki": {"array"}, "obcieto": {B}},
@@ -750,6 +754,8 @@ def test_rodzaj_runnera_w_schemacie_to_zamknieta_lista_rodzajow(schemat):
 
 @pytest.mark.parametrize(("model", "pole", "element"), [
     ("RunSzczegoly", "events", "ZdarzenieRunu"),
+    ("SladZmian", "zapisy", "ZapisNarzedzia"),                    # HAR-266
+    ("SladZmian", "kolizje", "KolizjaZapisu"),
     ("RunSzczegoly", "steps", "KrokRunu"),
     ("ListaPlikow", "pliki", "WpisPliku"),
     ("RunnerZespolu", "backends", "BackendRunnera"),
@@ -836,6 +842,16 @@ def test_zdarzenie_od_runnera_ma_opcjonalne_pola_dowodowe_z_limitami(schemat):
     artefakty = next(w for w in zdarzenie["properties"]["artefakty"]["anyOf"] if w.get("type") == "array")
     assert (artefakty["maxItems"], artefakty["items"]["minLength"], artefakty["items"]["maxLength"]) == (
         100, 1, 255)
+
+
+def test_sciezka_zapisu_na_wejsciu_runnera_jest_opcjonalna_i_ma_od_1_do_500_znakow(schemat):
+    zdarzenie = schemat["components"]["schemas"]["EventIn"]
+    assert "sciezka" in zdarzenie["properties"]
+    assert "sciezka" not in zdarzenie.get("required", [])
+    pole = zdarzenie["properties"]["sciezka"]
+    assert _typy(schemat, pole) == {S, N}
+    napis = next(w for w in pole["anyOf"] if w.get("type") == S)
+    assert (napis["minLength"], napis["maxLength"]) == (1, 500)
 
 
 def test_cialo_pominiecia_ostrzezenia_wymaga_kroku_o_dlugosci_nie_wiekszej_niz_kolumna(schemat):
