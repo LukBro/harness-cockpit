@@ -122,6 +122,8 @@ TRASY_RUNU = {
     "commit_runu": ("POST", "/api/runs/{run}/commit"),
     "anulowanie_runu": ("POST", "/api/runs/{run}/cancel"),
     "pominiecie_ostrzezenia": ("POST", "/api/runs/{run}/pominiecie-ostrzezenia"),
+    "zuzycie_runu": ("GET", "/api/runs/{run}/zuzycie"),       # HAR-248
+    "zuzycie_zespolu": ("GET", "/api/zuzycie"),
 }
 
 
@@ -157,15 +159,17 @@ async def test_token_runnera_nie_zastepuje_sesji_przy_uruchamianiu_runu(swiat):
 # --- izolacja zespolow: cudzy run to 404, wlasny to 200 -----------------------------------------
 
 
-@pytest.mark.parametrize("wzor", ["/api/runs/{run}", "/api/runs/{run}/events"],
-                         ids=["odczyt_runu", "strumien_runu"])
+@pytest.mark.parametrize("wzor", ["/api/runs/{run}", "/api/runs/{run}/events",
+                                  "/api/runs/{run}/zuzycie"],
+                         ids=["odczyt_runu", "strumien_runu", "zuzycie_runu"])
 async def test_czlonek_zespolu_nie_widzi_runu_cudzego_zespolu(swiat, wzor):
     klient = await _zalogowany(swiat, swiat.wlasciciel_a)
     assert await _odczyt(klient, "GET", wzor.format(run=swiat.run_b)) == 404
 
 
-@pytest.mark.parametrize("wzor", ["/api/runs/{run}", "/api/runs/{run}/events"],
-                         ids=["odczyt_runu", "strumien_runu"])
+@pytest.mark.parametrize("wzor", ["/api/runs/{run}", "/api/runs/{run}/events",
+                                  "/api/runs/{run}/zuzycie"],
+                         ids=["odczyt_runu", "strumien_runu", "zuzycie_runu"])
 async def test_czlonek_zespolu_widzi_wlasny_run(swiat, wzor):
     klient = await _zalogowany(swiat, swiat.wlasciciel_a)
     assert await _odczyt(klient, "GET", wzor.format(run=swiat.run_a)) == 200
@@ -637,6 +641,7 @@ TRASY_ODCZYTU_WORKFLOW = {
     "odczyt_struktury": ("GET", "/api/workflows/x", {}, None),   # HAR-279
     "walidacja_struktury": ("POST", "/api/workflows/x/validate", {}, _STRUKTURA),
     "eksport_workflow": ("GET", "/api/workflows/x/export", {}, None),   # HAR-282
+    "podsumowanie_presetow": ("GET", "/api/workflows/x/presets", {}, None),   # HAR-248
 }
 NOWE_TRASY_DEFINICJI = {**TRASY_ZMIENIAJACE_DEFINICJE, **TRASY_ODCZYTU_WORKFLOW}
 # walidacja struktury nic nie zmienia, ale to POST: token CSRF jest wymagany
@@ -1181,6 +1186,7 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("GET", "/api/workflows"): {"kontekst_sesji"},
         ("PUT", "/api/workflows/{name}"): {"kontekst_sesji"},
         ("GET", "/api/workflows/{name}/validate"): {"kontekst_sesji"},
+        ("GET", "/api/workflows/{name}/presets"): {"kontekst_sesji"},   # HAR-248
         ("POST", "/api/workflows/{name}/run"): {"kontekst_sesji"},   # HAR-182
         ("GET", "/api/workflows/{name}"): {"kontekst_sesji"},   # HAR-279
         ("POST", "/api/workflows/{name}/validate"): {"kontekst_sesji"},
@@ -1222,6 +1228,8 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("POST", "/api/powiadomienia/{id}/przeczytane"): {"kontekst_sesji"},
         ("GET", "/api/powiadomienia/ustawienia"): {"kontekst_sesji"},
         ("PUT", "/api/powiadomienia/ustawienia"): {"kontekst_sesji"},
+        ("GET", "/api/runs/{run_id}/zuzycie"): {"kontekst_sesji"},   # HAR-248
+        ("GET", "/api/zuzycie"): {"kontekst_sesji"},
     }
     assert {k: trasy.get(k) for k in oczekiwane} == oczekiwane
 
@@ -1266,6 +1274,7 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("GET", "/api/workflows"),
         ("PUT", "/api/workflows/{name}"),
         ("GET", "/api/workflows/{name}/validate"),
+        ("GET", "/api/workflows/{name}/presets"),   # HAR-248
         ("POST", "/api/workflows/{name}/run"),
         ("GET", "/api/workflows/{name}"),   # HAR-279
         ("POST", "/api/workflows/{name}/validate"),
@@ -1313,6 +1322,8 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("POST", "/api/powiadomienia/{id}/przeczytane"),
         ("GET", "/api/powiadomienia/ustawienia"),
         ("PUT", "/api/powiadomienia/ustawienia"),
+        ("GET", "/api/runs/{run_id}/zuzycie"),   # HAR-248
+        ("GET", "/api/zuzycie"),
     }
 
 

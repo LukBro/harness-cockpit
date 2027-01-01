@@ -366,4 +366,5 @@ def test_wartosci_stanow_wynikow_i_powodow_sa_stabilnymi_napisami():
         "pusty_foreach",
         "brak_wejscia",
         "zaleznosc_nieudana",
+        "wylaczony_presetem",
     ]

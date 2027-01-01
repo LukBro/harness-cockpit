@@ -21,7 +21,7 @@ from test_silnik_runu import RUN_ID, K, Szpieg, jedno, rodzaje, uruchom
 from test_silnik_runu import swiat as swiat_silnika
 
 FIXTURY_Z_INNYCH_TESTOW = (swiat, katalog_runow)
-NOWE_POLA = ("model", "backend", "artefakt")
+NOWE_POLA = ("model_profilu", "backend", "artefakt")
 
 
 def _swiat(tmp_path, *, rola="reviewer", fanout=3, produces=("verdict.md",), model=None,
@@ -59,7 +59,7 @@ async def test_manifest_kazdego_wariantu_niesie_model_swojej_roli_i_domyslny_bac
     manifesty = _manifesty(await uruchom(s, Szpieg()))
 
     assert sorted(manifesty) == ["a1", "a2", "a3"]
-    assert {(m["model"], m["backend"]) for m in manifesty.values()} == {(model, "claude")}
+    assert {(m["model_profilu"], m["backend"]) for m in manifesty.values()} == {(model, "claude")}
 
 
 async def test_manifest_wariantu_niesie_backend_podany_w_profilu_a_nie_domyslny(tmp_path):
@@ -126,7 +126,7 @@ async def test_po_wznowieniu_sciezka_artefaktu_jest_zgloszona_tylko_gdy_lezy_w_k
     zdarzenie = jedno(zdarzenia, "context_manifest", "recenzja")
     assert zdarzenie.get("artefakt") == (None if przez_dowiazanie else "worktree/verdict.md")
     assert ("artefakt" in zdarzenie) is not przez_dowiazanie
-    assert zdarzenie["model"] == "m-judgment"
+    assert zdarzenie["model_profilu"] == "m-judgment"
     jedno(zdarzenia, "step_finished", "recenzja")
     assert "step_failed" not in rodzaje(zdarzenia)
     assert zdarzenia[-1]["kind"] == "run_finished"
@@ -148,7 +148,7 @@ async def test_krok_bez_artefaktow_nie_zglasza_zadnej_sciezki(tmp_path):
     manifesty = _manifesty(await uruchom(s, Szpieg()))
 
     assert "artefakt" not in manifesty["a1"]
-    assert manifesty["a1"]["model"] == "m-judgment"
+    assert manifesty["a1"]["model_profilu"] == "m-judgment"
 
 
 @pytest.mark.parametrize("opcje", [
@@ -166,7 +166,8 @@ async def test_pole_manifestu_rowne_limitowi_jest_wyslane_w_calosci(tmp_path, op
         assert len(zdarzenie["artefakt"]) == 500
     else:
         ((pole, wartosc),) = opcje.items()
-        assert zdarzenie[pole] == wartosc
+        # `model` to opcja `_swiat` (model profilu), na drucie idzie jako `model_profilu`
+        assert zdarzenie["model_profilu" if pole == "model" else pole] == wartosc
 
 
 @pytest.mark.parametrize("opcje", [

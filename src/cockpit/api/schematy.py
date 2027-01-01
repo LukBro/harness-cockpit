@@ -23,6 +23,7 @@ from cockpit.services.workflow import (
     LIMIT_LISTY_STRUKTURY,
     KrokStruktury,
     NapisStruktury,
+    Preset,
 )
 
 
@@ -100,6 +101,11 @@ class EventIn(BaseModel):
     tokens_out: int | None = Field(default=None, ge=0, le=2_147_483_647)
     num_turns: int | None = Field(default=None, ge=0, le=2_147_483_647)
     session_id: str | None = Field(default=None, min_length=1, max_length=100)
+    # HAR-248: model i liczba narzedzi z wyjscia agenta; `bez_agenta` to jawny sygnal, ze kroku
+    # nie wykonywal agent (regule pilnuje services.runs)
+    model: str | None = Field(default=None, min_length=1, max_length=100)
+    tool_calls: int | None = Field(default=None, ge=0, le=2_147_483_647)
+    bez_agenta: bool = False
     # kroki weryfikujace (D27) w `run_finished`; None = runner nie sklasyfikowal (HAR-178)
     kroki_weryfikujace: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
         default=None, max_length=1000)
@@ -109,8 +115,9 @@ class EventIn(BaseModel):
     kotwice: _ListaKotwic | None = None
     artefakty: _ListaArtefaktow | None = None
     manifest: _ListaManifestu | None = None    # tylko w context_manifest (HAR-169); egzekwuje services.runs
-    # wariant kroku (HAR-215), tylko w context_manifest; limity jak `LIMITY_POL_WARIANTU` runnera
-    model: str | None = Field(default=None, min_length=1, max_length=200)
+    # wariant kroku (HAR-215), tylko w context_manifest; limity jak `LIMITY_POL_WARIANTU` runnera.
+    # `model_profilu` to model z profilu backendu; `model` wyzej to pomiar z wyjscia agenta
+    model_profilu: str | None = Field(default=None, min_length=1, max_length=200)
     backend: str | None = Field(default=None, min_length=1, max_length=64)
     artefakt: str | None = Field(default=None, min_length=1, max_length=500)
 
@@ -127,7 +134,7 @@ class EventIn(BaseModel):
             dane["artefakty"] = self.artefakty
         if self.manifest is not None:
             dane["manifest"] = [w.model_dump() for w in self.manifest]
-        for pole in ("model", "backend", "artefakt"):
+        for pole in ("model_profilu", "backend", "artefakt"):
             if (wartosc := getattr(self, pole)) is not None:
                 dane[pole] = wartosc
         return dane or None
@@ -224,6 +231,42 @@ class RunSzczegoly(BaseModel):
     events: list[ZdarzenieRunu]
     steps: list[KrokRunu]
     pokrycie: PokrycieRunu | None    # brak pomiaru to null, nigdy "0 z 0" (HAR-178)
+
+
+StanSumy = Literal["pelna", "niepelna", "nieraportowane", "brak_uprawnien"]
+
+
+class SumaZuzycia(BaseModel):
+    """Suma zuzycia (HAR-248): null = brak pomiaru, nigdy 0; `niepelna` niesie sume znanego."""
+    stan: StanSumy
+    tokens_in: int | None
+    tokens_out: int | None
+    cost_usd: float | None              # tylko koszt zmierzony
+    cost_estimate_usd: float | None     # szacunek z cennika, nie wplywa na `stan`
+
+
+class ZuzycieModelu(BaseModel):
+    model: str | None                   # null = kroki bez znanego modelu
+    stan: StanSumy
+    tokens_in: int | None
+    tokens_out: int | None
+    cost_usd: float | None
+    cost_estimate_usd: float | None
+
+
+class ZuzycieRunu(BaseModel):
+    run_id: str
+    stan: StanSumy
+    tokens_in: int | None
+    tokens_out: int | None
+    cost_usd: float | None
+    cost_estimate_usd: float | None
+
+
+class ZuzycieZespolu(BaseModel):
+    suma: SumaZuzycia
+    modele: list[ZuzycieModelu]
+    najdrozsze: list[ZuzycieRunu]       # od najdrozszego
 
 
 class RunNaLiscie(BaseModel):
@@ -462,6 +505,19 @@ class OdpowiedzWalidacji(BaseModel):
     stan: Literal["kopia robocza"]        # ...a walidowany jest plik z kopii roboczej
 
 
+
+
+class PodsumowaniePresetu(BaseModel):
+    """Pierwszy przebieg presetu; `procesy` bez krokow z listy `foreach` (HAR-248)."""
+    preset: Preset
+    kroki: int
+    procesy: int
+    foreach: list[str]
+    ostrzezenia: list[str]
+
+
+class PodsumowaniePresetow(BaseModel):
+    presety: list[PodsumowaniePresetu]
 
 
 class Pozycja(BaseModel):

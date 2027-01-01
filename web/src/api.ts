@@ -13,6 +13,7 @@ export type Katalog = Schemat["Katalog"];
 export type DefinicjaKatalogu = Schemat["DefinicjaKatalogu"];
 export type KrokRunu = Schemat["KrokRunu"];
 export type PokrycieRunu = Schemat["PokrycieRunu"];
+export type SumaZuzycia = Schemat["SumaZuzycia"];
 export type RunStatus = Schemat["RunStatus"];
 export type Profil = Schemat["Profil"];
 export type DecyzjaIn = Schemat["DecyzjaIn"];

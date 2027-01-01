@@ -10,10 +10,10 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from cockpit.api import bus
-from cockpit.db.models import Event, StepRun, StepStatus
+from cockpit.db.models import Event, Run, StepRun, StepStatus
 from test_artefakty_api import _artefakt_na_dysku, _utworz_run, katalog_runow
 from test_ingest_context_manifest import wpis
 from test_projekty_zmiana import swiat
@@ -50,7 +50,7 @@ async def _ok(swiat, run_id, kind, agent_id, **pola) -> None:
 
 
 def _pola_manifestu(agent_id: str) -> dict:
-    return {"model": f"model-{agent_id}", "backend": "claude",
+    return {"model_profilu": f"model-{agent_id}", "backend": "claude",
             "artefakt": f"{KROK}/agent_{agent_id}/verdict.md"}
 
 
@@ -96,7 +96,7 @@ def _odmowa_nieznany(odp) -> None:
 
 # --- zdarzenie od runnera -------------------------------------------------------------------------
 
-GRANICE = {"model": 200, "backend": 64, "artefakt": 500}
+GRANICE = {"model_profilu": 200, "backend": 64, "artefakt": 500}
 
 
 async def _dane_zdarzen(swiat) -> list:
@@ -337,6 +337,20 @@ async def test_krok_foreach_ma_tyle_wariantow_ile_pozycji_listy_a_nie_domyslny_f
     dane = await _konsensus(swiat, run_id)
 
     assert (dane["k"], dane["n"]) == (None, 2)
+
+
+async def test_run_z_presetem_szybkim_pokazuje_k_i_n_po_nalozeniu_presetu_a_nie_z_pliku(
+    swiat, katalog_runow,
+):
+    run_id = await _run(swiat, katalog_runow)
+    async with swiat.maker() as s:
+        await s.execute(update(Run).where(Run.id == run_id).values(preset="szybki"))
+        await s.commit()
+    await _wariant(swiat, run_id, KROK, "APPROVE")     # fanout 1: agent to sam krok
+
+    dane = await _konsensus(swiat, run_id)
+
+    assert (dane["k"], dane["n"]) == (1, 1)
 
 
 @pytest.mark.parametrize("workflow", [None, "steps: [\n"], ids=["brak-pliku", "zepsuty-yaml"])

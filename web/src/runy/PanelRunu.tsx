@@ -1,24 +1,28 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { fetchZSesja } from "../Konto";
-import type { Artefakt, KrokRunu } from "../api";
+import { pobierzJson, type Artefakt, type KrokRunu, type SumaZuzycia } from "../api";
 import { opisOffline, type StanRunnera } from "../WidokRunu";
 
 const NIERAPORTOWANE = "nieraportowane";
 const KOMUNIKAT_ARTEFAKTY_OFFLINE = "Artefakty niedostępne: runner offline";
 
-// Suma po wierszach krokow. Brak pomiaru to nigdy 0; czesciowy pomiar nie udaje kosztu calego runu.
-function pomiar(kroki: KrokRunu[], wartosci: (k: KrokRunu) => (number | null)[], napis: (suma: number) => string): string {
-  const znane: number[] = [];
-  let brak = false;
-  for (const k of kroki) {
-    for (const w of wartosci(k)) {
-      if (w != null) znane.push(w);
-      else if (k.status !== "skipped") brak = true;
-    }
-  }
-  if (znane.length === 0) return NIERAPORTOWANE;
-  const suma = napis(znane.reduce((a, b) => a + b, 0));
-  return brak ? `${suma} + ${NIERAPORTOWANE} (część kroków)` : suma;
+// Suma calego runu z backendu. Brak pomiaru to nigdy 0; tylko `pelna` moze wygladac jak pelny wynik.
+function pomiar(
+  suma: SumaZuzycia | "blad" | null,
+  wartosci: (s: SumaZuzycia) => (number | null)[],
+  napis: (liczba: number) => string,
+): string {
+  if (suma === null) return "wczytuję…";
+  if (suma === "blad") return "nie udało się pobrać";
+  if (suma.stan === "brak_uprawnien") return "brak uprawnień";
+  if (suma.stan === "nieraportowane") return NIERAPORTOWANE;
+  const pola = wartosci(suma);
+  const znane = pola.filter((w) => w != null);
+  const wynik = znane.length ? napis(znane.reduce((a, b) => a + b, 0)) : NIERAPORTOWANE;
+  // Nieznany stan (nowszy backend) trafia tutaj, nigdy do pelnej.
+  if (suma.stan !== "pelna") return `${wynik} (suma niepełna: część zużycia nieraportowana albo run trwa)`;
+  // `pelna` to koszt i tokeny w obu kierunkach u kazdej skladowej.
+  return wynik;
 }
 
 // Kwota ponizej centa nie moze wygladac jak zmierzone zero.
@@ -48,6 +52,20 @@ export function PanelRunu({
   const [potwierdzam, setPotwierdzam] = useState(false);
   const [kopia, setKopia] = useState<string | null>(null);
   const sesje = [...new Set(kroki.map((k) => k.session_id))].filter((s): s is string => !!s && BEZPIECZNA_SESJA.test(s));
+  const [suma, setSuma] = useState<SumaZuzycia | "blad" | null>(null);
+
+  // `kroki` to nowa tablica po kazdym pobraniu runu, wiec suma odswieza sie razem z widokiem.
+  useEffect(() => {
+    let nieaktualne = false;
+    pobierzJson<SumaZuzycia>(`/api/runs/${encodeURIComponent(runId)}/zuzycie`).then(
+      (s) => !nieaktualne && setSuma(s),
+      () => !nieaktualne && setSuma("blad"),
+    );
+    return () => {
+      nieaktualne = true;
+    };
+  }, [runId, kroki]);
+  const szacunek = suma && suma !== "blad" && suma.stan !== "brak_uprawnien" ? suma : null;
 
   async function kopiuj(komenda: string) {
     try {
@@ -62,8 +80,14 @@ export function PanelRunu({
   return (
     <section aria-label="Panel runu" style={{ border: "1px solid var(--line-strong)", borderRadius: 6, padding: 8, margin: "16px 0" }}>
       <h2 style={{ fontSize: 16, margin: "0 0 8px" }}>Panel runu</h2>
-      <div data-pomiar="koszt">Koszt: {pomiar(kroki, (k) => [k.cost_usd], napisKosztu)}</div>
-      <div data-pomiar="tokeny">Tokeny: {pomiar(kroki, (k) => [k.tokens_in, k.tokens_out], String)}</div>
+      <div data-pomiar="koszt">Koszt: {pomiar(suma, (s) => [s.cost_usd], napisKosztu)}</div>
+      <div data-pomiar="tokeny">Tokeny: {pomiar(suma, (s) => [s.tokens_in, s.tokens_out], String)}</div>
+      {szacunek && (
+        <div data-pomiar="szacunek" style={{ color: "var(--muted)" }}>
+          Szacunek z cennika (nie pomiar; może obejmować tylko część kroków):{" "}
+          {szacunek.cost_estimate_usd == null ? "brak" : napisKosztu(szacunek.cost_estimate_usd)}
+        </div>
+      )}
       {sesje.map((sesja) => (
         <p key={sesja}>
           <code>{`claude --resume ${sesja}`}</code>{" "}

@@ -31,6 +31,7 @@ from .pokrycie import (
 )
 from .sesje import na_utc
 from .walidacja import sprawdz_pomiar
+from .workflow import Preset
 
 
 POWOD_RUNNER_OFFLINE = "runner offline"  # (HAR-37)
@@ -52,7 +53,7 @@ LIMIT_LISTY_RUNOW = 100  # staly limit listy, bez paginacji (HAR-72)
 STATUSY_AKTYWNE = (RunStatus.pending, RunStatus.running, RunStatus.waiting)  # (HAR-58)
 _KONCZACE_KROK = frozenset({"step_finished", "step_failed"})
 KIND_MANIFESTU = "context_manifest"   # manifest warstw instrukcji kroku (HAR-169); nie rusza statusu runu
-_POLA_MANIFESTU = frozenset({"manifest", "model", "backend", "artefakt"})
+_POLA_MANIFESTU = frozenset({"manifest", "model_profilu", "backend", "artefakt"})
 _PROBY_SEQ = 5  # ile razy powtarzamy wyliczenie seq po kolizji (HAR-25)
 _OGRANICZENIE_SEQ = "uq_event_run_seq"  # nazwa z UniqueConstraint(run_id, seq) w modelu
 _KOLUMNY_SEQ_SQLITE = frozenset({"event.run_id", "event.seq"})
@@ -264,6 +265,7 @@ async def utworz_run(
     potwierdz_rownolegly: bool = False,
     project_id: str | None = None,
     user_id: str | None = None,
+    preset: str = Preset.standardowy.value,
 ) -> Run:
     """Run powstaje tylko wtedy, gdy zespol ma runnera z otwartym strumieniem
     (`polaczone`; HAR-2, HAR-26).
@@ -305,7 +307,7 @@ async def utworz_run(
 
     run = Run(tenant_id=tenant_id, runner_id=runner.id, workflow=workflow,
               status=RunStatus.running, ticket_id=ticket_id, project_id=project_id,
-              user_id=user_id)
+              user_id=user_id, preset=preset)
     s.add(run)
     await s.commit()
     return run
@@ -479,6 +481,9 @@ async def zapisz_zdarzenie(
     tokens_out: int | None = None,
     num_turns: int | None = None,
     session_id: str | None = None,
+    model: str | None = None,
+    tool_calls: int | None = None,
+    bez_agenta: bool = False,
     kroki_weryfikujace: Sequence[str] | None = None,
 ) -> tuple[Event, bool]:
     """Zapisuje zdarzenie od runnera; zwraca `(zdarzenie, nowe)`.
@@ -496,6 +501,8 @@ async def zapisz_zdarzenie(
     naruszenie = sprawdz_pomiar(cost_usd, cost_source)
     if naruszenie is not None:
         raise NaruszonyNiezmiennik(naruszenie.niezmiennik, naruszenie.szczegol)
+    if bez_agenta and any(w is not None for w in (cost_usd, tokens_in, tokens_out, model)):
+        raise NiespojneDane("krok bez agenta nie moze niesc kosztu, tokenow ani modelu")
     if text_full_len is not None and text_full_len < len(text):
         raise NiespojneDane(
             f"text_full_len ({text_full_len} znakow) jest krotsza niz przyslany tekst "
@@ -507,7 +514,7 @@ async def zapisz_zdarzenie(
         raise NiespojneDane("manifest wolno przeslac tylko w zdarzeniu context_manifest")
     if dane and dane.keys() & _POLA_MANIFESTU and kind != KIND_MANIFESTU:
         raise NiespojneDane(
-            "model, backend i artefakt wolno przeslac tylko w zdarzeniu context_manifest")
+            "model_profilu, backend i artefakt wolno przeslac tylko w zdarzeniu context_manifest")
     if dane and kind not in _KONCZACE_KROK and dane.keys() - _POLA_MANIFESTU:
         raise NiespojneDane(
             "dowod, verdict, kotwice i artefakty wolno przeslac tylko w zdarzeniu konca kroku")
@@ -557,9 +564,11 @@ async def zapisz_zdarzenie(
                    dane=dane or None)
         await _zastosuj_zdarzenie(
             s, run, ev, status_przed, kind=kind, step_id=step_id, agent_id=agent_id,
-            attempt=attempt, zapisany=zapisany, cost_usd=cost_usd, tokens_in=tokens_in,
-            tokens_out=tokens_out, num_turns=num_turns, session_id=session_id,
-            kroki_weryfikujace=kroki_weryfikujace)
+            attempt=attempt, zapisany=zapisany, kroki_weryfikujace=kroki_weryfikujace,
+            pomiar=dict(
+                cost_usd=cost_usd, cost_source=cost_source, tokens_in=tokens_in,
+                tokens_out=tokens_out, num_turns=num_turns, session_id=session_id, model=model,
+                duration_ms=duration_ms, tool_calls=tool_calls, bez_agenta=bez_agenta))
         return ev, True
 
     try:
@@ -578,9 +587,7 @@ async def zapisz_zdarzenie(
 async def _zastosuj_zdarzenie(
     s: AsyncSession, run: Run, ev: Event, status_przed: RunStatus, *,
     kind: str, step_id: str, agent_id: str, attempt: int | None, zapisany: str,
-    cost_usd: float | None, tokens_in: int | None, tokens_out: int | None,
-    num_turns: int | None, session_id: str | None,
-    kroki_weryfikujace: Sequence[str] | None,
+    pomiar: dict, kroki_weryfikujace: Sequence[str] | None,
 ) -> None:
     """Dodaje zdarzenie do sesji i przelicza krok, status, powod i pokrycie runu (bez commitu)."""
     # bez autoflush: zdarzenie i zmiany krokow ida do bazy w `commit`; zapytania widza
@@ -588,9 +595,7 @@ async def _zastosuj_zdarzenie(
     with s.no_autoflush:
         s.add(ev)
         await zastosuj_zdarzenie_kroku(
-            s, run, kind, step_id, agent_id, attempt, zapisany,
-            cost_usd=cost_usd, tokens_in=tokens_in, tokens_out=tokens_out,
-            num_turns=num_turns, session_id=session_id)
+            s, run, kind, step_id, agent_id, attempt, zapisany, **pomiar)
         # wiersze krokow czytamy raz na zakonczenie runu; te same ida do trzech regul (HAR-202)
         wiersze = await kroki_runu(s, run) if kind == _KONIEC_RUNU else []
         nieudane = await nieudane_kroki(s, run, wiersze) if kind == _KONIEC_RUNU else []

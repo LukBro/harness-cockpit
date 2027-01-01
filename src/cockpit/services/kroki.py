@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cockpit.db.models import Run, StepRun, StepStatus
+from cockpit.settings import settings
 
 MAPA_KROKOW: dict[str, StepStatus] = {
     "step_started": StepStatus.running,
@@ -24,23 +25,39 @@ MAPA_KROKOW: dict[str, StepStatus] = {
 KONCZACE_KROK = frozenset({"step_finished", "step_failed"})
 
 
+def _szacunek(model: str | None, tokens_in: int | None, tokens_out: int | None) -> float | None:
+    """Koszt z cennika w chwili zapisu; brak modelu, ceny albo tokenow to None, nie 0."""
+    cena = None if model is None else settings.cennik.get(model)
+    if cena is None or tokens_in is None or tokens_out is None:
+        return None
+    # shortcut: `tokens_in` to input_tokens bez cache, wiec szacunek jest dolny; doliczyc
+    # tokeny cache, gdy runner zacznie je przesylac
+    return (tokens_in * cena.wejscie_usd_za_mln + tokens_out * cena.wyjscie_usd_za_mln) / 1_000_000
+
+
 def _zapisz_pomiar(
-    wiersz: StepRun, cost_usd: float | None, tokens_in: int | None,
-    tokens_out: int | None, num_turns: int | None, session_id: str | None,
+    wiersz: StepRun, cost_usd: float | None = None, cost_source: str = "unavailable",
+    tokens_in: int | None = None, tokens_out: int | None = None, num_turns: int | None = None,
+    session_id: str | None = None, model: str | None = None, duration_ms: int | None = None,
+    tool_calls: int | None = None, bez_agenta: bool = False,
 ) -> None:
     wiersz.cost_usd = cost_usd
+    # zdarzenie mowi `measured`, w kroku to `native`; liste wartosci sprawdzil `sprawdz_pomiar`
+    wiersz.cost_source = (
+        "bez_agenta" if bez_agenta else "native" if cost_source == "measured" else "unavailable")
     wiersz.tokens_in = tokens_in
     wiersz.tokens_out = tokens_out
     wiersz.num_turns = num_turns
     wiersz.session_id = session_id
+    wiersz.model = model
+    wiersz.duration_ms = duration_ms
+    wiersz.tool_calls = tool_calls
+    wiersz.cost_estimate_usd = _szacunek(model, tokens_in, tokens_out)
 
 
 async def zastosuj_zdarzenie_kroku(
     s: AsyncSession, run: Run, kind: str, step_id: str, agent_id: str,
-    attempt: int | None, text: str,
-    *, cost_usd: float | None = None, tokens_in: int | None = None,
-    tokens_out: int | None = None, num_turns: int | None = None,
-    session_id: str | None = None,
+    attempt: int | None, text: str, **pomiar,
 ) -> None:
     """Ustawia stan proby kroku wynikajacy ze zdarzenia; bez `commit`.
 
@@ -66,13 +83,13 @@ async def zastosuj_zdarzenie_kroku(
         nowy = StepRun(tenant_id=run.tenant_id, run_id=run.id, step_id=step_id,
                        agent_id=agent_id, attempt=proba, status=status, reason=powod)
         if koniec:
-            _zapisz_pomiar(nowy, cost_usd, tokens_in, tokens_out, num_turns, session_id)
+            _zapisz_pomiar(nowy, **pomiar)
         s.add(nowy)
         return
     wiersz.status = status
     wiersz.reason = powod
     if koniec:
-        _zapisz_pomiar(wiersz, cost_usd, tokens_in, tokens_out, num_turns, session_id)
+        _zapisz_pomiar(wiersz, **pomiar)
 
 
 async def kroki_runu(s: AsyncSession, run: Run) -> list[StepRun]:

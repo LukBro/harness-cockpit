@@ -242,7 +242,8 @@ def _run_z_wariantami(
     for agent_id, w in zip(AGENCI, warianty):
         wspolne = {"agent_id": agent_id, "attempt": proba}
         _zdarzenie(adres, token, run_id, KROK, "step_started", **wspolne)
-        pola = {k: w[k] for k in ("backend", "model") if w.get(k) is not None}
+        pola = {wire: w[k] for k, wire in (("backend", "backend"), ("model", "model_profilu"))
+                if w.get(k) is not None}
         _zdarzenie(adres, token, run_id, KROK, "context_manifest", **wspolne, **pola,
                    artefakt=f"{KROK}/agent_{agent_id}/verdict.md")
         if not koniec:

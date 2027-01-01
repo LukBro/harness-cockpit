@@ -36,19 +36,22 @@ from .errors import (
     StanNiemozliwy,
 )
 from .invariants import Rola
+from .kroki_systemowe import opis_kroku
 from .skills import NAZWA_PLIKU, Pominiety, Rejestr, Skill
 from .workflow import (
     BLAD_POLA,
     LIMIT_LISTY_STRUKTURY,
     Poziom,
+    Preset,
     Problem,
     Workflow,
     kroki_struktury,
     pozycje_workflow,
     tekst_ze_struktury,
     wczytaj_workflow_z_tekstu,
+    zastosuj_preset,
 )
-from .workflow_walidacja import waliduj_workflow
+from .workflow_walidacja import kaskada_pominiec, waliduj_workflow
 from .zapytania_runnera import Wyslij
 
 WyslijPolecenie = Callable[[str, dict[str, Any]], Awaitable[None]]   # `bus.send_to_runner`
@@ -118,7 +121,8 @@ def _rejestr(wiersze: list[Definicja], projekt: Project, dom: str) -> Rejestr:
             continue
         rejestr.skille[w.klucz] = Skill(
             id=w.klucz, name=w.nazwa, role=rola, consumes=list(w.consumes or []),
-            produces=list(w.produces or []), brief="", katalog=katalog)
+            # `needs` NULL (wiersz sprzed 0019) to "nieznane": do odswiezenia katalogu
+            produces=list(w.produces or []), needs=list(w.needs or []), brief="", katalog=katalog)
     return rejestr
 
 
@@ -130,14 +134,15 @@ def _rola(wartosc: str | None) -> Rola | None:
 
 
 def _problemy_pliku(
-    tekst: str, rejestr: Rejestr, dom: str,
+    tekst: str, rejestr: Rejestr, dom: str, preset: str = Preset.standardowy,
 ) -> tuple[Workflow | None, list[Problem]]:
-    """Problemy z wczytania, potem wynik `waliduj_workflow`; plik nie do wczytania ma tylko te
-    pierwsze (jeden problem calego pliku)."""
+    """Problemy z wczytania, potem wynik `waliduj_workflow` na workflow po nalozeniu presetu;
+    plik nie do wczytania ma tylko te pierwsze (jeden problem calego pliku)."""
     workflow, problemy = wczytaj_workflow_z_tekstu(tekst)
     if workflow is None:
         return None, problemy
-    return workflow, problemy + _problemy_walidatora(workflow, rejestr, dom)
+    efektywny, _ = zastosuj_preset(workflow, preset)
+    return workflow, problemy + _problemy_walidatora(efektywny, rejestr, dom)
 
 
 def _problemy_walidatora(workflow: Workflow, rejestr: Rejestr, dom: str) -> list[Problem]:
@@ -220,7 +225,7 @@ async def waliduj(
 async def uruchom_workflow(
     s: AsyncSession, tenant_id: str, project_id: str, nazwa: str,
     polaczone: frozenset[str], wyslij: Wyslij, wyslij_polecenie: WyslijPolecenie,
-    user_id: str | None = None,
+    user_id: str | None = None, preset: str = Preset.standardowy.value,
 ) -> str:
     """Start runu workflow projektu po walidacji (HAR-182); zwraca id runu.
 
@@ -238,14 +243,113 @@ async def uruchom_workflow(
     except RunnerOffline:
         raise RunnerOffline(projekty.KOMUNIKAT_OFFLINE) from None
     rejestr = _rejestr(await skille_api.wiersze_skilli(s, projekt), projekt, dom)
-    _, problemy = _problemy_pliku(tekst, rejestr, dom)
+    _, problemy = _problemy_pliku(tekst, rejestr, dom, preset)
     if _liczba_bledow(problemy) > 0:
         raise BledyWalidacjiWorkflow(_odpowiedz(problemy)["problemy"])
     run = await runs.utworz_run(
-        s, tenant_id, nazwa, polaczone, project_id=project_id, user_id=user_id)
+        s, tenant_id, nazwa, polaczone, project_id=project_id, user_id=user_id, preset=preset)
     await wyslij_polecenie(run.runner_id, {
-        "type": "run_workflow", "run_id": run.id, "workflow": nazwa, "sciezka": projekt.path})
+        "type": "run_workflow", "run_id": run.id, "workflow": nazwa, "sciezka": projekt.path,
+        "preset": preset})
     return run.id
+
+
+def _podsumowanie_presetu(
+    preset: Preset, workflow: Workflow, rejestr: Rejestr, dom: str, capabilities: dict,
+) -> dict:
+    """Pierwszy przebieg (bez ponowien): kroki, ktore rusza, i procesy agentow. Kroku `foreach`
+    nie liczymy w `procesy`: dlugosc listy zna dopiero krok, ktory ja dostarcza."""
+    efektywny, wylaczone = zastosuj_preset(workflow, preset)
+    # blad dopiero po nalozeniu presetu: start go odrzuci
+    ostrzezenia = [
+        f"{p.krok}: {p.komunikat}" for p in _problemy_walidatora(efektywny, rejestr, dom)
+        if p.poziom == Poziom.blad]
+    pominiete, presetem = kaskada_pominiec(efektywny, rejestr, capabilities, {}, wylaczone)
+
+    def produkuje(id_kroku: str) -> list[str]:
+        krok = po_id[id_kroku]
+        return rejestr.skille[krok.skill].produces if krok.skill is not None else list(
+            opis_kroku(krok).produces)
+
+    po_id = {k.id: k for k in efektywny.kroki}
+    # niepominiete, a bez listy (utrata spoza presetu albo `approval`): silnik konczy je bledem bez
+    # agenta, o ile w repozytorium nie lezy starszy plik listy
+    bez_listy: set[str] = set()
+    for krok in efektywny.kroki:
+        if krok.id in wylaczone:
+            continue
+        przodkowie, stos = set(), list(krok.needs)
+        while stos:
+            n = stos.pop()
+            if n not in przodkowie:
+                przodkowie.add(n)
+                stos.extend(po_id[n].needs)
+        konsumuje = (rejestr.skille[krok.skill].consumes if krok.skill is not None
+                     else opis_kroku(krok).consumes)
+        zrodlo = [krok.foreach.partition("#")[0]] if krok.foreach is not None else []
+        for artefakt in dict.fromkeys([*konsumuje, *zrodlo]):
+            producenci = [i for i in po_id if i in przodkowie and artefakt in produkuje(i)]
+            if not producenci or not all(i in pominiete for i in producenci):
+                continue
+            pada = artefakt in zrodlo and krok.id not in pominiete
+            if pada:
+                bez_listy.add(krok.id)
+            if presetem.intersection(producenci):
+                ostrzezenia.append(
+                    f"krok {krok.id}: zabraknie wejścia {artefakt} "
+                    f"(krok {producenci[0]} wypada w tym presecie)"
+                    + ("; krok zakończy się błędem" if pada else ""))
+            elif pada:
+                ostrzezenia.append(
+                    f"krok {krok.id}: zabraknie wejścia {artefakt} "
+                    f"(krok {producenci[0]} nie ruszy); krok zakończy się błędem, "
+                    "chyba że w repozytorium leży starszy plik o tej nazwie")
+    # potomkowie kroku, ktory padnie, tez nie rusza: ta sama regula co w silniku
+    utracone, _ = kaskada_pominiec(
+        efektywny, rejestr, capabilities, dict.fromkeys(bez_listy, "nieudany"), wylaczone)
+    kroki = [k for k in efektywny.kroki if k.id not in utracone and k.id not in bez_listy]
+    for krok in efektywny.kroki:      # takze `bez_listy`: niepominiety, a z ponowieniem
+        if krok.id not in utracone and krok.on_fail is not None and krok.on_fail.retry in pominiete:
+            ostrzezenia.append(
+                f"krok {krok.id}: cel ponowienia {krok.on_fail.retry} wypada w tym presecie")
+    return {
+        "preset": preset.value,
+        "kroki": len(kroki),
+        "procesy": sum(k.fanout for k in kroki if k.skill is not None and k.foreach is None),
+        "foreach": [k.id for k in kroki if k.foreach is not None],
+        "ostrzezenia": ostrzezenia,
+    }
+
+
+async def podsumowanie_presetow(
+    s: AsyncSession, tenant_id: str, project_id: str, nazwa: str,
+    polaczone: frozenset[str], wyslij: Wyslij,
+) -> dict:
+    """Liczby i ostrzezenia kazdego presetu przed startem (HAR-248); nic nie zapisuje.
+    Workflow z bledami to BledyWalidacjiWorkflow: nie ma czego liczyc."""
+    _sprawdz_nazwe(nazwa)
+    projekt = await projekty.projekt_zespolu(s, tenant_id, project_id)
+    tekst = await projekty.czytaj_plik_projektu(
+        s, tenant_id, projekt, _sciezka_workflow(nazwa), polaczone, wyslij)
+    dom, _ = await _katalog_runnera(s, tenant_id, projekt, polaczone, wyslij)
+    wiersze = await skille_api.wiersze_skilli(s, projekt)
+    rejestr = _rejestr(wiersze, projekt, dom)
+    workflow, problemy = _problemy_pliku(tekst, rejestr, dom)
+    if workflow is None or _liczba_bledow(problemy) > 0:
+        raise BledyWalidacjiWorkflow(_odpowiedz(problemy)["problemy"])
+    capabilities = (await projekty.capabilities_projektu(
+        s, tenant_id, project_id, polaczone, wyslij))["capabilities"]
+    odpowiedz = {"presety": [
+        _podsumowanie_presetu(preset, workflow, rejestr, dom, capabilities) for preset in Preset]}
+    # `_rejestr` czyta NULL jako "brak wymagan", wiec liczby moga byc zawyzone: mowimy o tym
+    uzyte = {k.skill for k in workflow.kroki}
+    nieznane = [
+        f"capability skilla {w.klucz} nieznane, odśwież katalog"
+        for w in wiersze if w.needs is None and w.klucz in uzyte]
+    for preset in odpowiedz["presety"]:
+        preset["ostrzezenia"] += nieznane
+    _sprawdz_odsylalnosc(odpowiedz)
+    return odpowiedz
 
 
 async def zapisz(

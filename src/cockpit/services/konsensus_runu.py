@@ -14,7 +14,7 @@ from cockpit.db.models import Event, StepStatus
 
 from . import graf_runu, kroki, runs
 from .errors import NieZnaleziono, PlikPozaZakresem, StanNiemozliwy
-from .workflow import Krok
+from .workflow import Krok, Preset, zastosuj_preset
 from .zapytania_runnera import Wyslij
 
 
@@ -82,7 +82,7 @@ async def konsensus_kroku(
             continue
         dane = dane or {}
         if kind == runs.KIND_MANIFESTU:
-            wariant.update(model=dane.get("model"), backend=dane.get("backend"),
+            wariant.update(model=dane.get("model_profilu"),backend=dane.get("backend"),
                            sciezka=dane.get("artefakt"))
         else:
             wariant["werdykt"] = dane.get("verdict")
@@ -90,6 +90,8 @@ async def konsensus_kroku(
     stany = {w.status for w in wiersze}
     try:
         workflow = await graf_runu.definicja_runu(s, tenant_id, run.id, polaczone, wyslij)
+        # plik runu jest sprzed presetu; K i N liczy sie tak, jak biegl silnik (HAR-248)
+        workflow, _ = zastosuj_preset(workflow, run.preset or Preset.standardowy)   # NULL: run sprzed presetow
         krok = next((k for k in workflow.kroki if k.id == step_id), None)
     except (StanNiemozliwy, NieZnaleziono, PlikPozaZakresem):
         krok = None     # runner offline, brak albo zly plik: K i N to brak danych
