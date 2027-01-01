@@ -26,8 +26,10 @@ export const KARTA = "mb-6 rounded-card border border-solid border-line bg-panel
 // Pozycja listy: na telefonie przyciski pod tekstem, na desktopie po prawej.
 export const POZYCJA_LISTY =
   "flex flex-col gap-2 border-0 border-b border-solid border-line py-2.5 last:border-b-0 md:flex-row md:items-center md:justify-between md:gap-4";
-export const AKCJE_POZYCJI = "flex flex-wrap gap-2 max-md:*:flex-1 md:shrink-0 md:justify-end";
-export const POLE = "flex flex-col gap-1 md:flex-row md:items-center md:gap-2";
+// Male przyciski przy pozycjach na desktopie (plansza 1360: 28 px). Z rodzica: wlasna klasa zabralaby styl bazowy.
+const MALE_PRZYCISKI = "md:[&_button]:px-3 md:[&_button]:py-1.5 md:[&_button]:text-[12px]";
+export const AKCJE_POZYCJI = cn("flex flex-wrap gap-2 max-md:gap-2.5 max-md:*:flex-1 md:shrink-0 md:justify-end", MALE_PRZYCISKI);
+export const POLE = "flex flex-col gap-1.5 md:flex-row md:items-center md:gap-2 max-md:text-[14px] max-md:font-medium";
 export const FORMULARZ = "flex flex-col gap-3 md:flex-row md:flex-wrap md:items-center";
 
 export function Naglowek({ tytul, zdanie }: { tytul: string; zdanie: string }) {
@@ -49,7 +51,7 @@ const WIERSZ =
   "border-0 border-b border-solid border-line max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-2.5 max-md:px-4 max-md:py-3";
 const KOMORKA = "md:px-0 md:py-3 md:first:pl-4 md:last:pr-4 max-md:p-0";
 const NAGLOWEK_KOLUMNY = "bg-table-head text-[12px] font-semibold lowercase text-muted md:py-2.5";
-const ZNACZNIK = "inline-block whitespace-nowrap rounded-chip bg-info-bg px-2 py-[3px] text-[12px] font-medium text-(--link-hover)";
+const ZNACZNIK = "inline-block whitespace-nowrap rounded-chip max-md:rounded-[5px] bg-info-bg px-2 py-[3px] text-[12px] font-medium text-(--link-hover)";
 
 const DOBA_MS = 24 * 60 * 60 * 1000;
 // Dni kalendarzowe od dzisiaj; round, bo doba przy zmianie czasu nie ma 24 h.
@@ -257,13 +259,13 @@ export function SekcjaZespolu({ rola, email, moznaPorzucic }: { rola: string; em
                 const edytowalna = moze(c.rola);
                 return (
                   <tr role="row" key={c.user_id} className={`${WIERSZ} last:border-b-0`}>
-                    <td role="cell" className={cn(KOMORKA, "max-md:min-w-0 max-md:text-[15px] [overflow-wrap:anywhere]", edytowalna ? "max-md:basis-full" : "max-md:flex-1")}>
+                    <td role="cell" className={cn(KOMORKA, "max-md:min-w-0 max-md:text-[15px] font-medium [overflow-wrap:anywhere]", edytowalna ? "max-md:basis-full" : "max-md:flex-1")}>
                       {c.email}
                       {ja && edytowalna && <span className={cn(ZNACZNIK, "ml-2 md:hidden")}>to Ty</span>}
                     </td>
                     <td role="cell" className={cn(KOMORKA, edytowalna && "max-md:min-w-0 max-md:flex-1")}>
                       {edytowalna ? (
-                        <select className="max-md:w-full md:py-1 md:text-[12px]" aria-label={`Rola: ${c.email}`} value={c.rola} disabled={zajety} onChange={(e) => zmienRole(c, e.target.value as RolaNazwa)}>
+                        <select className="max-md:min-h-11 max-md:w-full max-md:text-[14px] md:h-[26px] md:py-0 md:text-[12px]" aria-label={`Rola: ${c.email}`} value={c.rola} disabled={zajety} onChange={(e) => zmienRole(c, e.target.value as RolaNazwa)}>
                           {roleDoZmiany(c.rola).map((r) => (
                             <option key={r} value={r}>
                               {NAZWY_ROL[r]}
@@ -280,7 +282,7 @@ export function SekcjaZespolu({ rola, email, moznaPorzucic }: { rola: string; em
                     <td role="cell" className={cn(KOMORKA, "text-muted max-md:hidden")}>{dataDolaczenia(c.dolaczyl_at)}</td>
                     {/* Telefon: `contents`, zeby "Usun" stanal obok listy rol. */}
                     <td role="cell" className={cn(KOMORKA, "max-md:contents")}>
-                      <div className="flex flex-wrap items-center gap-2 max-md:contents md:justify-end">
+                      <div className={cn("flex flex-wrap items-center gap-2 max-md:contents md:justify-end md:[&>button]:min-w-[90px]", MALE_PRZYCISKI)}>
                         {ja ? (
                           <>
                             <span className={cn("md:contents", !edytowalna && "max-md:basis-full max-md:*:w-full")}>
@@ -318,10 +320,10 @@ export function SekcjaZespolu({ rola, email, moznaPorzucic }: { rola: string; em
       {zarzadza && (
         <>
           {/* Karta tylko na telefonie: plansza 1360 ma formularz wprost na tle. */}
-          <div className="mt-6 mb-[22px] max-md:mt-0 max-md:rounded-[12px] max-md:border max-md:border-solid max-md:border-line max-md:bg-panel max-md:p-4">
+          <div className="mt-6 mb-[22px] max-md:mt-0 max-md:mb-3.5 max-md:rounded-[12px] max-md:border max-md:border-solid max-md:border-line max-md:bg-panel max-md:p-4">
             <h3 className="m-0 text-[15px] font-semibold md:text-[16px]">Zaproś do zespołu</h3>
             <p className="mt-1 mb-3.5 text-muted">Link jest jednorazowy i wygasa po 7 dniach. Przyjmie go wyłącznie konto o tym adresie.</p>
-            <form aria-label="Zaproś do zespołu" onSubmit={zapros} className={cn(FORMULARZ, "md:gap-2.5")}>
+            <form aria-label="Zaproś do zespołu" onSubmit={zapros} className={cn(FORMULARZ, "md:gap-2.5 md:[&_:is(input,select,button)]:h-[39px]")}>
               <label className={`${POLE} md:flex-1`}>
                 <span className="md:sr-only">Adres e-mail</span>
                 <input className="min-w-0 md:flex-1" type="email" placeholder="adres e-mail" value={adresat} onChange={(e) => setAdresat(e.target.value)} required maxLength={320} />
@@ -336,7 +338,7 @@ export function SekcjaZespolu({ rola, email, moznaPorzucic }: { rola: string; em
                   ))}
                 </select>
               </label>
-              <Przycisk type="submit" className="max-md:w-full" disabled={zajety}>
+              <Przycisk type="submit" className="max-md:mt-0.5 max-md:w-full" disabled={zajety}>
                 Zaproś
               </Przycisk>
             </form>
@@ -378,7 +380,7 @@ export function SekcjaZespolu({ rola, email, moznaPorzucic }: { rola: string; em
                   </span>
                 </div>
                 {moze(z.rola) && (
-                  <div className={AKCJE_POZYCJI}>
+                  <div className={cn(AKCJE_POZYCJI, "max-md:[&>button:first-child]:flex-[1.3] max-md:[&>button:first-child]:px-2 max-md:[&>button:last-child]:px-4")}>
                     <button type="button" onClick={() => ponow(z)} disabled={zajety}>
                       Wyślij ponownie
                     </button>

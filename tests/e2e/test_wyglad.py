@@ -17,9 +17,12 @@ from sqlalchemy import select
 from test_wybor_ticketu import _zasiej_projekt
 from test_zespol import (
     LIMIT_MS,
+    NAZWA_B,
     _czlonek_tylko_jednego_zespolu,
+    _dwa_zespoly,
     _osoba_w_zespole,
     _otworz_zakladke,
+    _przelacznik,
     _w_bazie,
     _zespoly_sesji,
 )
@@ -517,5 +520,257 @@ def test_ladowanie_blad_i_brak_runnerow_to_trzy_rozne_komunikaty(zalogowana_stro
     expect(karty).not_to_contain_text("Ładowanie…", timeout=LIMIT_MS)
     expect(alert).to_have_count(0)
     pusto = karty.inner_text()
+    assert "Brak runnerów." in pusto
 
     assert len({ladowanie, blad, pusto}) == 3, (ladowanie, blad, pusto)
+
+
+# ------------------------------------------------------------- rework po review: wyglad wg planszy
+
+
+@pytest.mark.parametrize("stan", ["zespol-bez-projektow", "link-do-innego-zespolu", "nieudane-przelaczenie"])
+def test_na_telefonie_komunikat_w_belce_nie_zaslania_ani_nie_zweza_list_zespolu_i_projektu(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela, stan
+):
+    page = zalogowana_strona
+    belka = page.get_by_test_id("belka-gorna")
+    zespol_b = None
+    if stan != "zespol-bez-projektow":
+        _, zespol_b = _dwa_zespoly(czysta_baza, dane_wlasciciela[0])
+    page.set_viewport_size({"width": SZEROKOSC, "height": 800})
+    page.goto(f"{adres_kokpitu}/?zespol={zespol_b}" if stan == "link-do-innego-zespolu" else adres_kokpitu)
+    nazwy = ["Zespół"] if stan == "zespol-bez-projektow" else ["Zespół", "Projekt"]
+    listy = {n: belka.get_by_role("combobox", name=n, exact=True) for n in nazwy}
+    for lista in listy.values():
+        expect(lista).to_be_visible(timeout=LIMIT_MS)
+    if stan == "zespol-bez-projektow":
+        komunikat = belka.get_by_text("Brak projektów.")
+    elif stan == "link-do-innego-zespolu":
+        komunikat = belka.get_by_role("status")
+    else:
+        page.route("**/api/zespoly/aktywny", lambda t: t.fulfill(status=500, json={"detail": "awaria"}))
+        _przelacznik(page).select_option(label=NAZWA_B, timeout=LIMIT_MS)
+        komunikat = belka.get_by_role("alert")
+    expect(komunikat).to_be_visible(timeout=LIMIT_MS)
+
+    ramki = {n: e.bounding_box() for n, e in [*listy.items(), ("komunikat", komunikat)]}
+    pomiar = {n: {k: round(v) for k, v in r.items()} for n, r in ramki.items()}
+    szerokosc_strony = page.evaluate("document.documentElement.scrollWidth")
+
+    bledy = []
+    nazwane = list(ramki.items())
+    for i, (a, r) in enumerate(nazwane):
+        if r["x"] < -0.5 or r["x"] + r["width"] > SZEROKOSC + 0.5:
+            bledy.append(f"{a} poza oknem")
+        for b, s in nazwane[i + 1:]:
+            if (min(r["x"] + r["width"], s["x"] + s["width"]) - max(r["x"], s["x"]) > 0.5
+                    and min(r["y"] + r["height"], s["y"] + s["height"]) - max(r["y"], s["y"]) > 0.5):
+                bledy.append(f"{a} nachodzi na: {b}")
+    bledy += [f"lista {n} wezsza niz 80 px" for n in nazwy if ramki[n]["width"] < 80]
+    if len(nazwy) == 2 and abs(ramki["Zespół"]["y"] - ramki["Projekt"]["y"]) > 3:
+        bledy.append("listy Zespol i Projekt w roznych rzedach")
+    if szerokosc_strony > SZEROKOSC:
+        bledy.append(f"przewijanie w poziomie: {szerokosc_strony}")
+    assert not bledy, (bledy, pomiar)
+
+
+STYL = """e => { const s = getComputedStyle(e); return {
+    tekst: s.fontSize, waga: s.fontWeight, promien: s.borderTopLeftRadius,
+    wysokosc: Math.round(e.getBoundingClientRect().height)}; }"""
+
+# Styl elementu, ktory bezposrednio trzyma dany napis.
+STYL_NAPISU = """(korzen, napis) => {
+  const wezly = document.createTreeWalker(korzen, NodeFilter.SHOW_TEXT);
+  for (let w = wezly.nextNode(); w; w = wezly.nextNode()) {
+    if (w.textContent.trim() !== napis || w.parentElement.closest('option')) continue;
+    const s = getComputedStyle(w.parentElement);
+    return {tekst: s.fontSize, waga: s.fontWeight};
+  }
+  return null;
+}"""
+
+
+def _zespol_z_druga_osoba(page, adres: str, url: str, email: str, szerokosc: int) -> str:
+    """Otwiera zakladke Zespół z dwiema osobami; zwraca adres drugiej."""
+    (zespol,) = _zespoly_sesji(url, email)
+    druga, _ = _osoba_w_zespole(url, zespol)
+    page.set_viewport_size({"width": szerokosc, "height": 900})
+    _ustawienia(page, adres)
+    _otworz_zakladke(page, "Zespół")
+    expect(_region(page, "Zespół").get_by_role("row").filter(has_text=druga)).to_be_visible(timeout=LIMIT_MS)
+    return druga
+
+
+def _formularz_zaproszenia(page):
+    return _region(page, "Zespół").get_by_role("form", name="Zaproś do zespołu", exact=True)
+
+
+def _cisza_nocna(page):
+    powiadomienia = _region(page, "Powiadomienia")
+    powiadomienia.get_by_label("Cisza nocna").check(timeout=LIMIT_MS)
+    return powiadomienia
+
+
+POLE_TELEFONU = {"tekst": "16px", "promien": "8px", "wysokosc": 46}
+GLOWNY_TELEFONU = {"promien": "8px", "wysokosc": 46}
+# nazwa: (zakladka, jak znalezc, czego oczekuje plansza telefonu)
+KONTROLKI = {
+    "adres-zaproszenia": ("Zespół", lambda p: _formularz_zaproszenia(p).get_by_label("Adres e-mail"), POLE_TELEFONU),
+    "rola-w-zaproszeniu": ("Zespół", lambda p: _formularz_zaproszenia(p).get_by_role("combobox"), POLE_TELEFONU),
+    "nazwa-tokenu": (
+        "Tokeny", lambda p: _region(p, "Tokeny runnerów").get_by_label("Nazwa", exact=True), POLE_TELEFONU),
+    "godzina-ciszy": ("Instancja", lambda p: _cisza_nocna(p).get_by_label("Od", exact=True), POLE_TELEFONU),
+    "zwykly-przycisk": (
+        "Zespół", lambda p: _region(p, "Zespół").get_by_role("button", name="Przekaż własność", exact=True),
+        {"tekst": "14px", "promien": "8px"}),
+    "przycisk-zapros": (
+        "Zespół", lambda p: _formularz_zaproszenia(p).get_by_role("button", name="Zaproś", exact=True),
+        GLOWNY_TELEFONU),
+    "przycisk-token": (
+        "Tokeny", lambda p: _region(p, "Tokeny runnerów").get_by_role("button", name="Wygeneruj token", exact=True),
+        GLOWNY_TELEFONU),
+    "przycisk-powiadomien": (
+        "Instancja",
+        lambda p: _region(p, "Powiadomienia").get_by_role("button", name="Zapisz powiadomienia", exact=True),
+        GLOWNY_TELEFONU),
+    "rola-czlonka": (
+        "Zespół", lambda p: _region(p, "Zespół").get_by_role("combobox", name="Rola: druga-"),
+        {"tekst": "14px", "promien": "8px", "wysokosc": 44}),
+}
+
+
+@pytest.mark.parametrize("kontrolka", KONTROLKI)
+def test_na_telefonie_pola_listy_i_przyciski_maja_rozmiary_z_planszy(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela, kontrolka
+):
+    page = zalogowana_strona
+    zakladka, znajdz, oczekiwane = KONTROLKI[kontrolka]
+    _zespol_z_druga_osoba(page, adres_kokpitu, czysta_baza, dane_wlasciciela[0], SZEROKOSC)
+    _otworz_zakladke(page, zakladka)
+    # "Cisza nocna" pokazuje przycisk zapisu i pola godzin dopiero po pobraniu ustawien
+    element = znajdz(page)
+    expect(element).to_be_visible(timeout=LIMIT_MS)
+
+    styl = element.evaluate(STYL)
+
+    assert {k: styl[k] for k in oczekiwane} == oczekiwane
+
+
+@pytest.mark.parametrize("napis", ["Adres e-mail", "Rola", "Od", "Do"])
+def test_na_telefonie_etykieta_pola_ma_14_px_i_polgruba_czcionke(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela, napis
+):
+    page = zalogowana_strona
+    _zespol_z_druga_osoba(page, adres_kokpitu, czysta_baza, dane_wlasciciela[0], SZEROKOSC)
+    if napis in ("Od", "Do"):
+        _otworz_zakladke(page, "Instancja")
+        korzen = _cisza_nocna(page)
+        expect(korzen.get_by_label(napis, exact=True)).to_be_visible(timeout=LIMIT_MS)
+    else:
+        korzen = _formularz_zaproszenia(page)
+        expect(korzen).to_be_visible(timeout=LIMIT_MS)
+
+    assert korzen.evaluate(STYL_NAPISU, napis) == {"tekst": "14px", "waga": "500"}
+
+
+@pytest.mark.parametrize("tytul", ["Czeka na decyzję", "Do odbioru", "Przerwany", "Nieudany", "E-mail", "Cisza nocna"])
+def test_na_telefonie_tytul_opcji_powiadomien_jest_polgruby(zalogowana_strona, adres_kokpitu, tytul):
+    page = zalogowana_strona
+    page.set_viewport_size({"width": SZEROKOSC, "height": 900})
+    _ustawienia(page, adres_kokpitu)
+    powiadomienia = _region(page, "Powiadomienia")
+    expect(powiadomienia.get_by_text(tytul, exact=True)).to_be_visible(timeout=LIMIT_MS)
+
+    assert powiadomienia.evaluate(STYL_NAPISU, tytul) == {"tekst": "15px", "waga": "500"}
+
+
+@pytest.mark.parametrize("szerokosc", [1360, SZEROKOSC])
+def test_adres_czlonka_na_liscie_jest_pogrubiony_jak_na_planszy(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela, szerokosc
+):
+    page = zalogowana_strona
+    druga = _zespol_z_druga_osoba(page, adres_kokpitu, czysta_baza, dane_wlasciciela[0], szerokosc)
+
+    styl = _region(page, "Zespół").evaluate(STYL_NAPISU, druga)
+
+    assert styl and int(styl["waga"]) >= 500, styl
+
+
+@pytest.mark.parametrize("formularz", ["Zespół", "Tokeny"])
+def test_na_szerokim_ekranie_pola_listy_i_przycisk_w_formularzu_maja_rowna_wysokosc(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela, formularz
+):
+    page = zalogowana_strona
+    _zespol_z_druga_osoba(page, adres_kokpitu, czysta_baza, dane_wlasciciela[0], 1360)
+    _otworz_zakladke(page, formularz)
+    if formularz == "Zespół":
+        korzen = _formularz_zaproszenia(page)
+    else:
+        korzen = _region(page, "Tokeny runnerów").locator("form")
+    expect(korzen.get_by_role("button")).to_be_visible(timeout=LIMIT_MS)
+
+    wysokosci = korzen.evaluate("""f => [...f.querySelectorAll('input, select, button')]
+        .map(e => [`${e.tagName.toLowerCase()}[${e.type}]`, e.getBoundingClientRect().height])""")
+
+    assert len(wysokosci) == 3, wysokosci
+    assert max(h for _, h in wysokosci) - min(h for _, h in wysokosci) <= 1, wysokosci
+
+
+def test_na_szerokim_ekranie_karty_runnerow_dzieli_odstep_z_planszy(zalogowana_strona, adres_kokpitu):
+    page = zalogowana_strona
+    nazwy = ("runner-testowy-1", "runner-testowy-2")
+    page.route("**/api/runners", lambda t: t.fulfill(json=[
+        {"id": n, "name": n, "version": "1.0.0", "online": True, "backends": [], "last_seen_at": None}
+        for n in nazwy
+    ]))
+    page.set_viewport_size({"width": 1360, "height": 900})
+    _ustawienia(page, adres_kokpitu)
+    _otworz_zakladke(page, "Runnery")
+    karty = _region(page, "Runnery")
+    expect(karty.get_by_text(nazwy[1])).to_be_visible(timeout=LIMIT_MS)
+
+    # karta = najblizszy przodek nazwy z ramka
+    ramki = [karty.get_by_text(n).evaluate("""e => {
+        while (parseFloat(getComputedStyle(e).borderTopWidth) === 0) e = e.parentElement;
+        const r = e.getBoundingClientRect();
+        return [r.top, r.bottom];
+    }""") for n in nazwy]
+
+    assert 12 <= ramki[1][0] - ramki[0][1] <= 16, ramki
+
+
+# ------------------------------------------------------------- brakujace testy widocznosci
+
+
+def test_przy_oczekujacym_zaproszeniu_widac_odwolaj_a_przy_nowym_linku_kopiuj_i_zamknij(
+    zalogowana_strona, adres_kokpitu
+):
+    page = zalogowana_strona
+    _ustawienia(page, adres_kokpitu)
+    _otworz_zakladke(page, "Zespół")
+    _zapros(page, "nowa-osoba@example.com")
+    sekcja = _region(page, "Zespół")
+    zaproszenie = sekcja.get_by_role("list", name="Oczekujące zaproszenia", exact=True).get_by_role(
+        "listitem").filter(has_text="nowa-osoba@example.com")
+
+    expect(zaproszenie.get_by_role("button", name="Odwołaj", exact=True)).to_be_visible(timeout=LIMIT_MS)
+    for nazwa in ("Kopiuj", "Zamknij"):
+        expect(sekcja.get_by_role("button", name=nazwa, exact=True)).to_be_visible(timeout=LIMIT_MS)
+
+
+def test_po_nieudanym_pobraniu_powiadomien_sprobuj_ponownie_pokazuje_ustawienia(
+    zalogowana_strona, adres_kokpitu
+):
+    page = zalogowana_strona
+    ustawienia = "**/api/powiadomienia/ustawienia"
+    page.route(ustawienia, lambda t: t.fulfill(status=500, json={"detail": "awaria"}))
+    _ustawienia(page, adres_kokpitu)
+    powiadomienia = _region(page, "Powiadomienia")
+    ponow = powiadomienia.get_by_role("button", name="Spróbuj ponownie", exact=True)
+    expect(ponow).to_be_visible(timeout=LIMIT_MS)
+    page.unroute(ustawienia)
+
+    ponow.click(timeout=LIMIT_MS)
+
+    expect(powiadomienia.get_by_label("Cisza nocna")).to_be_visible(timeout=LIMIT_MS)
+    expect(powiadomienia.get_by_role("alert")).to_have_count(0)

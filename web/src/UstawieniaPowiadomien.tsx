@@ -5,7 +5,7 @@ import { cn, Przycisk } from "./ui/Przycisk";
 import { KARTA, Naglowek, POLE, SEKCJA } from "./Zespol";
 
 const KARTA_OPCJI = "overflow-hidden rounded-[12px] border border-solid border-line bg-panel md:rounded-card";
-const NAGLOWEK_GRUPY = "mt-0 mb-2.5 text-[15px] font-semibold";
+const NAGLOWEK_GRUPY = "mt-0 mb-2.5 text-[15px] font-semibold max-md:mb-3.5";
 const URL_USTAWIEN = "/api/powiadomienia/ustawienia";
 // Record po kluczach z OpenAPI: nowe zdarzenie psuje tsc.
 const ZDARZENIA: Record<keyof Ustawienia["zdarzenia"], [tytul: string, opis: string]> = {
@@ -138,7 +138,7 @@ export function SekcjaPowiadomien({ email }: { email: string }) {
               </div>
             </div>
             {cisza !== null && (
-              <div className="grid grid-cols-2 gap-3 pt-3 md:flex md:flex-wrap md:items-center">
+              <div className="grid grid-cols-2 gap-3 pt-3 max-md:pt-3.5 md:flex md:flex-wrap md:items-center md:[&_input]:h-9">
                 <label className={POLE}>
                   Od <input type="time" required value={cisza.od} onChange={(e) => zmien({ ...ustawienia, cisza: { ...cisza, od: e.target.value } })} />
                 </label>

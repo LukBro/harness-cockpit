@@ -148,6 +148,8 @@
     color: var(--ink);
     font: inherit;
     font-size: 13px;
+    /* etykieta bywa polgruba, tekst w polu nie */
+    font-weight: 400;
   }
   button:where(:not([class], .konto *)) {
     box-sizing: border-box;
@@ -202,6 +204,14 @@
     }
     #root :is(input:not([type="checkbox"], [type="radio"]), select, textarea):where(:not(.konto *)) {
       width: 100%;
+      min-height: 46px;
+      border-color: var(--line-strong);
+      border-radius: 8px;
+      font-size: 16px;
+    }
+    #root button:where(:not([class], .konto *)) {
+      border-radius: 8px;
+      font-size: 14px;
     }
   }
 }

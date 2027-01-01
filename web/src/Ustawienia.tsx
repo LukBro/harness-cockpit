@@ -51,7 +51,7 @@ function SekcjaPoczty({ rola }: { rola: string }) {
   return (
     <section aria-label="Poczta" className={SEKCJA}>
       <Naglowek tytul="Poczta" zdanie="Potrzebna do resetu hasła i zaproszeń." />
-      <div className={KARTA}>
+      <div className={cn(KARTA, "md:[&>button]:h-[35px]")}>
         {poczta === null && !bladPobrania && <p style={stylSzary}>Ładowanie…</p>}
         {bladPobrania && (
           <p role="alert" style={stylBlad}>
@@ -173,9 +173,9 @@ function SekcjaRunnerow({ rola }: { rola: string }) {
       <Naglowek tytul="Tokeny runnerów" zdanie="Token łączy runnera z zespołem. Pokazujemy go raz." />
       <div className={KARTA}>
         {moze && (
-          <form onSubmit={wygeneruj} className={FORMULARZ}>
+          <form onSubmit={wygeneruj} className={cn(FORMULARZ, "md:[&_:is(input,button)]:h-9")}>
             <label className={POLE}>
-              Nazwa <input value={nazwa} onChange={(e) => setNazwa(e.target.value)} required maxLength={200} />
+              Nazwa <input placeholder="np. laptop domowy" value={nazwa} onChange={(e) => setNazwa(e.target.value)} required maxLength={200} />
             </label>
             <label className={POLE}>
               Ważny do <input type="date" value={waznyDo} max="9999-12-31" onChange={(e) => setWaznyDo(e.target.value)} />
@@ -230,7 +230,7 @@ function SekcjaRunnerow({ rola }: { rola: string }) {
                 </span>
               </div>
               {moze && !t.odwolany_at && (
-                <div className={AKCJE_POZYCJI}>
+                <div className={cn(AKCJE_POZYCJI, "md:[&>button]:min-w-[90px]")}>
                   <button type="button" onClick={() => odwolaj(t)} disabled={zajety} style={stylGrozny}>
                     Odwołaj
                   </button>
@@ -306,7 +306,7 @@ function SekcjaKartRunnerow({ aktywna }: { aktywna: boolean }) {
       )}
       {runnery?.length === 0 && <p style={stylSzary}>Brak runnerów. Wygeneruj token w zakładce Tokeny i uruchom cockpit-runner.</p>}
       {runnery?.map((r) => (
-        <div key={r.id} className={KARTA}>
+        <div key={r.id} className={cn(KARTA, "mb-3.5")}>
           <div className="mb-2.5 flex flex-wrap items-center gap-2.5">
             <span aria-hidden="true" className={cn("inline-block size-2 rounded-full", r.online ? "bg-ok" : "bg-never")} />
             <strong className={cn("text-[14px]", !r.online && "text-muted")}>{r.name}</strong>
@@ -349,7 +349,7 @@ export function Ustawienia({ rola, email, moznaPorzucic }: { rola: string; email
       <div
         role="tablist"
         aria-label="Sekcje ustawień"
-        className="-mx-4 -mt-4 mb-6 flex gap-2 border-0 border-b border-solid border-line bg-panel px-2 md:-mx-7 md:-mt-7 md:gap-4 md:px-5 [[role=alert]~*_&]:mt-0"
+        className="-mx-4 -mt-4 mb-6 flex gap-2 border-0 border-b border-solid border-line bg-panel px-2 md:-mx-7 md:-mt-7 md:gap-[22px] md:px-7 [[role=alert]~*_&]:mt-0"
       >
         {ZAKLADKI.map((z) => (
           <button
@@ -361,7 +361,7 @@ export function Ustawienia({ rola, email, moznaPorzucic }: { rola: string; email
             aria-selected={wybrana === z}
             onClick={() => setWybrana(z)}
             className={cn(
-              "min-h-11 cursor-pointer border-0 border-b-2 border-solid bg-transparent px-2 font-sans text-[14px]",
+              "min-h-11 cursor-pointer border-0 border-b-2 border-solid bg-transparent px-2 font-sans text-[14px] md:px-0",
               wybrana === z ? "border-accent font-medium text-ink" : "border-transparent text-muted",
             )}
           >
