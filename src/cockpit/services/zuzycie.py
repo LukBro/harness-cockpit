@@ -9,8 +9,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from cockpit.db.models import Run, StepRun, StepStatus
 
@@ -57,11 +58,13 @@ def _suma(wiersze: Sequence[StepRun], w_toku: bool) -> dict:
 
 
 async def _wiersze(s: AsyncSession, tenant_id: str, *warunki) -> list[tuple]:
-    """(run_id, status runu, krok albo None) jednym zapytaniem; run bez skladowych tez wraca,
-    zeby run w toku bez krokow nie zniknal z oceny pelnosci agregatu."""
+    """(run_id, status runu, krok albo None, czy run ma jakikolwiek wiersz kroku) jednym
+    zapytaniem; run bez skladowych tez wraca, zeby nie zniknal z oceny pelnosci agregatu."""
+    inny = aliased(StepRun)
+    ma_kroki = exists().where(inny.run_id == Run.id, inny.tenant_id == tenant_id)
     # shortcut: wszystkie kroki okresu w pamieci; agregowac w SQL, gdy okres urosnie do tysiecy runow
     return list((await s.execute(
-        select(Run.id, Run.status, StepRun)
+        select(Run.id, Run.status, StepRun, ma_kroki)
         .outerjoin(StepRun, and_(
             StepRun.run_id == Run.id, StepRun.tenant_id == tenant_id, _jest_skladowa()))
         .where(Run.tenant_id == tenant_id, *warunki)
@@ -74,8 +77,8 @@ async def zuzycie_runu(s: AsyncSession, kontekst: Kontekst, run_id: str) -> dict
         return {"stan": "brak_uprawnien", **dict.fromkeys(_POLA)}
     wiersze = await _wiersze(s, kontekst.tenant_id, Run.id == run.id)
     return _suma(
-        [k for _, _, k in wiersze if k is not None],
-        any(status in STATUSY_AKTYWNE for _, status, _ in wiersze))
+        [k for _, _, k, _ in wiersze if k is not None],
+        any(status in STATUSY_AKTYWNE for _, status, _, _ in wiersze))
 
 
 def _utc(chwila: datetime) -> datetime:
@@ -105,15 +108,19 @@ async def zuzycie_zespolu(
     modele: dict[str | None, list[StepRun]] = {}
     runy: dict[str, list[StepRun]] = {}
     statusy = {}
-    for run_id, status, krok in wiersze:
+    for run_id, status, krok, _ in wiersze:
         statusy[run_id] = status
         if krok is not None:
             wszystkie.append(krok)
             modele.setdefault(krok.model, []).append(krok)
             runy.setdefault(run_id, []).append(krok)
 
-    # takze dla modeli: run w toku moze jeszcze dolozyc krok kazdego modelu
-    w_toku = any(st in STATUSY_AKTYWNE for st in statusy.values())
+    # run w toku moze jeszcze dolozyc krok kazdego modelu; run bez zadnego wiersza kroku to brak
+    # dowodu, nie zero (agent mogl wydac, a zdarzenia nie dotarly)
+    luka = (any(st in STATUSY_AKTYWNE for st in statusy.values())
+            or not all(ma_kroki for *_, ma_kroki in wiersze))
+    # niezmierzona proba bez modelu (agent zabity przed `result`) mogla byc na kazdym modelu
+    luka_modeli = luka or any(k.model is None and k.cost_source != "native" for k in wszystkie)
     najdrozsze = [
         {"run_id": run_id, **_suma(kroki, statusy[run_id] in STATUSY_AKTYWNE)}
         for run_id, kroki in runy.items()]
@@ -121,9 +128,9 @@ async def zuzycie_zespolu(
     najdrozsze.sort(key=lambda r: (
         r["cost_usd"] is None, -(r["cost_usd"] or 0), r["run_id"]))
     return {
-        "suma": _suma(wszystkie, w_toku),
+        "suma": _suma(wszystkie, luka),
         "modele": [
-            {"model": model, **_suma(modele[model], w_toku)}
+            {"model": model, **_suma(modele[model], luka_modeli)}
             for model in sorted(modele, key=lambda m: (m is None, m or ""))],
         "najdrozsze": najdrozsze[:LIMIT_NAJDROZSZYCH],
     }

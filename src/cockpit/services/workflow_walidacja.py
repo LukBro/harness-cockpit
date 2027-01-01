@@ -107,8 +107,6 @@ def kaskada_pominiec(
             # samo zrodlo `foreach`: wylaczony presetem to utrata takze bez capability
             zrodla = z_presetu if artefakt in consumes else z_presetu.union(wylaczone)
             if not zrodla.intersection(producenci):
-                if artefakt not in consumes:
-                    continue    # samo zrodlo `foreach` liczy sie tylko przy presecie
                 return wpis, False
             presetowy = presetowy or wpis
         return presetowy, presetowy is not None

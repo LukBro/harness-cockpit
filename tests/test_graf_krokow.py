@@ -152,6 +152,16 @@ def test_krok_za_pominietym_krokiem_startuje_mimo_ze_dalszy_przodek_wciaz_trwa(t
     )
 
 
+def test_pominiety_krok_nie_otwiera_drogi_przed_zatwierdzeniem_dalszego_przodka(tmp_path):
+    # `x` miedzy zatwierdzeniem a pominietym krokiem jeszcze nie ruszyl
+    workflow, rejestr = swiat(
+        tmp_path, [("p", []), ("x", ["p"]), ("a", ["x"], {"needs": ["gpu"]}), ("b", ["a"])])
+    p, *reszta = workflow.kroki
+    workflow = workflow.model_copy(
+        update={"kroki": [p.model_copy(update={"approval": True}), *reszta]})
+    assert nastepne(workflow, rejestr, (), {}).do_startu == ["p"]
+
+
 def test_krok_za_zakonczonym_krokiem_startuje_mimo_ze_dalszy_przodek_wciaz_trwa(tmp_path):
     kroki = [("x", []), ("a", ["x"]), ("b", ["a"])]
     assert plan(tmp_path, kroki, {"x": W_TOKU, "a": ZAKONCZONY}) == Plan(

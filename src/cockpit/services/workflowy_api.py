@@ -257,15 +257,14 @@ async def uruchom_workflow(
 def _podsumowanie_presetu(
     preset: Preset, workflow: Workflow, rejestr: Rejestr, dom: str, capabilities: dict,
 ) -> dict:
-    """Pierwszy przebieg (bez ponowien): kroki niepominiete i procesy agentow. Kroku `foreach`
+    """Pierwszy przebieg (bez ponowien): kroki, ktore rusza, i procesy agentow. Kroku `foreach`
     nie liczymy w `procesy`: dlugosc listy zna dopiero krok, ktory ja dostarcza."""
     efektywny, wylaczone = zastosuj_preset(workflow, preset)
-    # blad dopiero po nalozeniu presetu (np. consensus ponad fanout w szybkim): start go odrzuci
+    # blad dopiero po nalozeniu presetu: start go odrzuci
     ostrzezenia = [
         f"{p.krok}: {p.komunikat}" for p in _problemy_walidatora(efektywny, rejestr, dom)
         if p.poziom == Poziom.blad]
     pominiete, presetem = kaskada_pominiec(efektywny, rejestr, capabilities, {}, wylaczone)
-    kroki = [k for k in efektywny.kroki if k.id not in pominiete]
 
     def produkuje(id_kroku: str) -> list[str]:
         krok = po_id[id_kroku]
@@ -273,6 +272,8 @@ def _podsumowanie_presetu(
             opis_kroku(krok).produces)
 
     po_id = {k.id: k for k in efektywny.kroki}
+    # niepominiete (`approval`), a bez listy: silnik konczy je bledem przed bramka i agentem
+    bez_listy: set[str] = set()
     for krok in efektywny.kroki:
         if krok.id in wylaczone:
             continue
@@ -287,11 +288,24 @@ def _podsumowanie_presetu(
         zrodlo = [krok.foreach.partition("#")[0]] if krok.foreach is not None else []
         for artefakt in dict.fromkeys([*konsumuje, *zrodlo]):
             producenci = [i for i in po_id if i in przodkowie and artefakt in produkuje(i)]
-            if (producenci and all(i in pominiete for i in producenci)
-                    and presetem.intersection(producenci)):
+            if not producenci or not all(i in pominiete for i in producenci):
+                continue
+            pada = artefakt in zrodlo and krok.id not in pominiete
+            if pada:
+                bez_listy.add(krok.id)
+            if presetem.intersection(producenci):
                 ostrzezenia.append(
                     f"krok {krok.id}: zabraknie wejścia {artefakt} "
-                    f"(krok {producenci[0]} wypada w tym presecie)")
+                    f"(krok {producenci[0]} wypada w tym presecie)"
+                    + ("; krok zakończy się błędem" if pada else ""))
+    # potomkowie kroku, ktory padnie, tez nie rusza: ta sama regula co w silniku
+    utracone, _ = kaskada_pominiec(
+        efektywny, rejestr, capabilities, dict.fromkeys(bez_listy, "nieudany"), wylaczone)
+    kroki = [k for k in efektywny.kroki if k.id not in utracone and k.id not in bez_listy]
+    for krok in efektywny.kroki:      # takze `bez_listy`: niepominiety, a z ponowieniem
+        if krok.id not in utracone and krok.on_fail is not None and krok.on_fail.retry in pominiete:
+            ostrzezenia.append(
+                f"krok {krok.id}: cel ponowienia {krok.on_fail.retry} wypada w tym presecie")
     return {
         "preset": preset.value,
         "kroki": len(kroki),
@@ -312,7 +326,8 @@ async def podsumowanie_presetow(
     tekst = await projekty.czytaj_plik_projektu(
         s, tenant_id, projekt, _sciezka_workflow(nazwa), polaczone, wyslij)
     dom, _ = await _katalog_runnera(s, tenant_id, projekt, polaczone, wyslij)
-    rejestr = _rejestr(await skille_api.wiersze_skilli(s, projekt), projekt, dom)
+    wiersze = await skille_api.wiersze_skilli(s, projekt)
+    rejestr = _rejestr(wiersze, projekt, dom)
     workflow, problemy = _problemy_pliku(tekst, rejestr, dom)
     if workflow is None or _liczba_bledow(problemy) > 0:
         raise BledyWalidacjiWorkflow(_odpowiedz(problemy)["problemy"])
@@ -320,6 +335,13 @@ async def podsumowanie_presetow(
         s, tenant_id, project_id, polaczone, wyslij))["capabilities"]
     odpowiedz = {"presety": [
         _podsumowanie_presetu(preset, workflow, rejestr, dom, capabilities) for preset in Preset]}
+    # `_rejestr` czyta NULL jako "brak wymagan", wiec liczby moga byc zawyzone: mowimy o tym
+    uzyte = {k.skill for k in workflow.kroki}
+    nieznane = [
+        f"capability skilla {w.klucz} nieznane, odśwież katalog"
+        for w in wiersze if w.needs is None and w.klucz in uzyte]
+    for preset in odpowiedz["presety"]:
+        preset["ostrzezenia"] += nieznane
     _sprawdz_odsylalnosc(odpowiedz)
     return odpowiedz
 

@@ -665,6 +665,84 @@ async def test_krok_bez_kosztu_czyni_niepelna_sume_tylko_swojego_modelu(zespoly)
     assert (stany[MODEL], stany["drugi-model"]) == ("niepelna", "pelna")
 
 
+async def _dolacz_run(z, wzor: str = "run1", status: RunStatus = RunStatus.aborted) -> str:
+    """Run tego samego zespolu, projektu i okresu co `wzor`, bez zadnego wiersza kroku."""
+    async with db_session.SessionLocal() as s:
+        stary = await s.get(Run, getattr(z, wzor))
+        run = Run(
+            tenant_id=stary.tenant_id, runner_id=stary.runner_id, project_id=stary.project_id,
+            created_at=stary.created_at, status=status)
+        s.add(run)
+        await s.commit()
+        return run.id
+
+
+async def _stany_agregatow(z, **parametry) -> tuple[str, set[str]]:
+    odp = await _agregaty(z, **parametry)
+    return odp["suma"]["stan"], {m["stan"] for m in odp["modele"]}
+
+
+@pytest.mark.parametrize("status", [RunStatus.aborted, RunStatus.failed, RunStatus.to_accept])
+async def test_zakonczony_run_bez_zadnego_kroku_czyni_sumy_zespolu_i_modeli_niepelnymi(
+    zespoly, status
+):
+    await _dolacz_run(zespoly, status=status)
+
+    assert await _stany_agregatow(zespoly) == ("niepelna", {"niepelna"})
+    assert await _stany_agregatow(zespoly, project_id=zespoly.projekt) == ("niepelna", {"niepelna"})
+    assert (await _agregaty(zespoly))["suma"]["cost_usd"] == pytest.approx(7.5)
+
+
+async def test_run_z_krokami_bez_agenta_i_pominietymi_nie_psuje_pelnej_sumy_zespolu(zespoly):
+    run_id = await _dolacz_run(zespoly, status=RunStatus.to_accept)
+    async with db_session.SessionLocal() as s:
+        tenant_id = (await s.get(Run, run_id)).tenant_id
+        s.add_all([
+            StepRun(tenant_id=tenant_id, run_id=run_id, step_id="diff",
+                    status=StepStatus.finished, cost_source="bez_agenta"),
+            StepRun(tenant_id=tenant_id, run_id=run_id, step_id="x", status=StepStatus.skipped)])
+        await s.commit()
+
+    assert await _stany_agregatow(zespoly) == ("pelna", {"pelna"})
+
+
+async def test_run_bez_krokow_spoza_filtra_nie_psuje_sumy_projektu_ani_cudzego_zespolu(zespoly):
+    await _dolacz_run(zespoly, "run3")          # bez projektu
+
+    assert await _stany_agregatow(zespoly, project_id=zespoly.projekt) == ("pelna", {"pelna"})
+    assert (await _agregaty(zespoly, "owner_b"))["suma"]["stan"] == "pelna"
+
+
+async def test_krok_cudzego_zespolu_nie_jest_dowodem_pomiaru_runu(zespoly):
+    run_id = await _dolacz_run(zespoly)
+    async with db_session.SessionLocal() as s:
+        obcy = (await s.execute(
+            select(StepRun.tenant_id).where(StepRun.step_id == "z"))).scalar_one()
+        s.add(StepRun(tenant_id=obcy, run_id=run_id, step_id="obcy",
+                      status=StepStatus.finished, cost_source="bez_agenta"))
+        await s.commit()
+
+    assert (await _agregaty(zespoly))["suma"]["stan"] == "niepelna"
+
+
+async def test_niezmierzona_proba_bez_modelu_czyni_niepelna_sume_kazdego_modelu(zespoly):
+    # agent zabity przed `result`: nie wiadomo, na ktorym modelu pracowal
+    assert await _stany_agregatow(zespoly) == ("pelna", {"pelna"})   # w tym zmierzony bez modelu
+    run_id = await _dolacz_run(zespoly, status=RunStatus.running)
+    klient = await zespoly.klient(zespoly.owner)
+    for nr, cialo in enumerate([
+        {"kind": "step_failed", "step_id": "b", "text": "zabity"},
+        {"kind": "run_finished", "step_id": "run"},
+    ]):
+        odp = await klient.post(
+            "/api/events", json={"event_id": f"zabity-{nr}", "run_id": run_id, **cialo},
+            headers={"Authorization": f"Bearer {TOKEN_A}"})
+        assert odp.status_code == 200, odp.text
+
+    assert await _stany_modeli(zespoly) == {
+        MODEL: "niepelna", "drugi-model": "niepelna", None: "niepelna"}
+
+
 # =================================================================================================
 # 7. Runner: model i liczba narzedzi z wyjscia agenta
 # =================================================================================================

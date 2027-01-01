@@ -12,7 +12,9 @@ import json
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select, update
 
+from cockpit.db.models import Definicja
 from cockpit.services.errors import NiespojneDane
 from cockpit.services.skills import rozstrzygnij_rejestr
 from cockpit.services.workflow import wczytaj_workflow_z_tekstu
@@ -437,16 +439,49 @@ async def test_preset_spoza_listy_w_poleceniu_konczy_run_bledem_zanim_cokolwiek_
     assert not s.katalog_runu.exists()
 
 
-async def test_szybki_z_konsensusem_wiekszym_niz_jeden_nie_startuje(tmp_path):
+@pytest.mark.parametrize(("preset", "procesy"), [
+    ("szybki", 1), ("standardowy", 3), ("dokladny", 3)], ids=PRESETY)
+async def test_krok_z_konsensusem_startuje_w_kazdym_presecie_a_plik_zostaje_bez_zmian(
+    tmp_path, preset, procesy,
+):
     s = swiat_runu(
         tmp_path, [K("a", extra=", fanout: 3, consensus: 2")],
         opcje_skilli={"a": {"produces": ["a.md"]}})
-    agent = Szpieg()
+    plik = s.repo / ".cockpit" / "workflows" / "w.yaml"
+    przed = _suma_kontrolna(plik)
+    agent = Pisarz()    # zgodne werdykty wariantow
+
+    zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, preset))
+
+    assert "step_failed" not in rodzaje(zdarzenia)
+    assert agent.kroki == ["a"] * procesy
+    assert _suma_kontrolna(plik) == przed
+    assert _suma_kontrolna(s.katalog_runu / "workflow.yaml") == przed
+
+
+async def test_w_szybkim_brak_werdyktu_jedynego_wariantu_konczy_krok_porazka(tmp_path):
+    s = swiat_runu(
+        tmp_path, [K("a", extra=", fanout: 3, consensus: 2")],
+        opcje_skilli={"a": {"produces": ["a.md"]}})
+    agent = Szpieg()    # nie zapisuje `a.md`
 
     zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, "szybki"))
 
-    assert "consensus_ponad_fanout" in sprawdz_blad_przed_startem(zdarzenia)
-    assert agent.wywolania == []
+    assert jedno(zdarzenia, "step_failed", "a")["text"].startswith("konsensus 1 niespełniony")
+    assert agent.kroki == ["a"]
+
+
+@pytest.mark.parametrize(("preset", "konsensus"), [
+    ("szybki", [1, None]), ("standardowy", [2, None]), ("dokladny", [2, None])], ids=PRESETY)
+def test_tylko_szybki_obniza_konsensus_do_jednego_i_nie_dodaje_go_tam_gdzie_go_nie_bylo(
+    preset, konsensus,
+):
+    workflow = _szkic(
+        "name: w\nsteps:\n  a: {skill: s, fanout: 3, consensus: 2}\n  b: {skill: s}\n")
+
+    efektywny, _ = _zastosuj(workflow, preset)
+
+    assert [k.consensus for k in efektywny.kroki] == konsensus
 
 
 async def test_pominiety_presetem_krok_weryfikujacy_jest_w_pokryciu_bramek_pominiety_nie_zielony(
@@ -629,6 +664,76 @@ async def test_podsumowanie_szybkiego_liczy_krok_z_lista_od_wczesniejszego_niepo
     assert (presety["szybki"]["kroki"], presety["szybki"]["foreach"]) == (2, ["c"])
 
 
+# --- zrodlo `foreach` od pominietego producenta (rework) ------------------------------
+
+LISTA = ", foreach: 'plan.json#x'"
+
+
+@pytest.mark.parametrize("zatwierdzenie", ["", ", approval: true"], ids=["zwykly", "zatwierdzenie"])
+def test_krok_z_lista_wypada_gdy_jej_autorowi_brak_capability_takze_bez_presetu(
+    tmp_path, zatwierdzenie,
+):
+    workflow, rejestr = _graf(
+        tmp_path, [K("a"), K("c", ("a",), extra=LISTA + zatwierdzenie)],
+        {"a": {"produces": ["plan.json"], "needs": ["deploy"]}})
+
+    plan = nastepne(workflow, rejestr, set(), {})
+
+    assert {k: p.value for k, p in plan.powody.items()} == {
+        "a": "brak_capability", "c": "brak_wejscia"}
+    assert plan.do_startu == []
+
+
+def test_krok_z_lista_od_nieudanego_autora_wypada_przez_porazke(tmp_path):
+    workflow, rejestr = _graf(
+        tmp_path, [K("a"), K("c", ("a",), extra=LISTA)], {"a": {"produces": ["plan.json"]}})
+
+    plan = nastepne(workflow, rejestr, set(), {"a": StanKroku.NIEUDANY})
+
+    assert plan.powody["c"].value in {"zaleznosc_nieudana", "brak_wejscia"}
+    assert plan.do_startu == []
+
+
+async def test_krok_za_pominieta_lista_nie_rusza_przed_decyzja_czlowieka(tmp_path):
+    # p (zatwierdzenie) -> a (brak capability) -> c (foreach od a) -> d
+    s = swiat_runu(
+        tmp_path,
+        [K("p", extra=", approval: true"), K("a", ("p",)), K("c", ("a",), extra=LISTA),
+         K("d", ("c",))],
+        opcje_skilli={"a": {"produces": ["plan.json"], "needs": ["deploy"]}})
+    agent = Szpieg()
+
+    przed = await uruchom(s, agent)
+
+    assert agent.wywolania == []
+    jedno(przed, "step_waiting", "p")
+    jedno(przed, "step_skipped", "c")
+    assert "step_failed" not in rodzaje(przed)
+
+    po = await _decyzja(s, "p", agent)
+
+    assert agent.kroki == ["p", "d"]
+    assert "step_failed" not in rodzaje(po)
+
+
+async def test_krok_za_pominietym_przez_brak_capability_czeka_na_zatwierdzenie(tmp_path):
+    # a (zatwierdzenie) -> b (brak capability) -> c
+    s = swiat_runu(
+        tmp_path,
+        [K("a", extra=", approval: true"), K("b", ("a",)), K("c", ("b",))],
+        opcje_skilli={"b": {"needs": ["deploy"]}})
+    agent = Szpieg()
+
+    przed = await uruchom(s, agent)
+
+    assert agent.wywolania == []
+    jedno(przed, "step_waiting", "a")
+
+    await _decyzja(s, "a", agent)
+
+    assert agent.kroki == ["a", "c"]
+
+
 # --- wznowienie runu ------------------------------------------------------------------
 
 PO_BRAMCE = [
@@ -706,17 +811,34 @@ async def test_nieznany_preset_w_checkpoincie_konczy_wznowienie_bledem_bez_zuzyc
     assert "preset" in zdarzenia[-1]["text"]
 
 
-async def test_wznowienie_waliduje_workflow_po_nalozeniu_presetu_zanim_zuzyje_decyzje(tmp_path):
-    s, checkpoint = await _run_na_bramce(tmp_path, "szybki")
+def _popraw_kopie_workflow(s, stare: str, nowe: str) -> None:
     kopia = s.katalog_runu / "workflow.yaml"
-    kopia.write_text(kopia.read_text().replace("fanout: 3", "fanout: 3, consensus: 2"))
+    tresc = kopia.read_text()
+    assert stare in tresc
+    kopia.write_text(tresc.replace(stare, nowe))
+
+
+async def test_wznowienie_waliduje_workflow_po_nalozeniu_presetu_a_nie_przed(tmp_path):
+    s, _ = await _run_na_bramce(tmp_path, "szybki")
+    # bez presetu `consensus_ponad_fanout`; po nalozeniu szybkiego workflow jest poprawny
+    _popraw_kopie_workflow(s, "fanout: 3", "fanout: 1, consensus: 2")
+    agent = Szpieg()
+
+    await _decyzja(s, "zgoda", agent)
+
+    assert sorted(agent.kroki) == ["duzy", "zgoda"]
+
+
+async def test_wznowienie_z_blednym_workflow_nie_zuzywa_decyzji(tmp_path):
+    s, checkpoint = await _run_na_bramce(tmp_path, "szybki")
+    _popraw_kopie_workflow(s, "fanout: 3", "fanout: 3, capability: test")
     przed = checkpoint.read_bytes()
     agent = Szpieg()
 
     zdarzenia = await _decyzja(s, "zgoda", agent)
 
     _bez_startu_i_bez_zapisu(zdarzenia, agent, checkpoint, przed)
-    assert "consensus_ponad_fanout" in zdarzenia[-1]["text"]
+    assert "capability_bez_check" in zdarzenia[-1]["text"]
 
 
 async def test_nieudane_wznowienie_bramki_w_szybkim_zamyka_dokladnie_ten_wiersz_ktory_czekal(
@@ -725,8 +847,7 @@ async def test_nieudane_wznowienie_bramki_w_szybkim_zamyka_dokladnie_ten_wiersz_
     s = swiat_runu(tmp_path, [K("zgoda", extra=", approval: true, fanout: 3")])
     przed = await uruchom(s, Szpieg(), polecenie=_z_presetem(s, "szybki"))
     czekajacy = jedno(przed, "step_waiting", "zgoda")   # jeden wariant, nie trzy
-    kopia = s.katalog_runu / "workflow.yaml"
-    kopia.write_text(kopia.read_text().replace("fanout: 3", "fanout: 3, consensus: 2"))
+    _popraw_kopie_workflow(s, "fanout: 3", "fanout: 3, capability: test")
 
     po = await _decyzja(s, "zgoda", Szpieg())
 
@@ -806,12 +927,13 @@ async def test_preset_bez_projektu_jest_odrzucony_zamiast_po_cichu_zgubiony(swia
 
 
 @pytest.mark.parametrize(("preset", "kod", "liczba_runow"), [
-    ("szybki", 422, 0), ("standardowy", 200, 1)])
+    ("szybki", 200, 1), ("standardowy", 422, 0)])
 async def test_start_z_workflow_waliduje_workflow_po_nalozeniu_presetu(
     swiat, wyslane, preset, kod, liczba_runow,
 ):
+    # bez presetu `consensus_ponad_fanout`; po nalozeniu szybkiego workflow jest poprawny
     _projekt_z_workflow(
-        swiat, "name: w\nsteps:\n  a: {skill: s, fanout: 3, consensus: 2}\n",
+        swiat, "name: w\nsteps:\n  a: {skill: s, consensus: 2}\n",
         {"s": {"produces": ("a.md",)}})
     klient = await _klient_z_katalogiem(swiat)
 
@@ -936,6 +1058,155 @@ async def test_przed_startem_szybki_ostrzega_gdy_zabraknie_listy_dla_kroku_forea
 
     assert any("plan.md" in o for o in presety["szybki"]["ostrzezenia"])
     assert presety["standardowy"]["ostrzezenia"] == []
+
+
+# --- podsumowanie kontra prawdziwy silnik (rework) -------------------------------------
+
+
+async def _liczby_i_przebieg(swiat, tmp_path, tresc: str, skille: dict, preset: str):
+    """Ten sam workflow i skille: `/presets` i prawdziwy silnik z ta sama lista capabilities."""
+    podsumowanie = (await _podsumowanie(swiat, tresc, skille))[preset]
+    katalog = tmp_path / "silnik"
+    katalog.mkdir()
+    s = swiat_runu(
+        katalog, [], tresc=tresc, project=PROJEKT_YAML, skille_dodatkowe=_jako_listy(skille))
+    agent = Pisarz()
+    zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, preset))
+
+    def kroki(rodzaj: str) -> set[str]:
+        return {z["step_id"] for z in zdarzenia if z["kind"] == rodzaj}
+
+    return podsumowanie, agent, kroki
+
+
+def _liczby(podsumowanie: dict) -> tuple:
+    return podsumowanie["kroki"], podsumowanie["procesy"], podsumowanie["foreach"]
+
+
+# a (brak capability, daje plan.json) -> c (samo foreach) -> d
+LISTA_BEZ_CAPABILITY = (
+    "name: w\nsteps:\n"
+    "  a: {skill: planista}\n"
+    '  c: {skill: robotnik, needs: [a], foreach: "plan.json#x"}\n'
+    "  d: {skill: robotnik, needs: [c], fanout: 3}\n")
+
+
+@pytest.mark.parametrize("preset", ["standardowy", "dokladny"])
+async def test_liczby_sa_zgodne_z_silnikiem_gdy_autorowi_listy_brak_capability(
+    swiat, wyslane, tmp_path, preset,
+):
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, LISTA_BEZ_CAPABILITY,
+        {"planista": {"produces": ("plan.json",), "needs": ("deploy",)}, "robotnik": {}}, preset)
+
+    assert kroki("step_skipped") == {"a", "c"}
+    assert kroki("step_failed") == set()
+    assert agent.kroki == ["d"] * 3
+    assert _liczby(podsumowanie) == (len(kroki("step_started")), len(agent.wywolania), [])
+
+
+async def test_liczby_nie_licza_kroku_z_zatwierdzeniem_ktory_padnie_bez_listy_ani_potomkow(
+    swiat, wyslane, tmp_path,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista, optional: true}\n"
+        '  c: {skill: robotnik, needs: [a], foreach: "plan.json#x", approval: true}\n'
+        "  d: {skill: robotnik, needs: [c], fanout: 3}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_LISTY, "szybki")
+
+    # bez listy silnik konczy `c` bledem przed bramka, bez step_started i bez agenta
+    assert kroki("step_failed") == {"c"}
+    assert kroki("step_skipped") == {"a", "d"}
+    assert _liczby(podsumowanie) == (len(kroki("step_started")), len(agent.wywolania), [])
+    assert _liczby(podsumowanie) == (0, 0, [])
+    assert any("plan.json" in o and "błędem" in o for o in podsumowanie["ostrzezenia"])
+
+
+# a (opcjonalny, daje a.md) -> b (czyta a.md, daje plan.json) -> c (foreach) -> d
+LANCUCH_DO_LISTY = (
+    "name: w\nsteps:\n"
+    "  a: {skill: planista, optional: true}\n"
+    "  b: {skill: poprawiacz, needs: [a]}\n"
+    '  c: {skill: robotnik, needs: [b], foreach: "plan.json#x"}\n'
+    "  d: {skill: robotnik, needs: [c], fanout: 3}\n")
+
+
+@pytest.mark.parametrize("bez_capability", ["planista", "poprawiacz"])
+async def test_liczby_sa_zgodne_z_silnikiem_gdy_lista_ginie_przez_lancuch_i_brak_capability(
+    swiat, wyslane, tmp_path, bez_capability,
+):
+    skille = {
+        "planista": {"produces": ("a.md",)},
+        "poprawiacz": {"consumes": ("a.md",), "produces": ("plan.json",)},
+        "robotnik": {},
+    }
+    skille[bez_capability]["needs"] = ("deploy",)
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, LANCUCH_DO_LISTY, skille, "szybki")
+
+    assert kroki("step_skipped") == {"a", "b", "c"}
+    assert kroki("step_failed") == set()
+    assert agent.kroki == ["d"]
+    assert _liczby(podsumowanie) == (len(kroki("step_started")), len(agent.wywolania), [])
+
+
+CEL_OPCJONALNY = (
+    "  szkicownik: {skill: s, optional: true}\n"
+    "  kontroler: {skill: s, needs: [szkicownik], on_fail: {retry: szkicownik, max: 1}}\n")
+CEL_W_KASKADZIE = (
+    "  dostawca: {skill: dodatkowy, optional: true}\n"
+    "  szkicownik: {skill: czytelnik, needs: [dostawca]}\n"
+    "  kontroler: {skill: s, needs: [szkicownik], on_fail: {retry: szkicownik, max: 1}}\n")
+SKILLE_CELU = {
+    "s": {}, "dodatkowy": {"produces": ("raport.md",)}, "czytelnik": {"consumes": ("raport.md",)}}
+
+
+def _o_ponowieniu(preset: dict) -> list[str]:
+    return [o for o in preset["ostrzezenia"] if "kontroler" in o and "szkicownik" in o]
+
+
+@pytest.mark.parametrize("kroki", [CEL_OPCJONALNY, CEL_W_KASKADZIE], ids=["wylaczony", "kaskada"])
+async def test_przed_startem_ostrzega_ze_cel_ponowienia_wypada_w_presecie(swiat, wyslane, kroki):
+    presety = await _podsumowanie(swiat, "name: w\nsteps:\n" + kroki, SKILLE_CELU)
+
+    assert _o_ponowieniu(presety["szybki"])
+    assert not _o_ponowieniu(presety["standardowy"])
+    assert not _o_ponowieniu(presety["dokladny"])
+
+
+async def test_przed_startem_nie_ostrzega_o_ponowieniu_kroku_ktory_sam_wypada(swiat, wyslane):
+    kroki = CEL_OPCJONALNY.replace("needs: [szkicownik],", "needs: [szkicownik], optional: true,")
+
+    presety = await _podsumowanie(swiat, "name: w\nsteps:\n" + kroki, SKILLE_CELU)
+
+    assert not _o_ponowieniu(presety["szybki"])
+
+
+async def test_przed_startem_kazdy_preset_ostrzega_o_nieznanych_capability_uzytego_skilla(
+    swiat, wyslane,
+):
+    _projekt_z_workflow(
+        swiat, "name: w\nsteps:\n  a: {skill: stary_wpis}\n",
+        {"stary_wpis": {}, "nieuzywany_wpis": {}})
+    klient = await _klient_z_katalogiem(swiat)
+    async with swiat.maker() as sesja:    # wiersze sprzed migracji 0019
+        await sesja.execute(update(Definicja).where(
+            Definicja.klucz.in_(["stary_wpis", "nieuzywany_wpis"])).values(needs=None))
+        await sesja.commit()
+        assert (await sesja.execute(select(Definicja.needs).where(
+            Definicja.klucz == "stary_wpis"))).scalars().all() == [None]
+
+    odp = await klient.get("/api/workflows/w/presets", params={"project": swiat.projekt_a})
+
+    assert odp.status_code == 200, odp.text
+    for preset in odp.json()["presety"]:
+        tekst = " | ".join(preset["ostrzezenia"])
+        assert "capability skilla stary_wpis nieznane, odśwież katalog" in tekst, preset
+        assert "nieuzywany_wpis" not in tekst
 
 
 def test_powod_pominiecia_presetem_ma_te_sama_nazwe_w_silniku_i_w_kokpicie():

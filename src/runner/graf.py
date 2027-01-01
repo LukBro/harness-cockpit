@@ -94,19 +94,26 @@ def nastepne(
     lokalne = {i: stany.get(i, StanKroku.OCZEKUJE) for i in ids}
     lokalne.update({i: StanKroku.POMINIETY for i in pominiecia})
 
+    zatwierdzenia = {krok.id for krok in workflow.kroki if krok.approval}
+    zamkniete = (StanKroku.ZAKONCZONY, StanKroku.POMINIETY)
+
     def gotowy(id_kroku: str) -> bool:
-        """`needs` zakonczone albo pominiete; przez krok pominiety presetem patrzymy dalej na jego
-        `needs`, inaczej krok za nim wyprzedzilby np. zatwierdzenie (approval_required)."""
+        """`needs` zakonczone albo pominiete. Przez krok pominiety presetem patrzymy dalej na jego
+        `needs`; za krokiem pominietym z innego powodu czekamy tylko na niezamkniete zatwierdzenia
+        wsrod jego przodkow (approval_required)."""
         stos, widziane = list(needs[id_kroku]), set()
         while stos:
             n = stos.pop()
             if n in widziane:
                 continue
             widziane.add(n)
-            if lokalne[n] not in (StanKroku.ZAKONCZONY, StanKroku.POMINIETY):
+            if lokalne[n] not in zamkniete:
                 return False
             if n in presetem:
                 stos.extend(needs[n])
+            elif lokalne[n] == StanKroku.POMINIETY and any(
+                    lokalne[p] not in zamkniete for p in _przodkowie(n, needs) & zatwierdzenia):
+                return False
         return True
 
     return Plan(

@@ -157,6 +157,8 @@ def zastosuj_preset(workflow: Workflow, preset: str) -> tuple[Workflow, frozense
         zmiany: dict[str, Any] = {}
         if preset == Preset.szybki:
             zmiany["fanout"] = 1
+            if krok.consensus is not None:      # jeden wariant: wiecej glosow nie bedzie
+                zmiany["consensus"] = 1
         if krok.on_fail is not None:
             maks = (1 if preset == Preset.szybki
                     else krok.on_fail.max * MNOZNIK_PONOWIEN_DOKLADNY)
