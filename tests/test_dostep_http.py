@@ -1030,6 +1030,26 @@ async def test_zmiana_powiadomien_bez_poprawnego_tokenu_csrf_dostaje_403_i_nic_n
     assert (await klient.get("/api/powiadomienia/ustawienia")).json() == przed
 
 
+# --- haslo konta z Google i ustawienia Google (HAR-216) --------------------------------------
+
+TRASY_GOOGLE_Z_SESJA = {
+    "dodanie_hasla": ("POST", "/api/konto/haslo/dodaj", {"nowe": "Nowe-Hasl0-Delta"}),
+    "ustawienia": ("GET", "/api/ustawienia/google", None),
+}
+
+
+@pytest.mark.parametrize("trasa", TRASY_GOOGLE_Z_SESJA.values(), ids=TRASY_GOOGLE_Z_SESJA.keys())
+async def test_bez_sesji_haslo_i_ustawienia_google_daja_401_takze_na_localhoscie(swiat, trasa):
+    metoda, adres, cialo = trasa
+    klient = swiat.nowy_klient()
+    assert klient.base_url.host == "127.0.0.1"
+
+    odp = await klient.request(
+        metoda, adres, json=cialo, headers={"Authorization": f"Bearer {TOKEN_A}"})
+
+    assert odp.status_code == 401
+
+
 # --- trasy publiczne dzialaja bez sesji -------------------------------------------------------
 
 
@@ -1148,6 +1168,10 @@ def test_wyliczenie_tras_obejmuje_znane_trasy_i_odroznia_zabezpieczenia():
         ("POST", "/api/konto/reset"): {"trasa_publiczna"},            # HAR-105
         ("POST", "/api/konto/reset/potwierdz"): {"trasa_publiczna"},  # HAR-105
         ("GET", "/api/konto/konfiguracja"): {"trasa_publiczna"},      # HAR-105
+        ("GET", "/api/auth/google/start"): {"trasa_publiczna"},       # HAR-216
+        ("GET", "/api/auth/google/callback"): {"trasa_publiczna"},    # HAR-216
+        ("POST", "/api/konto/haslo/dodaj"): {"kontekst_sesji"},       # HAR-216
+        ("GET", "/api/ustawienia/google"): {"kontekst_sesji"},        # HAR-216
         ("POST", "/api/events"): {"runner_z_tokenu"},
         ("POST", "/api/runners/register"): {"runner_z_tokenu"},
         ("POST", "/api/runners/heartbeat"): {"runner_z_tokenu"},
@@ -1298,6 +1322,10 @@ def test_wyliczone_trasy_api_to_dokladnie_znany_zbior_nowa_trasa_wymusza_aktuali
         ("POST", "/api/konto/wyloguj"),
         ("POST", "/api/konto/wyloguj-wszedzie"),
         ("POST", "/api/konto/haslo"),
+        ("POST", "/api/konto/haslo/dodaj"),          # HAR-216
+        ("GET", "/api/auth/google/start"),           # HAR-216
+        ("GET", "/api/auth/google/callback"),        # HAR-216
+        ("GET", "/api/ustawienia/google"),           # HAR-216
         ("GET", "/api/ustawienia/poczta"),
         ("POST", "/api/ustawienia/poczta/test"),
         ("POST", "/api/runnery"),                 # HAR-119

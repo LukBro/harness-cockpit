@@ -808,7 +808,7 @@ class Runner:
         )
 
     def _zajmij_hooki(
-        self, client: httpx.AsyncClient, run_id: str, step_id: str,
+        self, client: httpx.AsyncClient, run_id: str, step_id: str, worktree: Path,
     ) -> _PrzypisanieHookow:
         """Przypisanie hookow (plik, ustawienia, czytnik, przekazywanie) wspolne dla wszystkich
         wariantow fanoutu tego samego kroku; kolejny wariant tylko podnosi licznik odwolan.
@@ -821,7 +821,8 @@ class Runner:
             plik = hooks.plik_hookow(katalog, run_id, step_id)
             ustawienia = hooks.plik_ustawien(
                 katalog, run_id, step_id, hooks.ustawienia_hookow(plik))
-            czytnik = hooks.CzytnikHookow(plik, run_id, step_id)
+            # warianty fanoutu dziela worktree runu, wiec wspolny czytnik wystarcza
+            czytnik = hooks.CzytnikHookow(plik, run_id, step_id, worktree=worktree)
 
             async def wyslij(**zdarzenie: Any) -> bool:
                 async with self._zapis_zdarzen:     # ta sama kolejnosc zapisu co `emit` silnika
@@ -902,7 +903,7 @@ class Runner:
         sekret; tresc ustawien lezy w pliku 0600 w katalogu stanu runnera."""
 
         async def uruchom(spec, polecenie, katalog, emit, **opcje):
-            przypisanie = self._zajmij_hooki(client, spec.run_id, spec.step_id)
+            przypisanie = self._zajmij_hooki(client, spec.run_id, spec.step_id, katalog)
             doczytac = True
             try:
                 # prefiks `env` ukrylby brak programu pod kodem 127 zamiast komunikatu startu

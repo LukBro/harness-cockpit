@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Builder } from "./Builder";
-import { fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, przeladujPoZgodzie, zgodaNaPrzeladowanie, ustawPoUtracieCzlonkostwa, ustawOsobe, ustawPoZmianieZespolu, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, type Ja } from "./Konto";
+import { fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, przeladujPoZgodzie, zgodaNaPrzeladowanie, ustawPoUtracieCzlonkostwa, ustawOsobe, ustawPoZmianieZespolu, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, wytnijWynikGoogle, type Ja } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
 import { Skille } from "./Skille";
 import { PrzyjecieZaproszenia, zaproszenieZAdresu } from "./Zespol";
@@ -17,6 +17,7 @@ import { PanelUruchomienia } from "./PanelUruchomienia";
 
 // Raz przy ladowaniu modulu: efekty StrictMode odpalaja sie dwa razy, a hash znika po pierwszym odczycie.
 const TOKEN_RESETU_Z_ADRESU = wytnijTokenResetu();
+const WYNIK_GOOGLE_Z_ADRESU = wytnijWynikGoogle();
 const ODSWIEZANIE_RUNNEROW_MS = 5000;
 const ODSWIEZANIE_POWIADOMIEN_MS = 5000;
 const KOMUNIKAT_TRYB_ODCZYTU = "Runner offline — tryb tylko do odczytu";
@@ -27,6 +28,9 @@ const KOMUNIKAT_BRAK_RUNNEROW = "Brak runnerów. Zainstaluj i uruchom cockpit-ru
 const KOMUNIKAT_BLAD_RUNNEROW = "Nie udało się odświeżyć listy runnerów. Ponawiam; pokazana lista może być nieaktualna.";
 
 const KOMUNIKAT_SESJA_WYGASLA = "Sesja wygasła, zaloguj się";
+const KOMUNIKAT_POLACZONO =
+  "Konto połączone z Google. Poprzednie hasło zostało usunięte, a wcześniejsze sesje wylogowane. " +
+  "Nowe hasło możesz ustawić w kokpicie. Sprawdź też członków zespołu, zaproszenia i runnery.";
 const KOMUNIKAT_BEZ_ZESPOLU = "Twoje konto nie należy do żadnego zespołu.";
 const KOMUNIKAT_ZAPROSZENIE = "Zaloguj się albo załóż konto na adres, na który przyszło zaproszenie.";
 // UTC zamiast strefy przegladarki: ten sam stan katalogu pokazuje ten sam napis wszystkim.
@@ -113,10 +117,11 @@ function usePowiadomienia() {
 // Bramka: bez sesji ekran logowania, z sesja dotychczasowy widok runu.
 // Stan "ladowanie" nie pokazuje nic, zeby nie mignal zly ekran przed odpowiedzia "ja".
 export function App() {
-  const [stan, setStan] = useState<"ladowanie" | "gosc" | "blad" | "bezZespolu" | { email: string; rola: string }>("ladowanie");
+  const [stan, setStan] = useState<"ladowanie" | "gosc" | "blad" | "bezZespolu" | { email: string; rola: string; maHaslo: boolean }>("ladowanie");
   const [zaproszenie, setZaproszenie] = useState(zaproszenieZAdresu);
   const [tokenResetu, setTokenResetu] = useState<string | null>(TOKEN_RESETU_Z_ADRESU);
-  const [komunikatLogowania, setKomunikatLogowania] = useState<string | null>(null);
+  const [komunikatLogowania, setKomunikatLogowania] = useState<string | null>(WYNIK_GOOGLE_Z_ADRESU.blad);
+  const [polaczonoZGoogle, setPolaczonoZGoogle] = useState(WYNIK_GOOGLE_Z_ADRESU.polaczono);
   // Tu, nie w WidokZalogowany: link z zaproszeniem odmontowalby Builder przed pytaniem.
   const niezapisaneWBuilderze = useRef(false);
   const moznaPorzucic = () => !niezapisaneWBuilderze.current || window.confirm("Porzucić niezapisane zmiany?");
@@ -166,7 +171,9 @@ export function App() {
   function pokazZalogowanego(ja: Ja) {
     ustawOsobe(ja.email);
     ustawZespol(ja.zespol_id);
-    setStan({ email: ja.email, rola: ja.rola });
+    // Blad z Google przy zywej sesji nie moze wrocic na ekran po wylogowaniu.
+    setKomunikatLogowania(null);
+    setStan({ email: ja.email, rola: ja.rola, maHaslo: ja.ma_haslo });
   }
 
   // Serwer zamknal strumien runu: wygasla sesja, utrata czlonkostwa albo zmiana zespolu - rozstrzyga "ja".
@@ -182,6 +189,7 @@ export function App() {
 
   function poZalogowaniu() {
     setKomunikatLogowania(null);
+    setPolaczonoZGoogle(false);
     setStan("ladowanie");
     // Osoba i zespol poprzedniego konta nie moga przezyc logowania, takze gdy "ja" da 403.
     ustawOsobe(null);
@@ -247,11 +255,11 @@ export function App() {
   if (zaproszenie) return <PrzyjecieZaproszenia key={zaproszenie} token={zaproszenie} inneKonto={zalogujNaInneKonto} />;
   // Fragment zaproszenia skasowany recznie w sesji bez czlonkostwa: F5 przelaczy zespol.
   if (stan === "bezZespolu") return <main />;
-  return <WidokZalogowany email={stan.email} rola={stan.rola} poWygasnieciuSesji={poWygasnieciuSesji} niezapisaneWBuilderze={niezapisaneWBuilderze} moznaPorzucic={moznaPorzucic} />;
+  return <WidokZalogowany email={stan.email} rola={stan.rola} maHaslo={stan.maHaslo} poUstawieniuHasla={() => setStan({ ...stan, maHaslo: true })} polaczonoZGoogle={polaczonoZGoogle} poWygasnieciuSesji={poWygasnieciuSesji} niezapisaneWBuilderze={niezapisaneWBuilderze} moznaPorzucic={moznaPorzucic} />;
 }
 
 // Osobny komponent, bo hook stanu runnera nie moze stac za wczesnymi return w App.
-function WidokZalogowany({ email, rola, poWygasnieciuSesji, niezapisaneWBuilderze, moznaPorzucic }: { email: string; rola: string; poWygasnieciuSesji: () => void; niezapisaneWBuilderze: RefObject<boolean>; moznaPorzucic: () => boolean }) {
+function WidokZalogowany({ email, rola, maHaslo, poUstawieniuHasla, polaczonoZGoogle, poWygasnieciuSesji, niezapisaneWBuilderze, moznaPorzucic }: { email: string; rola: string; maHaslo: boolean; poUstawieniuHasla: () => void; polaczonoZGoogle: boolean; poWygasnieciuSesji: () => void; niezapisaneWBuilderze: RefObject<boolean>; moznaPorzucic: () => boolean }) {
   const { stan: stanRunnera, runnery } = useStanRunnera();
   const projekt = useProjekt(stanRunnera === "offline");
   const { adres, idz, otworzRun, zapomnijRun } = useTrasa();
@@ -307,7 +315,12 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji, niezapisaneWBuilderz
     otworz(p.run_id, p.step_id);
   }
   return (
-    <Powloka adres={adres} idz={idz} belka={<><PrzelacznikZespolu moznaPorzucic={moznaPorzucic} /><WyborProjektu projekt={projektWBelce} /></>} konto={<PanelKonta email={email} />} licznik={powiadomienia.dane?.nieprzeczytane ?? 0}>
+    <Powloka adres={adres} idz={idz} belka={<><PrzelacznikZespolu moznaPorzucic={moznaPorzucic} /><WyborProjektu projekt={projektWBelce} /></>} konto={<PanelKonta email={email} maHaslo={maHaslo} poUstawieniuHasla={poUstawieniuHasla} />} licznik={powiadomienia.dane?.nieprzeczytane ?? 0}>
+      {polaczonoZGoogle && (
+        <p role="status" className="mb-4">
+          {KOMUNIKAT_POLACZONO}
+        </p>
+      )}
       {zmienionyZespol && (
         <div role="alert" className="mb-4 text-fail">
           W innej karcie zmieniono zespół lub konto. Zapis z tej karty jest niemożliwy.{" "}

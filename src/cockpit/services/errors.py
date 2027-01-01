@@ -72,6 +72,15 @@ class BladPoczty(BladDziedziny):
     wyjatku biblioteki, bo ta moze niesc haslo (HAR-91)."""
 
 
+class BladLogowaniaGoogle(BladDziedziny):
+    """Logowanie przez Google sie nie powiodlo (HAR-216). `kod` trafia do przegladarki w adresie:
+    wylaczone, anulowano, stan, niezweryfikowany, dostawca albo token."""
+
+    def __init__(self, kod: str) -> None:
+        super().__init__(f"logowanie przez Google nieudane: {kod}")
+        self.kod = kod
+
+
 class NiespojneDane(BladDziedziny):
     """Dane wejsciowe wzajemnie sprzeczne, np. pelna dlugosc krotsza niz przyslany tekst (HAR-56)."""
 

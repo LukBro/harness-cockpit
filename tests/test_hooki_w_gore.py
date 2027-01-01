@@ -370,7 +370,7 @@ def _falszywy_czytnik(*zdarzenia: dict) -> SimpleNamespace:
     kolejka: asyncio.Queue[dict] = asyncio.Queue()
     for z in zdarzenia:
         kolejka.put_nowait(z)
-    return SimpleNamespace(kolejka=kolejka, run_id="run-1", step_id="krok-1")
+    return SimpleNamespace(kolejka=kolejka, run_id="run-1", step_id="krok-1", worktree=None)
 
 
 @pytest.mark.parametrize("klasa", [BrakMiejsca, BladBufora])

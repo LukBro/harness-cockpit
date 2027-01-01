@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
-import type { KonfiguracjaKonta, Profil, ResetPrzyjety, TokenCsrf } from "./api";
+import type { DodanieHasla, KonfiguracjaKonta, Profil, ResetPrzyjety, TokenCsrf } from "./api";
 
 export type Ja = Profil;
 
@@ -180,6 +180,25 @@ export function wytnijTokenResetu(): string | null {
   return m[1];
 }
 
+const KOMUNIKAT_GOOGLE_NIEZNANY = "Logowanie przez Google nie powiodło się. Spróbuj ponownie.";
+const KOMUNIKATY_GOOGLE = new Map([
+  ["wylaczone", "Logowanie przez Google jest wyłączone w tej instancji. Zaloguj się hasłem."],
+  ["anulowano", "Logowanie przez Google zostało anulowane."],
+  ["stan", "Logowanie przez Google wygasło albo zaczęło się w innej przeglądarce. Spróbuj ponownie."],
+  ["niezweryfikowany", "Adres e-mail tego konta Google jest niepotwierdzony. Potwierdź go w Google i spróbuj ponownie."],
+  ["dostawca", "Google nie odpowiada poprawnie. Spróbuj ponownie za chwilę."],
+  ["token", "Nie udało się zweryfikować odpowiedzi Google. Spróbuj ponownie."],
+]);
+
+// Wynik powrotu z Google (#google_blad=<kod>, #google=polaczono); jak token resetu: czytany raz i usuwany.
+export function wytnijWynikGoogle(): { blad: string | null; polaczono: boolean } {
+  const m = /^#(?:google_blad=([a-z_]+)|google=polaczono)$/.exec(window.location.hash);
+  if (!m) return { blad: null, polaczono: false };
+  history.replaceState(null, "", window.location.pathname + window.location.search);
+  if (m[1] === undefined) return { blad: null, polaczono: true };
+  return { blad: KOMUNIKATY_GOOGLE.get(m[1]) ?? KOMUNIKAT_GOOGLE_NIEZNANY, polaczono: false };
+}
+
 async function wyslijJson(url: string, body: object): Promise<Response> {
   // Zwykly fetch: 401 przy resecie to wygasniecie linku, nie sesji.
   return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -260,6 +279,7 @@ export function Konto({
   const [prosbaResetu, setProsbaResetu] = useState(false);
   const [komunikatResetu, setKomunikatResetu] = useState<string | null>(null);
   const [resetDostepny, setResetDostepny] = useState(false);
+  const [googleDostepny, setGoogleDostepny] = useState(false);
 
   useEffect(() => {
     let anulowano = false;
@@ -268,7 +288,9 @@ export function Konto({
       .then(async (r) => {
         if (!r.ok) return;
         const k: KonfiguracjaKonta = await r.json();
-        if (!anulowano) setResetDostepny(k.reset_hasla === true);
+        if (anulowano) return;
+        setResetDostepny(k.reset_hasla === true);
+        setGoogleDostepny(k.google === true);
       })
       .catch(() => {});
     return () => {
@@ -440,15 +462,25 @@ export function Konto({
           </p>
         )}
       </form>
+      {googleDostepny && !rejestracja && (
+        <div style={{ textAlign: "center", marginTop: 16 }}>
+          <p style={stylSzary}>albo</p>
+          {/* Zwykly link: logowanie to nawigacja przegladarki, nie fetch. */}
+          <a href="/api/auth/google/start">Zaloguj przez Google</a>
+          <p style={{ ...stylSzary, fontSize: 13 }}>
+            Ten przycisk widać tylko wtedy, gdy instancja ma skonfigurowaną aplikację OAuth. Logowanie hasłem działa zawsze.
+          </p>
+        </div>
+      )}
     </main>
   );
 }
 
-export function PanelKonta({ email }: { email: string }) {
+export function PanelKonta({ email, maHaslo, poUstawieniuHasla }: { email: string; maHaslo: boolean; poUstawieniuHasla: () => void }) {
   const [stare, setStare] = useState("");
   const [nowe, setNowe] = useState("");
   const [blad, setBlad] = useState<string | null>(null);
-  const [zmieniono, setZmieniono] = useState(false);
+  const [sukces, setSukces] = useState<string | null>(null);
   const [zajety, setZajety] = useState(false);
 
   async function wyloguj(url: string) {
@@ -467,12 +499,13 @@ export function PanelKonta({ email }: { email: string }) {
     e.preventDefault();
     setZajety(true);
     setBlad(null);
-    setZmieniono(false);
+    setSukces(null);
+    const dodanie: DodanieHasla = { nowe };
     try {
-      const r = await fetchZSesja("/api/konto/haslo", {
+      const r = await fetchZSesja(maHaslo ? "/api/konto/haslo" : "/api/konto/haslo/dodaj", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stare, nowe }),
+        body: JSON.stringify(maHaslo ? { stare, nowe } : dodanie),
       });
       if (r.status !== 204) {
         // 401 wywolalo juz powrot do logowania; 422 (np. zle haslo) to blad formularza.
@@ -481,7 +514,8 @@ export function PanelKonta({ email }: { email: string }) {
       }
       setStare("");
       setNowe("");
-      setZmieniono(true);
+      setSukces(maHaslo ? "Hasło zmienione." : "Hasło ustawione.");
+      if (!maHaslo) poUstawieniuHasla();
     } catch {
       setBlad(KOMUNIKAT_SIEC);
     } finally {
@@ -501,16 +535,18 @@ export function PanelKonta({ email }: { email: string }) {
         </button>
       </p>
       <form onSubmit={zmienHaslo}>
-        <label htmlFor="konto-stare" style={{ marginRight: 12 }}>
-          Obecne hasło{" "}
-          <input
-            id="konto-stare"
-            type="password"
-            value={stare}
-            onChange={(e) => setStare(e.target.value)}
-            required
-          />
-        </label>
+        {maHaslo && (
+          <label htmlFor="konto-stare" style={{ marginRight: 12 }}>
+            Obecne hasło{" "}
+            <input
+              id="konto-stare"
+              type="password"
+              value={stare}
+              onChange={(e) => setStare(e.target.value)}
+              required
+            />
+          </label>
+        )}
         <label htmlFor="konto-nowe" style={{ marginRight: 12 }}>
           Nowe hasło{" "}
           <input
@@ -522,7 +558,7 @@ export function PanelKonta({ email }: { email: string }) {
           />
         </label>
         <button type="submit" disabled={zajety}>
-          Zmień hasło
+          {maHaslo ? "Zmień hasło" : "Ustaw hasło"}
         </button>
       </form>
       {blad && (
@@ -530,9 +566,9 @@ export function PanelKonta({ email }: { email: string }) {
           {blad}
         </p>
       )}
-      {zmieniono && (
+      {sukces && (
         <p role="status" style={stylSzary}>
-          Hasło zmienione.
+          {sukces}
         </p>
       )}
     </aside>

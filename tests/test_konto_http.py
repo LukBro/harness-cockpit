@@ -331,7 +331,8 @@ async def test_profil_zwraca_adres_zespol_role_i_nowy_token_csrf(klient, maker):
     odp = await klient.get("/api/konto/ja")
     assert odp.status_code == 200
     dane = odp.json()
-    assert set(dane) == {"email", "zespol", "zespol_id", "rola", "csrf"}
+    assert set(dane) == {"email", "zespol", "zespol_id", "rola", "csrf", "ma_haslo"}
+    assert dane["ma_haslo"] is True
     assert dane["email"] == JAN
     assert dane["zespol"] == "Zespół Jana"
     async with maker() as s:

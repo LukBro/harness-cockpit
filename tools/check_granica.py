@@ -276,6 +276,7 @@ def domyslne_wyjatki() -> dict[type, str]:
         konta.ProsbaOReset: "email służy tylko do wyszukania konta",
         konta.PotwierdzenieResetu: "token i hasło nie są zapisywane jawnie",
         konta.ZmianaHasla: "hasła nie są zapisywane jawnie",
+        konta.DodanieHasla: "hasło nie jest zapisywane jawnie",
         schematy.PrzyjmijZaproszenieIn: "token trafia tylko do sha256",
         schematy.AktywnyZespolIn: (
             "zespol_id trafia do Sesja.tenant_id dopiero po sprawdzeniu członkostwa; "

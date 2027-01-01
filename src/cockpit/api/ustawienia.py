@@ -1,15 +1,18 @@
-"""Trasy ustawien kokpitu: poczta SMTP (HAR-91). Reguly zyja w services/poczta.py."""
+"""Trasy ustawien kokpitu: poczta SMTP (HAR-91), logowanie Google (HAR-216). Reguly w services/."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cockpit.db.session import get_session
-from cockpit.services import dostep, poczta
+from cockpit.services import dostep, google_oidc, poczta
 from cockpit.services import konta as uslugi_kont
 from cockpit.services.dostep import Kontekst, Uprawnienie
+from cockpit.settings import settings
 
-from .schematy import PocztaTestowaWyslana, UstawieniaPoczty, odpowiedzi_bledow
+from .schematy import (
+    PocztaTestowaWyslana, UstawieniaGoogle, UstawieniaPoczty, odpowiedzi_bledow,
+)
 from .zaleznosci import kontekst_sesji
 
 router = APIRouter(prefix="/api/ustawienia")
@@ -22,6 +25,16 @@ TRESC_TESTOWA = "Poczta kokpitu działa: ta wiadomość została wysłana z usta
 async def stan_poczty(_: Kontekst = Depends(kontekst_sesji)) -> UstawieniaPoczty:
     stan = poczta.stan()
     return UstawieniaPoczty(skonfigurowana=stan.skonfigurowana, powod=stan.powod)
+
+
+@router.get("/google", response_model=UstawieniaGoogle, responses=odpowiedzi_bledow(401))
+async def stan_google(_: Kontekst = Depends(kontekst_sesji)) -> UstawieniaGoogle:
+    return UstawieniaGoogle(
+        skonfigurowana=google_oidc.wlaczone(),
+        identyfikator=settings.google_client_id,
+        sekret_ustawiony=google_oidc.sekret_ustawiony(),
+        adres_zwrotny=google_oidc.adres_zwrotny(),
+    )
 
 
 @router.post("/poczta/test", response_model=PocztaTestowaWyslana,

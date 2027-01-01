@@ -346,8 +346,8 @@ def test_kazdy_hook_w_ustawieniach_jest_poleceniem_a_nie_wywolaniem_sieciowym(tm
     ustawienia = ustawienia_hookow(tmp_path / "x.ndjson")
 
     haki = _haki(ustawienia)
-    assert len(haki) == 8
-    assert [h["type"] for h in haki] == ["command"] * 8
+    assert len(haki) == 9          # 8 zdarzen i druga grupa PostToolUse dla zapisow (HAR-266)
+    assert [h["type"] for h in haki] == ["command"] * 9
     assert all(isinstance(h["command"], str) and h["command"] for h in haki)
 
 

@@ -19,6 +19,8 @@ dependencies = [
   "ruamel.yaml>=0.19",
   "python-frontmatter>=1.3",
   "argon2-cffi>=25.1",
+  # logowanie Google (HAR-216); weryfikacja ID tokena przez joserfc, zaleznosc authlib
+  "authlib>=1.10,<2",
 ]
 
 [project.optional-dependencies]

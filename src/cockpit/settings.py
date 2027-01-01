@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     smtp_starttls: bool = True
     smtp_timeout_s: int = Field(default=10, ge=1, le=3600)   # HAR-91: COCKPIT_SMTP_TIMEOUT_S, gorna granica chroni socket.settimeout
     adres_publiczny: str | None = None   # adres kokpitu w linkach z listow
+    # Logowanie przez Google (HAR-216; env COCKPIT_GOOGLE_*): wlaczone, gdy jest id i sekret.
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    google_issuer: str = "https://accounts.google.com"
     # None = ustal z progu; po konstrukcji zawsze int (walidator nizej)
     heartbeat_co_s: int | None = None
     host: str = "127.0.0.1"            # faza testowa; publicznie za Caddym (BRO-76)

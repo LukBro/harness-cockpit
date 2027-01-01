@@ -37,6 +37,14 @@ _PHASE_EVENT: dict[tuple[str, str], str] = {
     ("PostToolUseFailure", "end"): "phase_failed",
 }
 
+# Narzedzie zapisu -> klucz `tool_input` ze sciezka (HAR-266); rownosc ze straza roli pilnuje test.
+KLUCZE_SCIEZKI: dict[str, str] = {
+    "Write": "file_path",
+    "Edit": "file_path",
+    "MultiEdit": "file_path",
+    "NotebookEdit": "notebook_path",
+}
+
 
 @dataclass(slots=True)
 class Event:
@@ -96,6 +104,12 @@ def normalize(payload: dict[str, Any]) -> Event:
             # Powod tylko z payloadu (brak pola = brak klucza); status zostaje None.
             if phase_event == "phase_failed" and "error" in payload:
                 ev.extra["error"] = payload["error"]
+
+    # tylko udany zapis: PreToolUse moze skonczyc sie odmowa i nic nie zmienic
+    if name == "PostToolUse" and isinstance(ev.tool, str) and ev.tool in KLUCZE_SCIEZKI:
+        sciezka = tool_input.get(KLUCZE_SCIEZKI[ev.tool])
+        if isinstance(sciezka, str) and sciezka:
+            ev.extra["sciezka"] = sciezka
 
     if name == "ToolDenied":
         # HAR-175: odmowa strazy roli; komenda (albo sciezka) i rola do tekstu zdarzenia w gore

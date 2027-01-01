@@ -57,6 +57,7 @@ BEZ_TRESCI_204 = {
     ("POST", "/api/konto/wyloguj"),
     ("POST", "/api/konto/wyloguj-wszedzie"),
     ("POST", "/api/konto/haslo"),
+    ("POST", "/api/konto/haslo/dodaj"),       # HAR-216: pierwsze haslo konta z Google
     ("POST", "/api/konto/reset/potwierdz"),   # HAR-105: zmiana hasla tokenem z listu
     ("DELETE", "/api/skills/{skill_id}"),   # HAR-181: usuniecie skilla
     ("POST", "/api/zespoly/aktywny"),                    # HAR-217
@@ -66,6 +67,11 @@ BEZ_TRESCI_204 = {
     ("DELETE", "/api/zespol/zaproszenia/{id}"),
     ("DELETE", "/api/workflows/{name}"),    # HAR-282: usuniecie workflow
     ("POST", "/api/powiadomienia/{id}/przeczytane"),    # HAR-218
+}
+# HAR-216: przegladarka przychodzi tu nawigacja, odpowiedzia jest przekierowanie bez tresci
+PRZEKIEROWANIA_302 = {
+    ("GET", "/api/auth/google/start"),
+    ("GET", "/api/auth/google/callback"),
 }
 STRUMIENIE_SSE = {
     ("GET", "/api/runners/stream"),
@@ -78,6 +84,8 @@ TRASY_PUBLICZNE = {
     ("POST", "/api/konto/reset"),             # HAR-105
     ("POST", "/api/konto/reset/potwierdz"),   # HAR-105
     ("GET", "/api/konto/konfiguracja"),       # HAR-105
+    ("GET", "/api/auth/google/start"),        # HAR-216
+    ("GET", "/api/auth/google/callback"),     # HAR-216
 }
 KODY_BLEDOW = {"401", "403", "404", "409", "422", "429", "500", "502"}   # 502: poczta (HAR-91)
 
@@ -222,6 +230,7 @@ def test_wyliczenie_tras_obejmuje_trasy_aplikacji_i_routera_kont():
         ("POST", "/api/workflow-import/check"), ("POST", "/api/workflow-import"),
         ("GET", "/api/powiadomienia"),                                              # HAR-218
         ("GET", "/api/powiadomienia/ustawienia"), ("PUT", "/api/powiadomienia/ustawienia"),
+        ("GET", "/api/ustawienia/google"),                                          # HAR-216
     })
     assert znane <= set(TRASY), f"brakuje tras: {sorted(znane - set(TRASY))}"
 
@@ -244,7 +253,19 @@ def test_lista_wylaczen_strumieni_sse_zgadza_sie_z_rzeczywistoscia():
     assert ukryte == []
 
 
-@pytest.mark.parametrize("klucz", [k for k in TRASY if k not in BEZ_TRESCI_204 | STRUMIENIE_SSE],
+def test_lista_przekierowan_zgadza_sie_z_rzeczywistoscia():
+    for klucz in PRZEKIEROWANIA_302:
+        assert klucz in TRASY, f"nieaktualny wpis na liście wyłączeń: {klucz}"
+        assert TRASY[klucz].status_code == 302, f"{klucz} nie jest przekierowaniem"
+    ukryte = sorted(k for k, r in TRASY.items()
+                    if r.status_code == 302 and k not in PRZEKIEROWANIA_302)
+    assert ukryte == []
+
+
+BEZ_MODELU = BEZ_TRESCI_204 | STRUMIENIE_SSE | PRZEKIEROWANIA_302
+
+
+@pytest.mark.parametrize("klucz", [k for k in TRASY if k not in BEZ_MODELU],
                          ids=lambda k: f"{k[0]} {k[1]}")
 def test_odpowiedz_sukcesu_trasy_to_model_z_polami_a_nie_pusty_slownik(schemat, klucz):
     op = _operacja(schemat, klucz)
@@ -258,7 +279,7 @@ def test_odpowiedz_sukcesu_trasy_to_model_z_polami_a_nie_pusty_slownik(schemat, 
     assert _rozwin(schemat, element).get("properties"), f"{klucz}: model {nazwa} bez pól"
 
 
-@pytest.mark.parametrize("klucz", [k for k in TRASY if k not in BEZ_TRESCI_204 | STRUMIENIE_SSE],
+@pytest.mark.parametrize("klucz", [k for k in TRASY if k not in BEZ_MODELU],
                          ids=lambda k: f"{k[0]} {k[1]}")
 def test_trasa_api_ma_response_model_z_klasy_pydantic(klucz):
     model = TRASY[klucz].response_model
@@ -316,6 +337,7 @@ def test_modele_odpowiedzi_tras_maja_uzgodnione_nazwy(schemat):
         ("POST", "/api/konto/reset"): ("ResetPrzyjety", False),                     # HAR-105
         ("GET", "/api/konto/konfiguracja"): ("KonfiguracjaKonta", False),           # HAR-105
         ("GET", "/api/ustawienia/poczta"): ("UstawieniaPoczty", False),             # HAR-91
+        ("GET", "/api/ustawienia/google"): ("UstawieniaGoogle", False),             # HAR-216
         ("POST", "/api/ustawienia/poczta/test"): ("PocztaTestowaWyslana", False),   # HAR-91
         ("GET", "/api/zespoly"): ("ZespolUzytkownika", True),                        # HAR-217
         ("GET", "/api/zespoly/token"): ("TokenCsrf", False),
@@ -430,6 +452,8 @@ def test_zbior_kodow_bledow_w_calym_schemacie_jest_zamkniety(schemat):
     (("POST", "/api/konto/reset/potwierdz"), {"401", "409", "422", "500"}),       # HAR-105
     (("GET", "/api/konto/konfiguracja"), {"500"}),                                # HAR-105
     (("GET", "/api/ustawienia/poczta"), {"401", "500"}),                        # HAR-91
+    (("GET", "/api/ustawienia/google"), {"401", "500"}),                        # HAR-216
+    (("POST", "/api/konto/haslo/dodaj"), {"401", "403", "409", "422", "500"}),  # HAR-216
     (("POST", "/api/ustawienia/poczta/test"), {"401", "403", "409", "500", "502"}),   # HAR-91
     (("POST", "/api/runnery"), {"401", "403", "409", "422", "500"}),              # HAR-119
     (("GET", "/api/runnery"), {"401", "500"}),                                    # HAR-119
@@ -625,7 +649,11 @@ POLA_MODELI = {
                            "stan": {S}},
     "OdpowiedzZapisuStruktury": {"problemy": {"array"}, "run_startuje_ze": {S}, "stan": {S},
                                  "wersja": {S}},
-    "DiffRunu": {"diff": {S}},
+    # HAR-266: obok diffu slad zapisow narzedzi; puste listy, nigdy brak pola
+    "DiffRunu": {"diff": {S}, "slad": {"object"}},
+    "SladZmian": {"zapisy": {"array"}, "poza_sladem": {"array"}, "kolizje": {"array"}},
+    "ZapisNarzedzia": {"sciezka": {S}, "step_id": {S}, "agent_id": {S}},
+    "KolizjaZapisu": {"sciezka": {S}, "kroki": {"array"}},
     "PlikOdczytany": {"sciezka": {S}, "tresc": {S}, "rozmiar": {INT}},
     "WpisPliku": {"sciezka": {S}, "katalog": {B}},
     "ListaPlikow": {"pliki": {"array"}, "obcieto": {B}},
@@ -638,7 +666,8 @@ POLA_MODELI = {
     "Katalog": {"odswiezono_at": {S, N}, "definicje": {"array"}},
     "KatalogOdswiezony": {"odswiezono_at": {S, N}, "definicje": {"array"}, "pominiete": {INT}},
     "TokenCsrf": {"csrf": {S}},
-    "Profil": {"email": {S}, "zespol": {S}, "zespol_id": {S}, "rola": {S}, "csrf": {S}},
+    "Profil": {"email": {S}, "zespol": {S}, "zespol_id": {S}, "rola": {S}, "csrf": {S},
+               "ma_haslo": {B}},  # HAR-216
     # HAR-170: ekran dowodow odbioru; brak danych to null, nigdy zero ani pusty napis
     "TwierdzenieRunu": {"step_id": {S}, "artefakt": {S}},
     "DowodKroku": {"step_id": {S}, "capability": {S}, "source": {S}, "exit_code": {INT, N},
@@ -727,6 +756,8 @@ def test_rodzaj_runnera_w_schemacie_to_zamknieta_lista_rodzajow(schemat):
 
 @pytest.mark.parametrize(("model", "pole", "element"), [
     ("RunSzczegoly", "events", "ZdarzenieRunu"),
+    ("SladZmian", "zapisy", "ZapisNarzedzia"),                    # HAR-266
+    ("SladZmian", "kolizje", "KolizjaZapisu"),
     ("RunSzczegoly", "steps", "KrokRunu"),
     ("ListaPlikow", "pliki", "WpisPliku"),
     ("RunnerZespolu", "backends", "BackendRunnera"),
@@ -821,6 +852,16 @@ def test_zdarzenie_od_runnera_ma_opcjonalne_pola_dowodowe_z_limitami(schemat):
     artefakty = next(w for w in zdarzenie["properties"]["artefakty"]["anyOf"] if w.get("type") == "array")
     assert (artefakty["maxItems"], artefakty["items"]["minLength"], artefakty["items"]["maxLength"]) == (
         100, 1, 255)
+
+
+def test_sciezka_zapisu_na_wejsciu_runnera_jest_opcjonalna_i_ma_od_1_do_500_znakow(schemat):
+    zdarzenie = schemat["components"]["schemas"]["EventIn"]
+    assert "sciezka" in zdarzenie["properties"]
+    assert "sciezka" not in zdarzenie.get("required", [])
+    pole = zdarzenie["properties"]["sciezka"]
+    assert _typy(schemat, pole) == {S, N}
+    napis = next(w for w in pole["anyOf"] if w.get("type") == S)
+    assert (napis["minLength"], napis["maxLength"]) == (1, 500)
 
 
 def test_cialo_pominiecia_ostrzezenia_wymaga_kroku_o_dlugosci_nie_wiekszej_niz_kolumna(schemat):
@@ -1289,7 +1330,7 @@ async def test_ostrzezenie_walidacji_od_runnera_trafia_do_historii_i_nie_zmienia
 async def test_profil_i_logowanie_zwracaja_ksztalt_z_tokenem_csrf(swiat):
     profil = await swiat.klient.get("/api/konto/ja")
     assert profil.status_code == 200
-    assert set(profil.json()) == {"email", "zespol", "zespol_id", "rola", "csrf"}
+    assert set(profil.json()) == {"email", "zespol", "zespol_id", "rola", "csrf", "ma_haslo"}
     assert profil.json()["email"] == swiat.email
     assert profil.json()["zespol"] == "Browarek"
     assert profil.json()["rola"] == "owner"
