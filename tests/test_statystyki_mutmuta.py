@@ -2276,6 +2276,27 @@ def test_mutmut_run_shardu_mutuje_tylko_mutanty_swojego_przydzialu_i_zapisuje_pr
     assert uruchomione == set(przydzial["shard"])
 
 
+def test_shardy_pelnego_przebiegu_sklejaja_sie_w_komplet_mutantow_z_raportu_mutmuta(sm, projekt_po_shardach, tmp_path):
+    # Droga z mutation.yml: wzorzec "*", `mutmut results`, wyniki shardu, sklejenie.
+    import shardy_mutantow as sh
+
+    (tmp_path / "wyniki").mkdir()
+    for indeks in range(2):
+        kopia = _kopia(projekt_po_shardach, tmp_path / str(indeks))
+        assert _scal(kopia, kopia / "dowody").returncode == 0
+        plik = tmp_path / f"przydzial-{indeks}.json"
+        assert _mutmut_run_shardu(kopia, kopia / "dowody", indeks, 2, plik, "*").returncode == 0
+        raport = uruchom_i_zbierz(
+            [sys.executable, "-m", "mutmut", "results", "--all", "true"], cwd=kopia, timeout=120, capture_output=True, text=True
+        )
+        assert raport.returncode == 0, raport.stderr
+        przydzial = json.loads(plik.read_text(encoding="utf-8"))
+        linie = sh.wyniki_shardu(raport.stdout, przydzial["shard"])
+        (tmp_path / "wyniki" / f"shard-{indeks}.txt").write_text("\n".join(linie), encoding="utf-8")
+
+    assert sorted(w.rpartition(": ")[0] for w in sh.scal(tmp_path / "wyniki", 2)) == przydzial["wszystkie"]
+
+
 def test_wzorce_bez_mutantow_daja_pusty_przydzial_a_nie_blad_mutmuta(sm, projekt_po_shardach, tmp_path):
     kopia = _kopia(projekt_po_shardach, tmp_path)
     assert _scal(kopia, kopia / "dowody").returncode == 0

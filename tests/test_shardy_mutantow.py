@@ -1,8 +1,8 @@
-"""Pelny przebieg mutmuta w shardach po plikach zrodel (`tools/shardy_mutantow.py`).
+"""Pelny przebieg mutmuta w shardach po mutantach (`tools/shardy_mutantow.py`).
 
 Jeden job `mutation-main` przekroczyl 240 min przy 14799/15011 mutantow (run 45061686542). Shard dostaje
-czesc plikow zrodel, mutuje je, a job zapadki skleja wyniki. Sprawdzamy: podzial jest kompletny, rozlaczny
-i wyrownany; wyniki shardu to tylko jego mutanty i tylko sprawdzone; sklejenie odrzuca brak i powtorzenie.
+co N-ty mutant (podzial: test_statystyki_mutmuta.py), a job zapadki skleja wyniki. Sprawdzamy: wyniki shardu
+to tylko jego mutanty i tylko sprawdzone; sklejenie odrzuca brak i powtorzenie.
 """
 import sys
 from pathlib import Path
@@ -27,74 +27,31 @@ def _uruchom(*argumenty: str):
     return uruchom_i_zbierz([sys.executable, str(SKRYPT), *argumenty], cwd=KORZEN, timeout=120, capture_output=True, text=True)
 
 
-# --- podzial plikow ------------------------------------------------------------------------------
-
-
-def test_najwiekszy_plik_idzie_do_shardu_z_najmniejsza_suma_linii(sh):
-    shardy = sh.przydziel({"a.py": 100, "b.py": 60, "c.py": 50, "d.py": 10}, 2)
-
-    # a -> 0 (100); b -> 1 (60); c -> 1 (110), bo 60 < 100; d -> 0 (110).
-    assert shardy == [["a.py", "d.py"], ["b.py", "c.py"]]
-
-
-def test_przy_rownej_sumie_plik_idzie_do_shardu_o_nizszym_indeksie_a_rowne_pliki_ida_alfabetycznie(sh):
-    assert sh.przydziel({"b.py": 5, "a.py": 5}, 2) == [["a.py"], ["b.py"]]
-
-
-def test_przydzial_nie_zalezy_od_kolejnosci_plikow_na_wejsciu(sh):
-    pliki = {f"p{i}.py": (i * 37) % 11 + 1 for i in range(20)}
-
-    assert sh.przydziel(pliki, 3) == sh.przydziel(dict(reversed(list(pliki.items()))), 3)
-
-
-@pytest.mark.parametrize("liczba", [0, -1])
-def test_liczba_shardow_ponizej_jednego_to_blad(sh, liczba):
-    with pytest.raises(sh.BladNarzedzia, match="liczba shardow musi byc co najmniej 1"):
-        sh.przydziel({"a.py": 1}, liczba)
-
-
-def test_wzorce_obejmuja_funkcje_i_metody_modulu_takze_pakietu(sh):
-    assert sh.wzorce(["src/cockpit/services/runs.py", "src/runner/__init__.py"]) == [
-        "cockpit.services.runs.x_*",
-        "cockpit.services.runs.xǁ*",
-        "runner.x_*",
-        "runner.xǁ*",
-    ]
-
-
 # --- wyniki shardu -------------------------------------------------------------------------------
 
 RAPORT = """    cockpit.services.runs.x_a__mutmut_1: killed
-    cockpit.services.runs.x_a: killed
+    cockpit.services.runs.x_a__mutmut_2: survived
     cockpit.services.runs.xǁKlasaǁm__mutmut_2: survived
-    cockpit.services.x_pakiet__mutmut_1: killed
     cockpit.services.inne.x_b__mutmut_1: not checked
 """
 
 
-def test_wyniki_shardu_to_tylko_mutanty_jego_modulow_nie_podmodulow_pakietu(sh):
-    # `cockpit.services` (pakiet) nie wciaga mutantow `cockpit.services.runs` ani `.inne`.
-    assert sh.wyniki_shardu(RAPORT, ["src/cockpit/services/__init__.py"]) == [
-        "cockpit.services.x_pakiet__mutmut_1: killed"
-    ]
-    assert sh.wyniki_shardu(RAPORT, ["src/cockpit/services/runs.py"]) == [
-        "cockpit.services.runs.x_a__mutmut_1: killed",
+def test_wyniki_shardu_to_tylko_jego_mutanty_takze_z_tej_samej_funkcji(sh):
+    assert sh.wyniki_shardu(RAPORT, ["cockpit.services.runs.x_a__mutmut_2", "cockpit.services.runs.xǁKlasaǁm__mutmut_2"]) == [
+        "cockpit.services.runs.x_a__mutmut_2: survived",
         "cockpit.services.runs.xǁKlasaǁm__mutmut_2: survived",
     ]
 
 
-def test_niesprawdzony_mutant_shardu_to_brak_dowodu(sh):
-    with pytest.raises(sh.BladDowodu, match="mutant shardu cockpit.services.inne.x_b__mutmut_1 nie zostal sprawdzony"):
-        sh.wyniki_shardu(RAPORT, ["src/cockpit/services/inne.py"])
+@pytest.mark.parametrize("mutant", ["cockpit.services.inne.x_b__mutmut_1", "cockpit.services.inne.x_nieobecny__mutmut_1"])
+def test_mutant_shardu_niesprawdzony_albo_nieobecny_w_raporcie_to_brak_dowodu(sh, mutant):
+    with pytest.raises(sh.BladDowodu, match=f"mutant shardu {mutant} nie zostal sprawdzony"):
+        sh.wyniki_shardu(RAPORT, ["cockpit.services.runs.x_a__mutmut_1", mutant])
 
 
-def test_niesprawdzony_mutant_innego_shardu_nie_oblewa_tego_shardu(sh):
-    assert sh.wyniki_shardu(RAPORT, ["src/cockpit/services/__init__.py"])
-
-
-def test_shard_bez_mutantow_w_raporcie_to_brak_dowodu(sh):
-    with pytest.raises(sh.BladDowodu, match="shard nie ma zadnego mutanta"):
-        sh.wyniki_shardu(RAPORT, ["src/runner/main.py"])
+def test_shard_bez_mutantow_to_brak_dowodu(sh):
+    with pytest.raises(sh.BladDowodu, match="shard nie dostal zadnego mutanta"):
+        sh.wyniki_shardu(RAPORT, [])
 
 
 # --- sklejenie -----------------------------------------------------------------------------------
@@ -134,47 +91,37 @@ def test_mutant_w_dwoch_shardach_to_brak_dowodu(sh, tmp_path):
         sh.scal(katalog, 2)
 
 
-# --- CLI na prawdziwej konfiguracji mutmuta ------------------------------------------------------
+# --- CLI -----------------------------------------------------------------------------------------
 
 
-def test_shardy_razem_obejmuja_kazdy_plik_mutmuta_dokladnie_raz(sh):
-    pliki = sh._pliki_mutmuta(KORZEN)
-    shardy = sh.przydziel(pliki, 8)
-    wszystkie = [p for shard in shardy for p in shard]
+def test_cli_wyniki_czyta_przydzial_zapisany_przez_mutmut_run(tmp_path):
+    (tmp_path / "p.json").write_text('{"wszystkie": [], "shard": ["cockpit.services.runs.x_a__mutmut_1"]}', encoding="utf-8")
+    (tmp_path / "r.txt").write_text(RAPORT, encoding="utf-8")
 
-    assert sorted(wszystkie) == sorted(pliki)
-    assert len(wszystkie) == len(set(wszystkie))
-    assert "src/cockpit/services/runs.py" in pliki
-
-
-def test_cli_wzorce_wypisuje_wzorce_plikow_shardu(sh):
-    wynik = _uruchom("wzorce", "--indeks", "0", "--liczba", "8")
+    wynik = _uruchom("wyniki", "--przydzial", str(tmp_path / "p.json"), "--raport", str(tmp_path / "r.txt"))
 
     assert wynik.returncode == 0, wynik.stderr
-    pliki = sh.przydziel(sh._pliki_mutmuta(KORZEN), 8)[0]
-    assert wynik.stdout.splitlines() == sh.wzorce(pliki)
+    assert wynik.stdout == "cockpit.services.runs.x_a__mutmut_1: killed\n"
 
 
-def test_cli_shard_bez_plikow_to_kod_2(sh):
-    liczba = len(sh._pliki_mutmuta(KORZEN)) + 1
-    wynik = _uruchom("wzorce", "--indeks", str(liczba - 1), "--liczba", str(liczba))
+@pytest.mark.parametrize(
+    ("przydzial", "raport", "komunikat"),
+    [
+        ('{"shard": ["a"]}', None, "nie da sie odczytac pliku"),
+        (None, RAPORT, "nie da sie odczytac pliku"),
+        ("nie json", RAPORT, "zly przydzial mutantow"),
+        ("{}", RAPORT, "zly przydzial mutantow"),
+    ],
+)
+def test_cli_wyniki_bez_czytelnego_przydzialu_albo_raportu_to_kod_2(tmp_path, przydzial, raport, komunikat):
+    for nazwa, tresc in (("p.json", przydzial), ("r.txt", raport)):
+        if tresc is not None:
+            (tmp_path / nazwa).write_text(tresc, encoding="utf-8")
 
-    assert wynik.returncode == 2
-    assert f"blad: brak dowodu: shard {liczba - 1} z {liczba} nie dostal zadnego pliku zrodel" in wynik.stderr
-
-
-def test_cli_indeks_poza_zakresem_to_kod_2():
-    wynik = _uruchom("wzorce", "--indeks", "8", "--liczba", "8")
-
-    assert wynik.returncode == 2
-    assert "blad: indeks shardu 8 poza zakresem 0..7" in wynik.stderr
-
-
-def test_cli_wyniki_z_nieczytelnym_raportem_to_kod_2(tmp_path):
-    wynik = _uruchom("wyniki", "--indeks", "0", "--liczba", "8", "--raport", str(tmp_path / "brak.txt"))
+    wynik = _uruchom("wyniki", "--przydzial", str(tmp_path / "p.json"), "--raport", str(tmp_path / "r.txt"))
 
     assert wynik.returncode == 2
-    assert "nie da sie odczytac raportu" in wynik.stderr
+    assert komunikat in wynik.stderr
 
 
 def test_cli_scal_wypisuje_sklejone_wyniki_a_brak_shardu_to_kod_2(tmp_path):
