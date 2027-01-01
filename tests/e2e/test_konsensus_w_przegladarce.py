@@ -360,6 +360,39 @@ def test_krok_pominiety_w_nowej_probie_traci_przycisk_konsensus_po_nieudanych_wa
     expect(pominiety.get_by_role("button", name="Konsensus", exact=True)).to_have_count(0)
 
 
+def test_otwarty_konsensus_znika_gdy_krok_zostaje_pominiety_w_nowej_probie(
+    runner_z_katalogiem, zalogowana_strona, adres_kokpitu, token_runnera, katalog_runow,
+):
+    page = zalogowana_strona
+    run_id = _run_z_wariantami(
+        adres_kokpitu, token_runnera, katalog_runow, [_w()] * 3, koniec=False,
+        workflow=WORKFLOW + "  inna: {skill: recenzent, fanout: 3, consensus: 2}\n")
+    _zdarzenie(adres_kokpitu, token_runnera, run_id, "inna", "step_started",
+               agent_id="a1", attempt=1)
+    sekcja = _otworz_konsensus(page, adres_kokpitu, run_id)
+    przycisk = page.locator(f"[data-krok='{KROK}']").get_by_role(
+        "button", name="Konsensus", exact=True)
+    inny_przycisk = page.locator("[data-krok='inna']").get_by_role(
+        "button", name="Konsensus", exact=True)
+    expect(inny_przycisk).to_be_visible(timeout=LIMIT_MS)
+
+    for agent_id in AGENCI:
+        _zdarzenie(adres_kokpitu, token_runnera, run_id, KROK, "step_failed",
+                   agent_id=agent_id, attempt=1)
+    expect(sekcja).to_contain_text("krok nieudany", timeout=LIMIT_MS)
+    _zdarzenie(adres_kokpitu, token_runnera, run_id, KROK, "step_skipped",
+               agent_id=KROK, attempt=2)
+
+    odp = page.context.request.get(
+        f"{adres_kokpitu}/api/runs/{run_id}/konsensus/{KROK}", timeout=LIMIT_MS)
+    assert odp.status == 404, odp.text()
+    # znikniecie przycisku dowodzi, ze zdarzenie dotarlo juz do strony
+    expect(przycisk).to_have_count(0, timeout=LIMIT_MS)
+    expect(page.locator(SEKCJA)).to_have_count(0, timeout=LIMIT_MS)
+    expect(page.get_by_text("Nie można pobrać konsensusu")).to_have_count(0)
+    expect(inny_przycisk).to_be_visible()
+
+
 def test_karta_wariantu_bez_modelu_pokazuje_brak_danych(
     runner_z_katalogiem, zalogowana_strona, adres_kokpitu, token_runnera, katalog_runow,
 ):

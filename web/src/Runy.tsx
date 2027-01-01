@@ -97,12 +97,18 @@ export function PrzebiegKrokow({
   const wGrafie = new Set(rzedy?.flat());
   const pozaRzedami = rozpoczete.filter((id) => !wGrafie.has(id));
 
-  function karta(stepId: string) {
-    const stan = stanKroku(kroki, stepId);
-    // jak API konsensusu: liczy sie tylko najwyzsza proba, sam `skipped` to 404
+  // jak API konsensusu: liczy sie tylko najwyzsza proba, sam `skipped` to 404
+  function maKonsensus(stepId: string): boolean {
     const wiersze = kroki.filter((k) => k.step_id === stepId);
     const proba = Math.max(...wiersze.map((k) => k.attempt));
-    const maKonsensus = wiersze.some((k) => k.attempt === proba && k.status !== "skipped");
+    return (
+      wiersze.some((k) => k.attempt === proba && k.status !== "skipped") &&
+      graf?.find((k) => k.id === stepId)?.consensus != null
+    );
+  }
+
+  function karta(stepId: string) {
+    const stan = stanKroku(kroki, stepId);
     return (
       <div key={stepId} data-krok={stepId} style={{ border: "1px solid var(--line-strong)", borderRadius: 6, padding: 8, minWidth: 0 }}>
         <b>{stepId}</b>
@@ -119,7 +125,7 @@ export function PrzebiegKrokow({
             {typ || "subagent"} · {agent}
           </button>
         ))}
-        {maKonsensus && graf?.find((k) => k.id === stepId)?.consensus != null && (
+        {maKonsensus(stepId) && (
           <button
             type="button"
             aria-pressed={konsensus === stepId}
@@ -163,7 +169,7 @@ export function PrzebiegKrokow({
           {karta(id)}
         </div>
       ))}
-      {konsensus && (
+      {konsensus && maKonsensus(konsensus) && (
         // nowa proba kroku montuje widok od zera: werdykty i podglady starej proby znikaja
         <Konsensus
           key={`${konsensus}:${Math.max(0, ...kroki.filter((k) => k.step_id === konsensus).map((k) => k.attempt))}`}
