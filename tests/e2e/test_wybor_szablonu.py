@@ -266,3 +266,64 @@ def test_odmowa_porzucenia_zmian_przy_nowym_workflow_zostawia_zmiane(ekran):
     _przejdz(page, "Builder")
     _zapisz(page)
     assert _kroki_z_pliku(_plik(ekran.repo, WORKFLOW))["plan"]["fanout"] == 3
+
+
+# ------------------------------------------------------------------------------- bledy
+
+def test_udane_odswiezenie_szablonow_zdejmuje_blad_wczesniejszego_odczytu(ekran):
+    page = ekran.page
+    odczyty, odswiezenia = [], []
+    # czekaja wszystkie odczyty sprzed odswiezenia; odczyt po nim idzie normalnie
+    page.route("**/api/katalog", lambda r: r.continue_() if odswiezenia else odczyty.append(r))
+    page.route("**/api/katalog/odswiez", lambda r: odswiezenia.append(r))
+    with page.expect_request("**/api/katalog", timeout=LIMIT_MS):
+        _wejdz_do_buildera(ekran)
+    with page.expect_request("**/api/katalog/odswiez", timeout=LIMIT_MS):
+        page.get_by_role("button", name="Odśwież szablony", exact=True).click(timeout=LIMIT_MS)
+    for odczyt in odczyty:
+        odczyt.fulfill(status=500, json={"detail": "katalog chwilowo niedostepny"})
+    expect(page.get_by_role("alert")).to_contain_text(
+        "katalog chwilowo niedostepny", timeout=LIMIT_MS)
+
+    odswiezenia[0].continue_()
+
+    expect(_szablon(page)).to_be_visible(timeout=LIMIT_MS * 2)
+    expect(page.get_by_role("alert")).to_have_count(0, timeout=LIMIT_MS)
+
+
+def test_kopia_bez_odpowiedzi_w_limicie_czasu_ma_wynik_nieznany_i_widac_ja_na_liscie(ekran):
+    page = ekran.page
+    importy = []
+
+    def zapisz_i_zgub_odpowiedz(route) -> None:
+        importy.append(route.fetch(timeout=LIMIT_MS * 2).status)    # kokpit naprawde zapisuje
+        route.fulfill(status=409, json={"detail": "runner nie odpowiedzial w limicie czasu"})
+
+    _ekran_wyboru(ekran)
+    page.route("**/api/workflow-import?*", zapisz_i_zgub_odpowiedz)
+
+    _uzyj_szablonu(page)
+
+    alert = page.get_by_role("alert")
+    expect(alert).to_contain_text("Nie wiadomo", timeout=LIMIT_MS * 2)
+    expect(alert).not_to_contain_text("Nie udało się skopiować")
+    expect(page.get_by_role("button", name=f"{SZABLON}-kopia", exact=True)).to_be_visible(
+        timeout=LIMIT_MS)
+    assert len(importy) == 1 and importy[0] < 300, importy
+    assert _kroki_z_pliku(_plik(ekran.repo, f"{SZABLON}-kopia")) == _kroki_z_pliku(
+        _plik(ekran.repo_drugie, SZABLON))
+    assert not _plik(ekran.repo, f"{SZABLON}-kopia-2").exists()
+
+
+def test_nieczytelny_eksport_szablonu_daje_blad_kokpitu_i_nie_tworzy_pliku(ekran):
+    page = ekran.page
+    przed = _workflowy(ekran.repo)
+    _ekran_wyboru(ekran)
+    page.route("**/export?*", lambda r: r.fulfill(
+        status=200, content_type="text/html", body="<html>to nie JSON</html>"))
+
+    _uzyj_szablonu(page)
+
+    expect(page.get_by_role("alert")).to_contain_text(
+        "Nieczytelna odpowiedź kokpitu.", timeout=LIMIT_MS)
+    assert _workflowy(ekran.repo) == przed

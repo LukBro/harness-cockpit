@@ -2,20 +2,23 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { pobierzJson, type DefinicjaKatalogu, type EksportWorkflowu, type ImportWorkflowuIn, type Katalog, type Projekt, type WorkflowNaLiscie } from "./api";
 import { KafelekSzablonu } from "./builder/KafelekSzablonu";
+import { fetchZSesja } from "./Konto";
 import type { StanProjektu } from "./powloka/Projekt";
 import { Przycisk } from "./ui/Przycisk";
 import { Siatka } from "./ui/Siatka";
-import { Blad, POLE, post, zadanie } from "./workflowy/ImportWorkflowu";
+import { Blad, POLE, post } from "./workflowy/ImportWorkflowu";
 
 // Tresc bledu runnera (`_utworz_plik` w runner/operacje.py): tylko ona pozwala ponowic z inna nazwa.
 const NAZWA_ZAJETA = "plik o tej nazwie juz istnieje";
+// 409 po limicie czasu (services/zapytania_runnera.py) nie mowi, czy runner zdazyl zapisac.
+const LIMIT_CZASU_RUNNERA = "runner nie odpowiedzial w limicie czasu";
 const LIMIT_PROB = 20;
 const LIMIT_NAZWY = 64;
 
 type Lista = WorkflowNaLiscie[] | "ladowanie" | { blad: string };
 
 // Workflow projektu na zywo przez runnera; "" = nie pobieramy.
-function useLista(projektId: string, offline: boolean): Lista {
+function useLista(projektId: string, offline: boolean, wersja = 0): Lista {
   const [wynik, setWynik] = useState<{ projekt: string; lista: Lista }>({ projekt: "", lista: "ladowanie" });
 
   useEffect(() => {
@@ -33,7 +36,7 @@ function useLista(projektId: string, offline: boolean): Lista {
     return () => {
       anulowano = true;
     };
-  }, [projektId, offline]);
+  }, [projektId, offline, wersja]);
 
   // Lista poprzedniego projektu nie moze mignac pod nowym wyborem.
   return wynik.projekt === projektId ? wynik.lista : "ladowanie";
@@ -41,8 +44,11 @@ function useLista(projektId: string, offline: boolean): Lista {
 
 type Kopiuj = (zrodlo: string, nazwa: string) => void;
 
+// Zapis mogl sie udac mimo braku potwierdzenia; `message` to nazwa probowanej kopii.
+class NieznanyWynik extends Error {}
+
 // Kopia pliku do biezacego projektu pod wolna nazwa; `zajety` blokuje oba wejscia.
-function useKopia(projektId: string, otworz: (nazwa: string) => void) {
+function useKopia(projektId: string, otworz: (nazwa: string) => void, nieznany: () => void) {
   const [zajety, setZajety] = useState(false);
   const [blad, setBlad] = useState<string | null>(null);
   // Spozniona kopia nie moze podmienic edytora otwartego w miedzyczasie.
@@ -55,18 +61,17 @@ function useKopia(projektId: string, otworz: (nazwa: string) => void) {
   }, []);
 
   async function zapisz(zrodlo: string, nazwa: string): Promise<string> {
-    const r = await zadanie(`/api/workflows/${encodeURIComponent(nazwa)}/export?project=${encodeURIComponent(zrodlo)}`);
-    const eksport: EksportWorkflowu = await r.json();
+    const eksport = await pobierzJson<EksportWorkflowu>(`/api/workflows/${encodeURIComponent(nazwa)}/export?project=${encodeURIComponent(zrodlo)}`);
     for (let n = 1; ; n++) {
       const sufiks = n === 1 ? "-kopia" : `-kopia-${n}`;
       const cialo: ImportWorkflowuIn = { ...eksport, name: nazwa.slice(0, LIMIT_NAZWY - sufiks.length) + sufiks };
-      try {
-        await zadanie(`/api/workflow-import?project=${encodeURIComponent(projektId)}`, post(cialo));
-        return cialo.name;
-      } catch (e) {
-        // Kazdy inny blad (takze limit czasu): nie wiadomo, czy plik powstal, wiec nie ponawiamy.
-        if ((e as Error).message !== NAZWA_ZAJETA || n === LIMIT_PROB) throw e;
-      }
+      const r = await fetchZSesja(`/api/workflow-import?project=${encodeURIComponent(projektId)}`, post(cialo)).catch(() => null);
+      if (r?.ok) return cialo.name;
+      const detail: unknown = (await r?.json().catch(() => null))?.detail;
+      // Zerwane polaczenie, 5xx, limit czasu albo nieczytelne 409: plik mogl powstac, wiec nie ponawiamy.
+      if (r === null || r.status >= 500 || detail === LIMIT_CZASU_RUNNERA || (r.status === 409 && detail === undefined))
+        throw new NieznanyWynik(cialo.name);
+      if (detail !== NAZWA_ZAJETA || n === LIMIT_PROB) throw new Error(typeof detail === "string" ? detail : `błąd ${r.status}`);
     }
   }
 
@@ -81,7 +86,10 @@ function useKopia(projektId: string, otworz: (nazwa: string) => void) {
       },
       (e: Error) => {
         setZajety(false);
-        setBlad(`Nie udało się skopiować workflow ${nazwa}: ${e.message}`);
+        if (e instanceof NieznanyWynik) {
+          setBlad(`Nie wiadomo, czy kopia ${e.message} powstała. Sprawdź listę „Workflow w tym projekcie”, zanim skopiujesz ponownie.`);
+          nieznany();
+        } else setBlad(`Nie udało się skopiować workflow ${nazwa}: ${e.message}`);
       },
     );
   };
@@ -129,7 +137,10 @@ function Szablony({ projekty, offline, wylaczony, kopiuj }: {
   kopiuj: Kopiuj;
 }) {
   const [katalog, setKatalog] = useState<Katalog | null>(null);
-  const [blad, setBlad] = useState<string | null>(null);
+  // Osobno: udany odczyt czysci tylko blad odczytu, nie blad odswiezenia.
+  const [bladOdczytu, setBladOdczytu] = useState<string | null>(null);
+  const [bladOdswiezenia, setBladOdswiezenia] = useState<string | null>(null);
+  const blad = bladOdswiezenia ?? bladOdczytu;
   const [odswiezam, setOdswiezam] = useState(false);
   // Po odswiezeniu katalog i liczby krokow czytamy od nowa; spozniony pierwszy odczyt jest anulowany.
   const [wersja, setWersja] = useState(0);
@@ -138,10 +149,12 @@ function Szablony({ projekty, offline, wylaczony, kopiuj }: {
     let anulowano = false;
     pobierzJson<Katalog>("/api/katalog").then(
       (k) => {
-        if (!anulowano) setKatalog(k);
+        if (anulowano) return;
+        setKatalog(k);
+        setBladOdczytu(null);
       },
       (e: Error) => {
-        if (!anulowano) setBlad(e.message);
+        if (!anulowano) setBladOdczytu(e.message);
       },
     );
     return () => {
@@ -151,12 +164,12 @@ function Szablony({ projekty, offline, wylaczony, kopiuj }: {
 
   async function odswiez() {
     setOdswiezam(true);
-    setBlad(null);
+    setBladOdswiezenia(null);
     try {
       await pobierzJson("/api/katalog/odswiez", "POST");
       setWersja((w) => w + 1);
     } catch (e) {
-      setBlad((e as Error).message);
+      setBladOdswiezenia((e as Error).message);
     } finally {
       setOdswiezam(false);
     }
@@ -238,7 +251,7 @@ function Duplikat({ projekty, offline, wylaczony, kopiuj }: {
       ) : lista.length === 0 ? (
         <p className="text-muted">To źródło nie ma żadnego workflow do skopiowania.</p>
       ) : null}
-      <Przycisk disabled={wylaczony || wybrany === ""} onClick={() => kopiuj(zrodlo, wybrany)}>
+      <Przycisk disabled={wylaczony || wybrany === "" || !Array.isArray(lista)}onClick={() => kopiuj(zrodlo, wybrany)}>
         Duplikuj
       </Przycisk>
     </>
@@ -251,9 +264,10 @@ export function NowyWorkflow({ projektId, projekty, offline, otworz }: {
   offline: boolean;
   otworz: (nazwa: string) => void;
 }) {
-  const lista = useLista(projektId, offline);
+  const [wersjaListy, setWersjaListy] = useState(0);
+  const lista = useLista(projektId, offline, wersjaListy);
   const [wpisana, setWpisana] = useState("");
-  const { kopiuj, zajety, blad } = useKopia(projektId, otworz);
+  const { kopiuj, zajety, blad } = useKopia(projektId, otworz, () => setWersjaListy((w) => w + 1));
   const wylaczony = offline || zajety;
 
   function wyslij(e: FormEvent) {
