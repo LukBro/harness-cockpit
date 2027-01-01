@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
+from argon2 import PasswordHasher
 from playwright.sync_api import expect
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from cockpit.db.models import (
@@ -219,6 +222,78 @@ def test_przelaczenie_w_drugiej_karcie_przy_otwartym_runie_pokazuje_nowy_zespol_
     assert _zespoly_sesji(czysta_baza, email) == {zespol_b}
 
 
+def _czlonek_tylko_jednego_zespolu(url: str, tenant_id: str, email: str, haslo: str) -> None:
+    """Konto z prawdziwym haslem i jedynym czlonkostwem: bez wlasnego zespolu z rejestracji."""
+    async def op(maker):
+        async with maker() as s:
+            user = User(email=email, haslo_skrot=PasswordHasher().hash(haslo))
+            s.add(user)
+            await s.flush()
+            s.add(Membership(tenant_id=tenant_id, user_id=user.id, rola=RolaWZespole.member))
+            await s.commit()
+
+    _w_bazie(url, op)
+
+
+def _zaloguj(page, email: str, haslo: str) -> None:
+    page.get_by_label("E-mail").fill(email, timeout=LIMIT_MS)
+    page.get_by_label("Hasło", exact=True).fill(haslo, timeout=LIMIT_MS)
+    with page.expect_response(
+            lambda r: r.url.endswith("/api/konto/logowanie"), timeout=LIMIT_MS) as odpowiedz:
+        page.get_by_role("button", name="Zaloguj", exact=True).click(timeout=LIMIT_MS)
+    assert odpowiedz.value.status == 200, odpowiedz.value.text()
+
+
+def test_usunieta_i_wylogowana_osoba_loguje_sie_z_linku_i_przyjmuje_nowe_zaproszenie(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela, browser
+):
+    wlasciciel = zalogowana_strona
+    email_wlasciciela, _ = dane_wlasciciela
+    zespol_a, _ = _dwa_zespoly(czysta_baza, email_wlasciciela)
+    email = f"gosc-{uuid.uuid4().hex[:10]}@example.com"
+    haslo = f"haslo-{uuid.uuid4().hex}"
+    _czlonek_tylko_jednego_zespolu(czysta_baza, zespol_a, email, haslo)
+
+    kontekst = browser.new_context()
+    try:
+        gosc = kontekst.new_page()
+        gosc.goto(adres_kokpitu)
+        _zaloguj(gosc, email, haslo)
+        _aktywny_w_przelaczniku(gosc, NAZWA_A)
+        gosc.get_by_role("button", name="Wyloguj", exact=True).click(timeout=LIMIT_MS)
+        expect(gosc.get_by_role("button", name="Zaloguj", exact=True)).to_be_visible(timeout=LIMIT_MS)
+        gosc.close()
+
+        wlasciciel.goto(adres_kokpitu)
+        wlasciciel.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
+        sekcja = wlasciciel.get_by_role("region", name="Zespół", exact=True)
+        wiersz = sekcja.get_by_role("row").filter(has_text=email)
+        wlasciciel.once("dialog", lambda okno: okno.accept())
+        wiersz.get_by_role("button", name="Usuń", exact=True).click(timeout=LIMIT_MS)
+        expect(wiersz).to_have_count(0, timeout=LIMIT_MS)
+        assert _rola(czysta_baza, email, zespol_a) is None
+        formularz = sekcja.get_by_role("form", name="Zaproś do zespołu", exact=True)
+        formularz.get_by_label("E-mail").fill(email, timeout=LIMIT_MS)
+        formularz.get_by_role("combobox").select_option(label="obserwator", timeout=LIMIT_MS)
+        formularz.get_by_role("button", name="Zaproś", exact=True).click(timeout=LIMIT_MS)
+        pole_linku = sekcja.get_by_label("Link zaproszenia")
+        expect(pole_linku).to_be_visible(timeout=LIMIT_MS)
+
+        gosc = kontekst.new_page()
+        gosc.goto(pole_linku.input_value(timeout=LIMIT_MS))
+        _zaloguj(gosc, email, haslo)
+        przyjmij = gosc.get_by_role("button", name="Przyjmij zaproszenie", exact=True)
+        expect(przyjmij).to_be_visible(timeout=LIMIT_MS)
+        assert _rola(czysta_baza, email, zespol_a) is None, "czlonkostwo przed przyjeciem"
+        with gosc.expect_navigation(timeout=LIMIT_MS):
+            przyjmij.click(timeout=LIMIT_MS)
+
+        _aktywny_w_przelaczniku(gosc, NAZWA_A)
+        assert _rola(czysta_baza, email, zespol_a) == RolaWZespole.viewer
+    finally:
+        kontekst.close()
+
+
 def test_zaproszona_osoba_dolacza_z_linku_a_po_usunieciu_wraca_do_swojego_zespolu(
     zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela, browser
 ):
@@ -287,3 +362,180 @@ def test_zaproszona_osoba_dolacza_z_linku_a_po_usunieciu_wraca_do_swojego_zespol
         assert _rola(czysta_baza, email, zespoly.pop()) == RolaWZespole.owner
     finally:
         kontekst.close()
+
+
+# ------------------------------------------- stara karta po zmianie osoby w drugiej karcie (HAR-292)
+
+
+def _osoba_w_zespole(url: str, tenant_id: str) -> tuple[str, str]:
+    """Druga osoba, czlonek tylko tego zespolu (wiec logowanie wybiera wlasnie ten)."""
+    email = f"druga-{uuid.uuid4().hex[:10]}@example.com"
+    haslo = f"haslo-{uuid.uuid4().hex}"
+
+    async def op(maker):
+        async with maker() as s:
+            osoba = User(email=email, haslo_skrot=PasswordHasher().hash(haslo))
+            s.add(osoba)
+            await s.flush()
+            s.add(Membership(tenant_id=tenant_id, user_id=osoba.id, rola=RolaWZespole.member))
+            await s.commit()
+
+    _w_bazie(url, op)
+    return email, haslo
+
+
+def _wstrzymaj_odpytywanie(page) -> None:
+    """Odpytywanie starej karty nie dostaje odpowiedzi: 401 miedzy wylogowaniem a logowaniem
+    przenioslby ja na ekran logowania i test przechodzilby bez badanej reguly."""
+    page.route(re.compile(r"/api/(runners|runs)(\?|$)"), lambda trasa: None)
+
+
+def _druga_karta_loguje(page, adres_kokpitu: str, email: str, haslo: str) -> None:
+    """To samo ciasteczko: wylogowanie obecnej osoby i logowanie innej. Karta zostaje zamknieta,
+    zeby jej wlasne zadania nie obracaly tokenu CSRF w trakcie testu."""
+    druga = page.context.new_page()
+    druga.goto(adres_kokpitu)
+    druga.get_by_role("button", name="Wyloguj", exact=True).click(timeout=LIMIT_MS)
+    druga.get_by_label("E-mail").fill(email, timeout=LIMIT_MS)
+    druga.get_by_label("Hasło", exact=True).fill(haslo, timeout=LIMIT_MS)
+    druga.get_by_role("button", name="Zaloguj", exact=True).click(timeout=LIMIT_MS)
+    expect(druga.get_by_text(email)).to_be_visible(timeout=LIMIT_MS)
+    druga.close()
+
+
+def test_opuszczenie_zespolu_w_karcie_poprzedniej_osoby_nie_usuwa_czlonkostwa_osoby_zalogowanej_teraz(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela
+):
+    page = zalogowana_strona
+    email, _ = dane_wlasciciela
+    (zespol,) = _zespoly_sesji(czysta_baza, email)
+    druga_osoba, haslo = _osoba_w_zespole(czysta_baza, zespol)
+    page.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
+    opusc = page.get_by_role("region", name="Zespół", exact=True).get_by_role(
+        "button", name="Opuść zespół", exact=True)
+    expect(opusc).to_be_visible(timeout=LIMIT_MS)
+    _wstrzymaj_odpytywanie(page)
+    _druga_karta_loguje(page, adres_kokpitu, druga_osoba, haslo)
+    zadania: list[str] = []
+    page.on("request", lambda z: zadania.append(z.url) if z.url.endswith("/api/zespol/opusc") else None)
+
+    page.once("dialog", lambda okno: okno.accept())
+    with page.expect_navigation(timeout=LIMIT_MS):
+        opusc.click(timeout=LIMIT_MS)
+
+    assert _rola(czysta_baza, druga_osoba, zespol) == RolaWZespole.member
+    assert len(zadania) == 1, f"zapis wyslany raz i nieponowiony: {zadania}"
+    expect(page.get_by_text(druga_osoba)).to_be_visible(timeout=LIMIT_MS)
+    expect(page).to_have_url(f"{adres_kokpitu}/", timeout=LIMIT_MS)
+
+
+def test_zapis_udaje_sie_po_jednym_ponowieniu_gdy_ta_sama_osoba_otworzyla_kokpit_w_drugiej_karcie(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela
+):
+    page = zalogowana_strona
+    email, _ = dane_wlasciciela
+    (zespol,) = _zespoly_sesji(czysta_baza, email)
+    adresat = f"gosc-{uuid.uuid4().hex[:10]}@example.com"
+    page.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
+    sekcja = page.get_by_role("region", name="Zespół", exact=True)
+    formularz = sekcja.get_by_role("form", name="Zaproś do zespołu", exact=True)
+    formularz.get_by_label("E-mail").fill(adresat, timeout=LIMIT_MS)
+    druga = page.context.new_page()
+    druga.goto(adres_kokpitu)   # "ja" drugiej karty obraca token CSRF
+    expect(druga.get_by_role("button", name="Uruchom", exact=True)).to_be_visible(timeout=LIMIT_MS)
+    statusy: list[int] = []
+    page.on("response", lambda o: statusy.append(o.status)
+            if o.request.method == "POST" and o.url.endswith("/api/zespol/zaproszenia") else None)
+
+    formularz.get_by_role("button", name="Zaproś", exact=True).click(timeout=LIMIT_MS)
+
+    expect(sekcja.get_by_label("Link zaproszenia")).to_be_visible(timeout=LIMIT_MS)
+
+    async def zaproszone(maker):
+        async with maker() as s:
+            return (await s.execute(select(Zaproszenie.email).where(
+                Zaproszenie.tenant_id == zespol))).scalars().all()
+
+    assert _w_bazie(czysta_baza, zaproszone) == [adresat]
+    assert len(statusy) == 2 and statusy[0] == 403 and statusy[1] < 300, statusy
+
+
+def test_wyloguj_w_karcie_poprzedniej_osoby_nie_konczy_sesji_osoby_bez_czlonkostwa(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela
+):
+    page = zalogowana_strona
+    email, _ = dane_wlasciciela
+    (zespol,) = _zespoly_sesji(czysta_baza, email)
+    druga_osoba, haslo = _osoba_w_zespole(czysta_baza, zespol)
+    _wstrzymaj_odpytywanie(page)
+    _druga_karta_loguje(page, adres_kokpitu, druga_osoba, haslo)
+
+    async def odbierz_czlonkostwo(maker):
+        async with maker() as s:
+            await s.execute(delete(Membership).where(
+                Membership.tenant_id == zespol,
+                Membership.user_id == await _uzytkownik(s, druga_osoba)))
+            await s.commit()
+
+    async def uniewaznienia(maker):
+        async with maker() as s:
+            return (await s.execute(select(Sesja.uniewazniona_at).where(
+                Sesja.user_id == await _uzytkownik(s, druga_osoba)))).scalars().all()
+
+    _w_bazie(czysta_baza, odbierz_czlonkostwo)
+
+    page.get_by_role("button", name="Wyloguj", exact=True).click(timeout=LIMIT_MS)
+
+    # ekran logowania pojawia sie z poprawka i bez niej, wiec rozstrzyga asercja na sesji
+    expect(page.get_by_role("button", name="Zaloguj", exact=True)).to_be_visible(timeout=LIMIT_MS)
+    assert _w_bazie(czysta_baza, uniewaznienia) == [None], "sesja drugiej osoby zakonczona"
+    expect(page.get_by_text("Twoje konto nie należy do żadnego zespołu.")).to_be_visible(
+        timeout=LIMIT_MS)
+
+
+def test_zapis_niezapisanych_zmian_w_karcie_poprzedniej_osoby_nie_wykonuje_sie_i_widac_ostrzezenie(
+    adres_kokpitu, token_runnera, czysta_baza, dane_wlasciciela, tmp_path, request
+):
+    import test_builder as tb   # w funkcji: test_builder importuje ten modul
+
+    repo = tb._repozytorium(tmp_path / "projekt", "start")
+    for skill in ("zbieracz", "planista"):
+        tb._zapisz_skill(repo, skill)
+    tb._zasiej_projekt(repo, tb.NAZWA_PROJEKTU)
+    with tb._runner(adres_kokpitu, token_runnera, tmp_path / "runner", [repo]):
+        page = request.getfixturevalue("zalogowana_strona")
+        page.set_viewport_size({"width": 1600, "height": 1000})
+        with page.expect_response("**/api/katalog/odswiez", timeout=LIMIT_MS) as odswiezenie:
+            page.get_by_role("region", name="Definicje").get_by_role(
+                "button", name="Odśwież", exact=True).click(timeout=LIMIT_MS)
+        assert odswiezenie.value.status == 200, odswiezenie.value.text()
+        email, _ = dane_wlasciciela
+        (zespol,) = _zespoly_sesji(czysta_baza, email)
+        druga_osoba, haslo = _osoba_w_zespole(czysta_baza, zespol)
+        builder = SimpleNamespace(page=page, adres=adres_kokpitu, repo=repo)
+        plik = tb._para(builder, "pierwszy")
+        przed = plik.read_bytes()
+        tb._otworz_pare(builder, "pierwszy")
+        tb._zmien_niezapisana_i_poczekaj(page)
+        _wstrzymaj_odpytywanie(page)
+        _druga_karta_loguje(page, adres_kokpitu, druga_osoba, haslo)
+        zapisy: list[str] = []
+        page.on("request", lambda z: zapisy.append(z.url)
+                if z.method == "PUT" and "/structure" in z.url else None)
+        ostrzezenie = page.get_by_role("alert").filter(
+            has=page.get_by_role("button", name=re.compile("Przeładuj")))
+
+        tb._przycisk_zapisz(page).click(timeout=LIMIT_MS)
+
+        expect(ostrzezenie.or_(page.get_by_text("Zapisano", exact=True)).first).to_be_visible(
+            timeout=LIMIT_MS)
+        assert plik.read_bytes() == przed, "zapis wykonal sie jako druga osoba"
+        expect(ostrzezenie).to_be_visible(timeout=LIMIT_MS)
+        expect(page.get_by_test_id("wezel-plan")).to_contain_text("×3")
+        assert len(zapisy) == 1, f"zapis ponowiony: {zapisy}"
+        # drugi klik pod ostrzezeniem: karta nie moze zostac z tokenem drugiej osoby
+        expect(tb._przycisk_zapisz(page)).to_be_enabled(timeout=LIMIT_MS)
+        tb._zapisz_z_odpowiedzia(page)   # odpowiedz = zapis, gdyby przeszedl, juz jest w pliku
+        assert len(zapisy) == 2, f"drugi zapis nie wyszedl albo byl ponowiony: {zapisy}"
+        assert plik.read_bytes() == przed, "drugi zapis wykonal sie jako druga osoba"
+        expect(ostrzezenie).to_be_visible(timeout=LIMIT_MS)

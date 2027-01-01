@@ -370,16 +370,66 @@ async def test_sesja_wygasa_po_tylu_dniach_ile_wskazuja_ustawienia(maker, monkey
     assert przed + timedelta(days=2) <= wygasa <= po + timedelta(days=2)
 
 
-async def test_uzytkownik_bez_zespolu_nie_dostaje_sesji(maker):
+async def _konto_bez_zespolu(maker, email=JAN) -> User:
     async with maker() as s:
-        u = User(email=JAN, haslo_skrot="x")
+        u = User(email=email, haslo_skrot="x")
         s.add(u)
         await s.commit()
+        return u
+
+
+async def _zespol_bez_czlonkow(maker) -> str:
+    async with maker() as s:
+        t = Tenant(name="Dawny zespol")
+        s.add(t)
+        await s.commit()
+        return t.id
+
+
+async def _dawna_sesja(maker, user_id: str, tenant_id: str, dni_temu: int) -> None:
+    """Wygasla sesja sprzed `dni_temu` dni (ujemne: z przyszlosci) w podanym zespole."""
+    kiedy = _teraz() - timedelta(days=dni_temu)
+    async with maker() as s:
+        s.add(Sesja(skrot=_sha(f"{user_id}/{tenant_id}/{dni_temu}"), user_id=user_id,
+                    tenant_id=tenant_id, csrf_skrot=_sha("csrf"), created_at=kiedy,
+                    wygasa_at=_teraz() - timedelta(minutes=1)))
+        await s.commit()
+
+
+async def test_konto_bez_zespolu_i_bez_dawnej_sesji_nie_dostaje_sesji(maker):
+    await _uzytkownik_z_sesja(maker, email=EWA)  # cudza sesja niczego nie daje
+    u = await _konto_bez_zespolu(maker)
     async with maker() as s:
         with pytest.raises(StanNiemozliwy) as e:
             await sesje.utworz(s, u)
     assert str(e.value) == "użytkownik nie należy do żadnego zespołu"
-    assert await _wiersze(maker, Sesja) == []
+    assert [w for w in await _wiersze(maker, Sesja) if w.user_id == u.id] == []
+
+
+async def test_aktualne_czlonkostwo_wygrywa_z_nowsza_sesja_w_innym_zespole(maker):
+    user = await _rejestruj(maker)
+    [aktualny] = [m.tenant_id for m in await _wiersze(maker, Membership)]
+    dawny = await _zespol_bez_czlonkow(maker)
+    await _dawna_sesja(maker, user.id, dawny, dni_temu=-1)
+
+    ident, _ = await _nowa_sesja(maker, user)
+
+    assert (await _sesja_w_bazie(maker, ident)).tenant_id == aktualny
+
+
+async def test_konto_bez_zespolu_loguje_sie_w_zespole_swojej_najnowszej_sesji(maker):
+    u = await _konto_bez_zespolu(maker)
+    starszy, nowszy = await _zespol_bez_czlonkow(maker), await _zespol_bez_czlonkow(maker)
+    # najnowsza w srodku: ani pierwszy, ani ostatni wstawiony wiersz nie daje dobrej odpowiedzi
+    await _dawna_sesja(maker, u.id, starszy, dni_temu=20)
+    await _dawna_sesja(maker, u.id, nowszy, dni_temu=10)
+    await _dawna_sesja(maker, u.id, starszy, dni_temu=30)
+    ewa = await _rejestruj(maker, email=EWA)
+    await _nowa_sesja(maker, ewa)  # jeszcze nowsza, ale cudza
+
+    ident, _ = await _nowa_sesja(maker, u)
+
+    assert (await _sesja_w_bazie(maker, ident)).tenant_id == nowszy
 
 
 # --- sesje: rozstrzyganie --------------------------------------------------------------------

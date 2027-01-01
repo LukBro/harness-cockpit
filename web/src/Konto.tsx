@@ -29,6 +29,14 @@ export function ustawZespol(id: string | null) {
   zespolKarty = id;
 }
 
+// Osoba, ktora ta karta pokazuje (e-mail). Jak zespolKarty: ciasteczko jest wspolne, wiec druga karta
+// moze zalogowac kogos innego, a tokenu tej osoby ta karta nie bierze.
+let osobaKarty: string | null = null;
+
+export function ustawOsobe(email: string | null) {
+  osobaKarty = email;
+}
+
 export function ustawPowrotDoLogowania(cb: () => void) {
   poWylogowaniu = cb;
 }
@@ -53,12 +61,22 @@ function brakCzlonkostwa(e: unknown): boolean {
   return e instanceof Error && e.message === "ja: 403";
 }
 
-// false = sesja wygasla albo nie ma skad wziac tokenu.
+function innaOsoba(ja: Ja): boolean {
+  return osobaKarty !== null && ja.email !== osobaKarty;
+}
+
+// false = sesja wygasla, zalogowany jest ktos inny albo nie ma skad wziac tokenu.
 async function odnowToken(): Promise<boolean> {
   try {
-    return (await odswiezSesje()) !== null;
+    const ja = await odswiezSesje();
+    return ja !== null && !innaOsoba(ja);
   } catch (e) {
     if (!brakCzlonkostwa(e)) throw e;
+  }
+  // 403 nie mowi, czyja to sesja: karta z pokazana osoba nie bierze tokenu w ciemno.
+  if (osobaKarty !== null) {
+    poZmianieZespolu();
+    return false;
   }
   // Bez czlonkostwa "ja" nie da tokenu, a wylogowanie i przyjecie zaproszenia maja dzialac.
   const r = await fetch("/api/zespoly/token");
@@ -79,7 +97,9 @@ export function odswiezSesje(): Promise<Ja | null> {
     }
     if (!r.ok) throw new Error(`ja: ${r.status}`);
     const ja: Ja = await r.json();
-    tokenCsrf = ja.csrf;
+    // ja, nie null: null znaczy "sesja wygasla", a ta zyje, tylko nalezy do kogos innego.
+    if (innaOsoba(ja)) poZmianieZespolu();
+    else tokenCsrf = ja.csrf;
     return ja;
   })();
   odswiezanie = p;
