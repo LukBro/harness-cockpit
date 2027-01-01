@@ -10,10 +10,10 @@ KONTRAKT UI (adres `/projekty`; kazda czesc to `<section aria-label=...>`, czyli
 Powloka bez zmian: jeden naglowek h1 "Projekty", jeden combobox "Projekt" (belka), zadnego
 widocznego przycisku o nazwie dokladnie "Uruchom". Widok projektu dotyczy projektu wybranego w
 belce (`projektId`); po zmianie projektu caly widok zaczyna od zera, a spozniona odpowiedz
-poprzedniego niczego nie pokazuje. Sekcja sama pobiera liste projektow (belka sie nie odswieza).
+poprzedniego niczego nie pokazuje. Sekcja sama pobiera liste projektow, belka po podlaczeniu tez.
 Otwarcie sekcji wysyla tylko GET: nigdy gotowosci, sprawdzenia ani diagnostyki.
-Czesci 1-3 sa zawsze, czesci 4-8 tylko przy wybranym projekcie. Nowo podlaczonego projektu
-sekcja NIE wybiera sama (belka zna go dopiero po przeladowaniu).
+Czesci 1-3 sa zawsze, czesci 4-8 tylko przy wybranym projekcie. Po podlaczeniu belka wybiera
+projekt sama tylko wtedy, gdy jest jedyny i zaden nie byl wybrany.
 Komunikaty bledow API (`detail`) pokazujemy doslownie, w elemencie role=alert, w tej czesci,
 ktorej dotyczyla akcja.
 
@@ -285,7 +285,12 @@ def test_podlaczenie_repozytorium_otwiera_okno_na_maszynie_runnera_bez_pola_na_s
         expect(wpis).to_have_count(1)
         for fragment in ("sklep", str(repo), "node, python"):
             expect(wpis).to_contain_text(fragment)
-        _bez_pola_na_sciezke(page)
+        # jedyny projekt powloka wybiera sama: pola komend sa zamierzone, czekamy na nie i nie ma innych
+        komendy = _region(page, "Capabilities").get_by_role("textbox", name=re.compile("^Komenda "))
+        expect(komendy.first).to_be_visible(timeout=LIMIT_MS)
+        expect(page.get_by_test_id("tresc").get_by_role("textbox")).to_have_count(komendy.count())
+        expect(obszar.locator("input, textarea, [contenteditable]")).to_have_count(0)
+        expect(page.get_by_role("dialog")).to_have_count(0)
         assert len(_wywolania_okna(atrapy)) == 1
         assert "--directory" in _wywolania_okna(atrapy)[0]
     assert _projekty_w_bazie() == [(_id_runnerow()[0], str(repo), "sklep")]
