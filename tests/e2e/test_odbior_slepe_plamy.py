@@ -32,10 +32,11 @@ runner_odbioru = odbior_e2e.runner_odbioru
 pytestmark = [pytest.mark.e2e, pytest.mark.baza]
 
 OGRANICZENIE = (
-    "Rekonstrukcja obejmuje tylko zapisy narzędziami Write, Edit, MultiEdit i NotebookEdit. "
-    "Zmiany przez Bash, w runach sprzed śledzenia zapisów i ze ścieżką dłuższą niż 500 znaków "
-    "pojawią się jako „poza śladem narzędzi”. Kolizji między wariantami jednego kroku nie "
-    "wykrywamy.")
+    "Oznaczenie „poza śladem narzędzi” dotyczy plików z diffu, których żadne narzędzie zapisu "
+    "(Write, Edit, MultiEdit, NotebookEdit) nie zapisało: po zmianie przez Bash, w runie sprzed "
+    "śledzenia zapisów albo przy ścieżce dłuższej niż 500 znaków. Nie wykrywamy: zmian przez "
+    "Bash w pliku zapisanym także narzędziem, kolizji z udziałem zmian przez Bash, zmian przez "
+    "Bash w plikach ignorowanych przez .gitignore ani kolizji między wariantami jednego kroku.")
 
 
 def _zdarzenie(adres: str, token: str, run_id: str, kind: str, krok: str, **pola) -> None:

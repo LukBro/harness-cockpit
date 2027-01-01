@@ -1,7 +1,9 @@
 """Slad zapisow narzedzi obok `git diff` przy odbiorze runu (HAR-266). Tylko odczyt.
 
 Zapis to wylacznie zdarzenie `hook:PostToolUse` ze sciezka (udany Write/Edit/MultiEdit/
-NotebookEdit). Zmiany przez Bash nie zostawiaja sladu i wychodza jako `poza_sladem`.
+NotebookEdit). `poza_sladem` to pliki z diffu, ktorych zadne z tych narzedzi nie zapisalo.
+Nie wykrywamy: zmian przez Bash w pliku zapisanym tez narzedziem, kolizji z udzialem zmian
+przez Bash oraz zmian przez Bash w plikach ignorowanych przez .gitignore.
 Kolizja ostrzega, niczego nie blokuje.
 """
 from __future__ import annotations
