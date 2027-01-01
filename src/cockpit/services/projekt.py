@@ -9,14 +9,17 @@ a ich tresci nie wpisujemy do komunikatow (moga zawierac sekret). Tylko ruamel.y
 from __future__ import annotations
 
 import io
+from collections.abc import Iterator, Mapping, Set
 from dataclasses import dataclass
+from functools import partial
+from itertools import count
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
-from ruamel.yaml.constructor import DuplicateKeyError
+from ruamel.yaml.constructor import DuplicateKeyError, RoundTripConstructor
 from ruamel.yaml.error import YAMLError
 
 from cockpit.services.errors import BladDziedziny
@@ -35,6 +38,12 @@ BLAD_POLA = "blad_pola"
 BLEDNA_CAPABILITY = "bledna_capability"
 
 _ZA_GLEBOKO = "niepoprawny YAML: zbyt gleboko zagniezdzona struktura"
+_NIE_DA_SIE_ZAPISAC = "nie da sie zapisac pliku projektu: zmien go recznie"
+# odwolania `*kotwica` rozwijaja sie wykladniczo; limit jest daleko ponad limitem rekursji,
+# wiec plik odwolujacy sie do siebie nadal jest "za gleboki"
+_LIMIT_ELEMENTOW = 100_000
+# klucz bedacy lista albo mapa: `str()` rozwinalby w nim wszystkie odwolania
+_KLUCZE_ZLOZONE = (tuple, Mapping)
 # co ruamel rzuca poza YAMLError przy wartosciach, ktorych nie umie zbudowac albo zapisac
 _BLEDY_WARTOSCI = (ValueError, TypeError, OverflowError, KeyError, AttributeError, IndexError, AssertionError)
 
@@ -50,17 +59,68 @@ class Projekt(BaseModel):
     capabilities: dict[str, str] = {}
 
 
+def _dodaj_referenta(referenci: list[Any], cm: Any) -> None:
+    # powtorka (`<<: [*a, *a]`) przychodzi w jednym scaleniu, wiec wystarczy ostatni; skan calosci jest O(n^2)
+    if not referenci or referenci[-1] is not cm:
+        referenci.append(cm)
+
+
+class _Konstruktor(RoundTripConstructor):
+    """ruamel sklada komunikat o powtorzonym kluczu przez `str()` klucza i obu wartosci,
+    co rozwija wszystkie odwolania (HAR-286); tu zglaszamy tylko miejsce w pliku."""
+
+    def flatten_mapping(self, node: Any) -> Any:
+        # `add_referent` z ruamel szuka mapy po tresci, co przy `<<` rosnie wykladniczo (HAR-286)
+        scalane = super().flatten_mapping(node)
+        for mapa in scalane:
+            if isinstance(mapa, CommentedMap):
+                mapa.add_referent = partial(_dodaj_referenta, mapa._ref)
+        return scalane
+
+    def check_mapping_key(self, node: Any, key_node: Any, mapping: Any, key: Any, value: Any) -> bool:
+        # haszowanie klucza zlozonego z zagniezdzona kolekcja rosnie wykladniczo (HAR-286)
+        if isinstance(key, _KLUCZE_ZLOZONE):
+            elementy = (e for para in key.items() for e in para) if isinstance(key, Mapping) else key
+            if any(isinstance(e, (tuple, list, Mapping, Set)) for e in elementy):
+                raise ValueError("klucz zlozony z kolekcja")
+        if key in mapping:
+            raise DuplicateKeyError(problem_mark=key_node.start_mark)
+        return True
+
+    def check_set_key(self, node: Any, key_node: Any, setting: Any, key: Any) -> None:
+        if key in setting:
+            raise DuplicateKeyError(problem_mark=key_node.start_mark)
+
+
+def _yaml() -> YAML:
+    """Jedyny parser project.yaml."""
+    y = YAML()
+    y.Constructor = _Konstruktor
+    return y
+
+
 def _lokalizacja(exc: YAMLError) -> str:
     znacznik = getattr(exc, "problem_mark", None)
     return f" (linia {znacznik.line + 1})" if znacznik is not None else ""
 
 
-def _zwykle(wartosc: Any) -> Any:
-    """Zamienia mapy i listy ruamel na zwykle `dict` i `list` (klucze jako napisy)."""
+def _nazwa(klucz: Any) -> str:
+    if isinstance(klucz, _KLUCZE_ZLOZONE):
+        raise ValueError("klucz zlozony")
+    return str(klucz)
+
+
+def _zwykle(wartosc: Any, licznik: Iterator[int] | None = None) -> Any:
+    """Zamienia mapy i listy ruamel na zwykle `dict` i `list` (klucze jako napisy).
+
+    Licznik jest jeden na cale rozwiniecie; po przekroczeniu limitu to ValueError."""
+    licznik = licznik or count(1)
+    if next(licznik) > _LIMIT_ELEMENTOW:
+        raise ValueError("za duzo elementow po rozwinieciu odwolan")
     if isinstance(wartosc, dict):
-        return {str(k): _zwykle(v) for k, v in wartosc.items()}
+        return {_nazwa(k): _zwykle(v, licznik) for k, v in wartosc.items()}
     if isinstance(wartosc, list):
-        return [_zwykle(v) for v in wartosc]
+        return [_zwykle(v, licznik) for v in wartosc]
     return wartosc
 
 
@@ -71,7 +131,8 @@ def _wczytaj_yaml(y: YAML, tekst: str) -> Any:
         raise ValueError from exc
 
 
-def _zbuduj(mapa: CommentedMap) -> tuple[Projekt, list[Problem]]:
+def _zbuduj(mapa: CommentedMap, *, z_tickets: bool = True) -> tuple[Projekt, list[Problem]]:
+    """`z_tickets=False` nie rozwija sekcji `tickets`: komendy od niej nie zaleza."""
     problemy: list[Problem] = []
 
     stack_surowy = mapa.get("stack", [])
@@ -81,19 +142,21 @@ def _zbuduj(mapa: CommentedMap) -> tuple[Projekt, list[Problem]]:
     else:
         problemy.append(Problem("stack", BLAD_POLA, "stack musi byc lista napisow"))
 
-    tickets_surowe = mapa.get("tickets")
     tickets = None
-    if isinstance(tickets_surowe, CommentedMap):
-        tickets = _zwykle(tickets_surowe)
-    elif "tickets" in mapa:
-        problemy.append(Problem("tickets", BLAD_POLA, "tickets musi byc mapa"))
+    if z_tickets:
+        tickets_surowe = mapa.get("tickets")
+        if isinstance(tickets_surowe, CommentedMap):
+            tickets = _zwykle(tickets_surowe)
+        elif "tickets" in mapa:
+            problemy.append(Problem("tickets", BLAD_POLA, "tickets musi byc mapa"))
 
     capabilities_surowe = mapa.get("capabilities")
     capabilities: dict[str, str] = {}
     if isinstance(capabilities_surowe, CommentedMap):
         for nazwa, komenda in capabilities_surowe.items():
             if not isinstance(nazwa, str):
-                problemy.append(Problem(str(nazwa), BLEDNA_CAPABILITY, "nazwa capability musi byc napisem"))
+                opis = "capabilities" if isinstance(nazwa, _KLUCZE_ZLOZONE) else str(nazwa)
+                problemy.append(Problem(opis, BLEDNA_CAPABILITY, "nazwa capability musi byc napisem"))
             elif not isinstance(komenda, str) or not komenda.strip():
                 opis = "pusta" if isinstance(komenda, str) else f"typu {type(komenda).__name__}"
                 # samotny surogat w nazwie wywrocilby kodowanie odpowiedzi JSON
@@ -121,7 +184,7 @@ def wczytaj_projekt(repo: Path) -> tuple[Projekt | None, list[Problem]]:
         return None, [Problem(None, BLAD_ODCZYTU, f"nie mozna odczytac pliku projektu: {exc}")]
 
     try:
-        mapa = _wczytaj_yaml(YAML(), tekst)
+        mapa = _wczytaj_yaml(_yaml(), tekst)
         if not isinstance(mapa, CommentedMap):
             return None, [Problem(None, NIE_MAPA, "project.yaml musi byc mapa")]
         return _zbuduj(mapa)
@@ -138,7 +201,7 @@ def wczytaj_projekt(repo: Path) -> tuple[Projekt | None, list[Problem]]:
 
 def _yaml_zapisu() -> YAML:
     """Round-trip jak `skills._yaml()`, z szerokoscia, przy ktorej dluga komenda zostaje w jednej linii."""
-    y = YAML()
+    y = _yaml()
     y.preserve_quotes = True
     y.indent(sequence=4, offset=2)
     y.width = 4096
@@ -173,9 +236,7 @@ def _sekcja_capabilities(mapa: CommentedMap) -> CommentedMap:
 
 def _poprawne_capabilities(mapa: CommentedMap) -> dict[str, str]:
     try:
-        return _zbuduj(mapa)[0].capabilities
-    except RecursionError:
-        raise BlednyProjekt(_ZA_GLEBOKO) from None
+        return _zbuduj(mapa, z_tickets=False)[0].capabilities
     except ValueError:
         # samotny surogat (pydantic ValidationError) i limit cyfr przy str() ogromnego klucza
         raise BlednyProjekt("niepoprawny YAML: niepoprawna wartosc") from None
@@ -214,8 +275,15 @@ def zmien_capabilities(tekst: str, zmiany: dict[str, str | None]) -> tuple[str, 
     except (YAMLError, *_BLEDY_WARTOSCI):
         # ruamel wczytuje, ale nie umie zapisac (np. `+0.e1`, `-0e3`) albo usunac klucza
         # wspoldzielonego przez `<<: *kotwica` (KeyError)
-        raise BlednyProjekt("nie da sie zapisac pliku projektu: zmien go recznie") from None
-    return wyjscie.getvalue(), po_zmianie
+        raise BlednyProjekt(_NIE_DA_SIE_ZAPISAC) from None
+    nowy = wyjscie.getvalue()
+    usuwane = [nazwa for nazwa, komenda in zmiany.items() if not komenda]
+    if usuwane:
+        # komenda ze scalenia `<<` wraca po zapisie; surowa sekcja, bo bledny wpis tez sie liczy
+        po_zapisie = _sekcja_capabilities(_wczytaj_mape(_yaml_zapisu(), nowy))
+        if any(nazwa in po_zapisie for nazwa in usuwane):
+            raise BlednyProjekt(_NIE_DA_SIE_ZAPISAC)
+    return nowy, po_zmianie
 
 
 @dataclass(frozen=True)

@@ -1,14 +1,17 @@
 // Ekran /projekty (HAR-194). Kontrakt nazw: tests/e2e/test_sekcja_projekty.py.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { pobierzJson } from "./api";
 import type { CapabilitiesProjektu, ListaSkilli, NowyProjekt, Projekt, ProsbaOWyborKatalogu, RunnerZespolu, WarunekGotowosci, WyborKatalogu } from "./api";
 import { GotowoscProjektu } from "./projekty/Gotowosc";
 import { Integracje } from "./projekty/Integracje";
 import { TabelaCapability } from "./projekty/TabelaCapability";
+import type { Adres } from "./powloka/Nawigacja";
+import { przeszkoda } from "./stany-puste";
 import { Przycisk } from "./ui/Przycisk";
 import { RamkaOstrzezenia } from "./ui/RamkaOstrzezenia";
 import { StanBledu } from "./ui/StanBledu";
 import { StanNiedostepny } from "./ui/StanNiedostepny";
+import { StanPusty } from "./ui/StanPusty";
 
 const ODSWIEZANIE_RUNNEROW_MS = 5000;
 const NIEZNANE_SKILLE = "Nie wiadomo, które skille zostaną pominięte";
@@ -62,8 +65,28 @@ function Sekcja({ nazwa, children }: { nazwa: string; children: ReactNode }) {
   );
 }
 
-export function Projekty({ projektId }: { projektId: string }) {
+export function Projekty({
+  projektId,
+  runnery,
+  idz,
+  naPodlaczeniu,
+}: {
+  projektId: string;
+  runnery: RunnerZespolu[] | null;
+  idz: (a: Adres) => void;
+  naPodlaczeniu: () => void;
+}) {
   const lista = useZapytanie<Projekt[]>("/api/projects", Array.isArray);
+  const podlaczanie = useRef<HTMLDivElement>(null);
+  const stoi = lista.dane === null ? undefined : przeszkoda(runnery, lista.dane);
+  // Brak runnera pokazujemy zawsze; pozostale tylko zamiast pustej listy.
+  const stanPusty = stoi && (stoi === "brak-runnera" || lista.dane?.length === 0) ? stoi : null;
+  // "Wybierz katalog" prowadzi na ten ekran: pokazujemy sekcje podlaczania.
+  const akcja = (cel: Adres) => {
+    if (cel !== "/projekty") return idz(cel);
+    podlaczanie.current?.scrollIntoView({ block: "start" });
+    podlaczanie.current?.querySelector<HTMLElement>("select, button:enabled")?.focus();
+  };
   return (
     <div className="flex max-w-[860px] flex-col gap-8 text-[14px]">
       <Sekcja nazwa="Lista projektów">
@@ -71,21 +94,36 @@ export function Projekty({ projektId }: { projektId: string }) {
           <StanBledu onPonow={lista.ponow}>Nie udało się pobrać projektów.</StanBledu>
         ) : lista.dane === null ? (
           <p className="m-0 text-muted">Ładowanie…</p>
-        ) : lista.dane.length === 0 ? (
-          <p className="m-0 text-muted">Nie ma jeszcze projektów.</p>
         ) : (
-          <ul className="m-0 flex list-none flex-col gap-2 p-0">
-            {lista.dane.map((p) => (
-              <li key={p.id} className="rounded-card border border-solid border-line bg-panel px-3 py-2.5">
-                <b>{p.name}</b>
-                <div className="font-mono text-[12px] text-muted">{p.path}</div>
-                <div className="text-[12px] text-muted">{p.stack.join(", ")}</div>
-              </li>
-            ))}
-          </ul>
+          <>
+            {stanPusty && <StanPusty id={stanPusty} runnery={runnery} naAkcje={akcja} />}
+            {lista.dane.length > 0 ? (
+              <ul className="m-0 flex list-none flex-col gap-2 p-0">
+                {lista.dane.map((p) => (
+                  <li key={p.id} className="rounded-card border border-solid border-line bg-panel px-3 py-2.5">
+                    <b>{p.name}</b>
+                    <div className="font-mono text-[12px] text-muted">{p.path}</div>
+                    <div className="text-[12px] text-muted">{p.stack.join(", ")}</div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              // Stan runnerow nieznany: nie wiemy, ktory stan pusty sie nalezy.
+              !stanPusty && <p className="m-0 text-muted">Nie ma jeszcze projektów.</p>
+            )}
+          </>
         )}
       </Sekcja>
-      <Podlaczanie naPodlaczeniu={lista.ponow} />
+      <div ref={podlaczanie}>
+        <Podlaczanie
+          naPodlaczeniu={() => {
+            // Pusta lista sprzed podlaczenia to juz "nie wiadomo".
+            lista.setDane((d) => (d?.length ? d : null));
+            lista.ponow();
+            naPodlaczeniu();
+          }}
+        />
+      </div>
       <section aria-label="Dostęp do powłoki">
         <RamkaOstrzezenia>Agent ma dostęp do powłoki na maszynie runnera: może uruchamiać komendy w podłączonym repozytorium.</RamkaOstrzezenia>
       </section>

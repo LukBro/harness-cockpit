@@ -35,12 +35,13 @@ from cockpit.services import (
     artefakty, decyzje, dostep, gotowosc_projektu, graf_runu, katalog, kroki, odbior,
     odbior_dowody, pliki_runnera, projekty, sesje, skille_api, tickety, workflowy_api,
 )
+from cockpit.services import powiadomienia as uslugi_powiadomien
 from cockpit.services import runs as uslugi
 from cockpit.services.dostep import Kontekst, Uprawnienie
 from cockpit.services.errors import BrakDostepu, NieZnaleziono
 from cockpit.settings import settings
 
-from . import bus, konta, runnery, ustawienia, zespol
+from . import bus, konta, powiadomienia, runnery, ustawienia, zespol
 from .bledy import zarejestruj_obsluge_bledow
 from .schematy import (
     Artefakt,
@@ -134,18 +135,31 @@ async def _petla_runnerow_offline() -> None:
             logger.exception("sprawdzanie runnerow offline nie powiodlo sie")
 
 
+async def _petla_poczty() -> None:
+    while True:
+        await asyncio.sleep(uslugi_powiadomien.INTERWAL_WYSYLKI_S)
+        try:
+            async with db_session.SessionLocal() as s:
+                await uslugi_powiadomien.wyslij_oczekujace(s)
+        except Exception:
+            logger.exception("wysylka powiadomien nie powiodla sie")   # jak petla wyzej
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    zadanie = asyncio.create_task(_petla_runnerow_offline())
+    zadania = [asyncio.create_task(_petla_runnerow_offline()),
+               asyncio.create_task(_petla_poczty())]
     try:
         yield
     finally:
-        zadanie.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await zadanie
+        for zadanie in zadania:
+            zadanie.cancel()
+        for zadanie in zadania:
+            with contextlib.suppress(asyncio.CancelledError):
+                await zadanie
 
 
-# Lifespan jest (petla runnerow offline, HAR-37), ale bez create_all:
+# Lifespan jest (petle: runnery offline HAR-37, poczta HAR-218), ale bez create_all:
 # schemat buduje `alembic upgrade head` (HAR-1).
 app = FastAPI(title="Harness Cockpit", version="0.1.0", lifespan=lifespan)
 zarejestruj_obsluge_bledow(app)
@@ -323,7 +337,7 @@ async def create_run(
     run = await uslugi.utworz_run(
         s, k.tenant_id, body.workflow, polaczone=bus.connected_runner_ids(),
         ticket_id=body.ticket_id, potwierdz_rownolegly=body.potwierdz_rownolegly,
-        project_id=body.project_id,
+        project_id=body.project_id, user_id=k.user_id,
     )
     if body.project_id is None:
         polecenie = {
@@ -1071,7 +1085,7 @@ async def uruchom_workflow(
     dostep.wymagaj(k, Uprawnienie.uruchamianie)   # przed zapytaniem: obserwator nie budzi runnera
     run_id = await workflowy_api.uruchom_workflow(
         s, k.tenant_id, project, name, bus.connected_runner_ids(), bus.zapytaj,
-        bus.send_to_runner)
+        bus.send_to_runner, user_id=k.user_id)
     return RunUtworzony(run_id=run_id)
 
 
@@ -1130,6 +1144,7 @@ app.include_router(konta.router)
 app.include_router(ustawienia.router)
 app.include_router(runnery.router)
 app.include_router(zespol.router)
+app.include_router(powiadomienia.router)
 
 # Na samym koncu: mount "/" po wszystkich trasach, wiec /api/* ma pierwszenstwo.
 zamontuj_front(app, STATIC)

@@ -78,9 +78,8 @@ BLEDY_ZNIKLY = "Walidacja nie zwraca już błędów. Odśwież listę."
 BEZ_TICKETU = "Podaj ticket, aby uruchomić wybrany workflow."
 ZAJETA_NAZWA = "plik o tej nazwie juz istnieje"
 BLAD_LISTY = "Nie udało się pobrać listy workflow"
-LISTA_PUSTA = "W tym projekcie nie ma workflow."
 LISTA_BEZ_PROJEKTU = "Wybierz projekt, aby zobaczyć workflow."
-LISTA_OFFLINE = "Runner jest offline: lista workflow jest niedostępna."
+PASEK_OFFLINE = "Runner offline — tryb tylko do odczytu"
 
 
 # --------------------------------------------------------------------------- pomocnicze
@@ -104,6 +103,19 @@ def _zapisz_workflow(repo: Path, nazwa: str, wzor: str = YAML_POPRAWNY) -> None:
 
 def _lista(page):
     return page.get_by_role("region", name="Lista workflow", exact=True)
+
+
+def _zero_workflow(page):
+    return _lista(page).locator('[data-testid="stan-pusty"][data-stan="zero-workflow"]')
+
+
+def _runner_przechodzi_offline(page, adres: str) -> None:
+    """Ta sama lista runnerow co z kokpitu, tylko offline; pusta lista to "brak runnera"."""
+    odpowiedz = page.context.request.get(f"{adres}/api/runners", timeout=LIMIT_MS)
+    assert odpowiedz.status == 200, odpowiedz.text()
+    runnery = [{**r, "online": False} for r in odpowiedz.json()]
+    assert runnery
+    page.route(RUNNERY, lambda r: r.fulfill(json=runnery))
 
 
 def _kafelek(page, nazwa: str):
@@ -466,7 +478,7 @@ def test_usuniecie_workflow_wymaga_potwierdzenia(kokpit):
     _akcja(page, "Usuń", WORKFLOW)
     _przycisk(_panel(page, tytul), "Usuń plik").click()
 
-    expect(_lista(page)).to_contain_text(LISTA_PUSTA, timeout=LIMIT_MS)
+    expect(_zero_workflow(page)).to_be_visible(timeout=LIMIT_MS)
     assert not plik.exists()
 
 
@@ -499,8 +511,8 @@ def test_import_jest_dostepny_tylko_z_wybranym_projektem_i_runnerem_online(kokpi
     _wybor_projektu(page).select_option(label=NAZWA_PROJEKTU)
     expect(przycisk).to_be_enabled(timeout=LIMIT_MS)
 
-    page.route(RUNNERY, lambda r: r.fulfill(json=[]))
-    expect(_lista(page)).to_contain_text(LISTA_OFFLINE, timeout=LIMIT_SONDY_MS)
+    _runner_przechodzi_offline(page, kokpit.adres)
+    expect(page.get_by_text(PASEK_OFFLINE)).to_be_visible(timeout=LIMIT_SONDY_MS)
     expect(przycisk).to_be_disabled()
 
 
@@ -617,15 +629,15 @@ def test_nieudane_pobranie_listy_workflow_to_blad_a_nie_pusta_lista(kokpit, awar
     page.reload()
 
     expect(_lista(page)).to_contain_text(BLAD_LISTY, timeout=LIMIT_MS)
-    expect(_lista(page)).not_to_contain_text(LISTA_PUSTA)
+    expect(_lista(page).get_by_test_id("stan-pusty")).to_have_count(0)
 
 
-def test_projekt_bez_plikow_workflow_ma_wlasny_komunikat(kokpit):
+def test_projekt_bez_plikow_workflow_proponuje_zaczac_od_szablonu(kokpit):
     page = kokpit.page
     (kokpit.repo / ".cockpit" / "workflows" / f"{WORKFLOW}.yaml").unlink()
     page.reload()
 
-    expect(_lista(page)).to_contain_text(LISTA_PUSTA, timeout=LIMIT_MS)
+    expect(_zero_workflow(page)).to_be_visible(timeout=LIMIT_MS)
 
 
 def test_bez_wybranego_projektu_lista_workflow_prosi_o_jego_wybor(kokpit):
@@ -634,16 +646,17 @@ def test_bez_wybranego_projektu_lista_workflow_prosi_o_jego_wybor(kokpit):
     page.reload()
 
     expect(_lista(page)).to_contain_text(LISTA_BEZ_PROJEKTU, timeout=LIMIT_MS)
-    expect(_lista(page)).not_to_contain_text(LISTA_PUSTA)
+    expect(_lista(page).get_by_test_id("stan-pusty")).to_have_count(0)
 
 
-def test_przy_runnerze_offline_lista_workflow_mowi_ze_jest_niedostepna(kokpit):
+def test_przy_runnerze_offline_lista_workflow_pokazuje_stan_runner_offline(kokpit):
     page = kokpit.page
-    page.route(RUNNERY, lambda r: r.fulfill(json=[]))
+    _runner_przechodzi_offline(page, kokpit.adres)
     page.reload()
 
-    expect(_lista(page)).to_contain_text(LISTA_OFFLINE, timeout=LIMIT_SONDY_MS)
-    expect(_lista(page)).not_to_contain_text(LISTA_PUSTA)
+    expect(_lista(page).locator('[data-testid="stan-pusty"][data-stan="runner-offline"]')
+           ).to_be_visible(timeout=LIMIT_SONDY_MS)
+    expect(_zero_workflow(page)).to_have_count(0)
 
 
 # ----------------------------------------------------------------------- Uruchom z kafelka
@@ -694,8 +707,8 @@ def test_gdy_wybrany_z_kafelka_workflow_przestal_byc_dostepny_nie_rusza_zaden_in
     # plik psuje sie po wyborze; powrot runnera kaze oknu pobrac liste od nowa,
     # a jedynym dostepnym zostaje inny workflow
     _zapisz_workflow(kokpit.repo, DRUGI, YAML_ZEPSUTY)
-    page.route(RUNNERY, lambda r: r.fulfill(json=[]))
-    expect(_lista(page)).to_contain_text(LISTA_OFFLINE, timeout=LIMIT_SONDY_MS)
+    _runner_przechodzi_offline(page, kokpit.adres)
+    expect(page.get_by_text(PASEK_OFFLINE)).to_be_visible(timeout=LIMIT_SONDY_MS)
     page.unroute(RUNNERY)
 
     # dowod, ze okno ma juz NOWA liste (offline tez nie ma listy, wiec sam komunikat to za malo)

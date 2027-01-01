@@ -10,16 +10,16 @@ KONTRAKT UI (adres `/projekty`; kazda czesc to `<section aria-label=...>`, czyli
 Powloka bez zmian: jeden naglowek h1 "Projekty", jeden combobox "Projekt" (belka), zadnego
 widocznego przycisku o nazwie dokladnie "Uruchom". Widok projektu dotyczy projektu wybranego w
 belce (`projektId`); po zmianie projektu caly widok zaczyna od zera, a spozniona odpowiedz
-poprzedniego niczego nie pokazuje. Sekcja sama pobiera liste projektow (belka sie nie odswieza).
+poprzedniego niczego nie pokazuje. Sekcja sama pobiera liste projektow, belka po podlaczeniu tez.
 Otwarcie sekcji wysyla tylko GET: nigdy gotowosci, sprawdzenia ani diagnostyki.
-Czesci 1-3 sa zawsze, czesci 4-8 tylko przy wybranym projekcie. Nowo podlaczonego projektu
-sekcja NIE wybiera sama (belka zna go dopiero po przeladowaniu).
+Czesci 1-3 sa zawsze, czesci 4-8 tylko przy wybranym projekcie. Po podlaczeniu belka wybiera
+projekt sama tylko wtedy, gdy jest jedyny i zaden nie byl wybrany.
 Komunikaty bledow API (`detail`) pokazujemy doslownie, w elemencie role=alert, w tej czesci,
 ktorej dotyczyla akcja.
 
 1. region "Lista projektów": jeden listitem na projekt z nazwa, sciezka i stosem (elementy stosu
-   jako tekst, np. "node, python"). Pusta lista: "Nie ma jeszcze projektów.". Nieudane pobranie:
-   "Nie udało się pobrać projektów." (nigdy komunikat o pustej liscie).
+   jako tekst, np. "node, python"). Pusta lista: stan pusty (test_stany_puste). Nieudane pobranie:
+   "Nie udało się pobrać projektów." (nigdy stan pusty).
 2. region "Podłączanie repozytorium" (dziala takze bez zadnego projektu): przycisk
    "Podłącz repozytorium"; ZADNEGO input, textarea ani contenteditable.
    - kilku runnerow online: combobox "Runner" (value opcji = id runnera, pierwsza opcja pusta);
@@ -268,7 +268,8 @@ def test_podlaczenie_repozytorium_otwiera_okno_na_maszynie_runnera_bez_pola_na_s
         (atrapy / "okno").write_text(str(repo))
         _otworz(page, adres_kokpitu)
         lista = _region(page, "Lista projektów")
-        expect(_tekst(lista, "Nie ma jeszcze projektów.")).to_be_visible(timeout=LIMIT_MS)
+        expect(lista.locator('[data-testid="stan-pusty"][data-stan="zero-projektow"]')).to_be_visible(
+            timeout=LIMIT_MS)
         wstrzymane = []
         page.route(WYBOR, lambda r: wstrzymane.append(r))
         with page.expect_request(WYBOR, timeout=LIMIT_MS):
@@ -284,7 +285,12 @@ def test_podlaczenie_repozytorium_otwiera_okno_na_maszynie_runnera_bez_pola_na_s
         expect(wpis).to_have_count(1)
         for fragment in ("sklep", str(repo), "node, python"):
             expect(wpis).to_contain_text(fragment)
-        _bez_pola_na_sciezke(page)
+        # jedyny projekt powloka wybiera sama: pola komend sa zamierzone, czekamy na nie i nie ma innych
+        komendy = _region(page, "Capabilities").get_by_role("textbox", name=re.compile("^Komenda "))
+        expect(komendy.first).to_be_visible(timeout=LIMIT_MS)
+        expect(page.get_by_test_id("tresc").get_by_role("textbox")).to_have_count(komendy.count())
+        expect(obszar.locator("input, textarea, [contenteditable]")).to_have_count(0)
+        expect(page.get_by_role("dialog")).to_have_count(0)
         assert len(_wywolania_okna(atrapy)) == 1
         assert "--directory" in _wywolania_okna(atrapy)[0]
     assert _projekty_w_bazie() == [(_id_runnerow()[0], str(repo), "sklep")]
@@ -379,7 +385,7 @@ def test_nieudane_pobranie_listy_projektow_nie_udaje_pustej_listy(zalogowana_str
 
     lista = _region(page, "Lista projektów")
     expect(lista.get_by_text("Nie udało się pobrać projektów.")).to_be_visible(timeout=LIMIT_MS)
-    expect(lista.get_by_text("Nie ma jeszcze projektów.")).to_have_count(0)
+    expect(lista.get_by_test_id("stan-pusty")).to_have_count(0)
 
 
 def test_bez_runnera_nie_da_sie_podlaczyc_a_nieznane_komendy_nie_wygladaja_jak_puste(

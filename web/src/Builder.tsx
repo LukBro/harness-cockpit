@@ -10,7 +10,7 @@ import {
   type OnNodesChange,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useState, type DragEvent, type FormEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useState, type DragEvent, type RefObject } from "react";
 import type {
   CapabilitiesProjektu,
   KrokStruktury,
@@ -19,14 +19,19 @@ import type {
   Pozycja,
   SkillNaLiscie,
   StrukturaWorkflowu,
-  WorkflowNaLiscie,
+  RunnerZespolu,
 } from "./api";
 import { Paleta, TYP_PRZECIAGANIA } from "./builder/Paleta";
 import { PanelWlasciwosci } from "./builder/PanelWlasciwosci";
 import { BRAK_POLACZENIA, brakujaceArtefakty, NIECZYTELNA_ODPOWIEDZ, przodkowie, szczegolBledu, useWalidacja, zamykaCykl, type Dokument } from "./builder/walidacja";
 import { WezelKroku, type Wezel } from "./builder/WezelKroku";
 import { fetchZSesja } from "./Konto";
+import { NowyWorkflow } from "./NowyWorkflow";
+import type { Adres } from "./powloka/Nawigacja";
+import type { StanProjektu } from "./powloka/Projekt";
+import { krokBezProjektu } from "./stany-puste";
 import { Przycisk } from "./ui/Przycisk";
+import { StanPusty } from "./ui/StanPusty";
 
 // Stala tresc odmowy odczytu brakujacego pliku (KOMUNIKAT_BRAK_PLIKU w services/projekty.py).
 const BRAK_PLIKU = "sciezka nie istnieje";
@@ -95,7 +100,13 @@ export function Builder({
   offline,
   nazwa,
   otworz,
+  runnery,
+  projekty,
+  idz,
 }: {
+  runnery: RunnerZespolu[] | null;
+  projekty: StanProjektu["projekty"];
+  idz: (a: Adres) => void;
   widoczny: boolean;
   katalog: number;
   // Dla App: kafelek otwierajacy inny workflow pyta przed porzuceniem zmian.
@@ -108,8 +119,13 @@ export function Builder({
 }) {
   // Anuluj = ponowne wczytanie: nowy klucz montuje edytor od zera.
   const [proba, setProba] = useState(0);
-  if (projektId === "") return <p className="text-muted">Wybierz projekt, aby otworzyć Builder.</p>;
-  if (nazwa === null) return <WyborWorkflow projektId={projektId} offline={offline} otworz={otworz} />;
+  if (projektId === "") {
+    // Ukryty Builder nie renderuje stanow pustych.
+    const krok = widoczny ? krokBezProjektu(runnery, projekty) : null;
+    if (krok) return <StanPusty id={krok} runnery={runnery} naAkcje={idz} />;
+    return <p className="text-muted">Wybierz projekt, aby otworzyć Builder.</p>;
+  }
+  if (nazwa === null) return <NowyWorkflow projektId={projektId} projekty={projekty} offline={offline} otworz={otworz} />;
   return (
     <Wczytanie
       key={`${nazwa}:${proba}`}
@@ -123,76 +139,6 @@ export function Builder({
       odNowa={() => setProba((p) => p + 1)}
       zamknij={() => otworz(null)}
     />
-  );
-}
-
-function WyborWorkflow({ projektId, offline, otworz }: { projektId: string; offline: boolean; otworz: (n: string) => void }) {
-  const [lista, setLista] = useState<WorkflowNaLiscie[] | "ladowanie" | { blad: string }>("ladowanie");
-  const [wpisana, setWpisana] = useState("");
-
-  useEffect(() => {
-    if (offline) return;
-    let anulowano = false;
-    setLista("ladowanie");
-    (async () => {
-      let wynik: WorkflowNaLiscie[] | { blad: string };
-      let powod = BRAK_POLACZENIA;
-      try {
-        const r = await fetchZSesja(`/api/workflows?project=${encodeURIComponent(projektId)}`);
-        powod = NIECZYTELNA_ODPOWIEDZ;
-        wynik = r.ok ? await r.json() : { blad: await szczegolBledu(r) };
-      } catch {
-        wynik = { blad: powod };
-      }
-      if (!anulowano) setLista(wynik);
-    })();
-    return () => {
-      anulowano = true;
-    };
-  }, [projektId, offline]);
-
-  function wyslij(e: FormEvent) {
-    e.preventDefault();
-    if (wpisana !== "") otworz(wpisana);
-  }
-
-  return (
-    <div className="max-w-[520px]">
-      <form onSubmit={wyslij} className="flex items-end gap-2">
-        <label>
-          Nazwa workflow
-          <input
-            value={wpisana}
-            onChange={(e) => setWpisana(e.target.value)}
-            required
-            maxLength={64}
-            pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*"
-            title="litery, cyfry, _ - . (do 64 znaków, pierwszy znak litera lub cyfra)"
-            className="mt-1 block rounded-control border border-solid border-control-line bg-control-bg px-3 py-2 text-ink"
-          />
-        </label>
-        <Przycisk type="submit">Otwórz</Przycisk>
-      </form>
-      {offline ? (
-        <p className="text-muted">Runner jest offline: lista workflow jest niedostępna.</p>
-      ) : lista === "ladowanie" ? (
-        <p className="text-muted">Ładowanie listy…</p>
-      ) : "blad" in lista ? (
-        <p className="text-fail">Nie udało się pobrać listy workflow: {lista.blad}</p>
-      ) : lista.length === 0 ? (
-        <p className="text-muted">W tym projekcie nie ma workflow. Wpisz nazwę nowego.</p>
-      ) : (
-        <ul className="pl-0">
-          {lista.map((w) => (
-            <li key={w.name} className="mb-2 list-none">
-              <Przycisk wariant="drugorzedny" onClick={() => otworz(w.name)}>
-                {w.name}
-              </Przycisk>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
   );
 }
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
+from zoneinfo import available_timezones
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
@@ -602,6 +603,72 @@ class UstawieniaPoczty(BaseModel):
 
 class PocztaTestowaWyslana(BaseModel):
     do: str
+
+
+class ZdarzeniaPowiadomien(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    approval: bool
+    do_odbioru: bool
+    przerwany: bool
+    nieudany: bool
+
+
+_GODZINA = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
+
+
+class CiszaNocna(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    od: str = Field(pattern=_GODZINA)
+    do: str = Field(pattern=_GODZINA)
+    strefa: str = Field(max_length=64)
+
+    @field_validator("strefa")
+    @classmethod
+    def _strefa_z_bazy_stref(cls, strefa: str) -> str:
+        # zbior zamiast ZoneInfo(): pusty napis, sciezka i katalog rzucaja rozne wyjatki
+        if strefa not in available_timezones():
+            raise ValueError("nieznana strefa czasowa")
+        return strefa
+
+
+class UstawieniaPowiadomien(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    zdarzenia: ZdarzeniaPowiadomien
+    email: bool
+    cisza: CiszaNocna | None
+
+
+# Odpowiedz bez walidacji wejscia: strefa zapisana kiedys moze zniknac z bazy stref,
+# a czlowiek musi ja odczytac, zeby poprawic.
+class CiszaNocnaZapisana(BaseModel):
+    od: str
+    do: str
+    strefa: str
+
+
+class UstawieniaPowiadomienZapisane(BaseModel):
+    zdarzenia: ZdarzeniaPowiadomien
+    email: bool
+    cisza: CiszaNocnaZapisana | None
+
+
+class Powiadomienie(BaseModel):
+    id: str
+    rodzaj: Literal["approval", "do_odbioru", "przerwany", "nieudany"]
+    run_id: str
+    step_id: str | None
+    workflow: str
+    ticket: str | None
+    utworzone_at: datetime
+    przeczytane_at: datetime | None
+
+
+class ListaPowiadomien(BaseModel):
+    nieprzeczytane: int
+    powiadomienia: list[Powiadomienie]
 
 
 class Blad(BaseModel):

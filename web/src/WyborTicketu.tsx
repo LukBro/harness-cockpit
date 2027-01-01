@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { fetchZSesja } from "./Konto";
 import type { SkrotTicketu, TicketPobrany, WorkflowNaLiscie } from "./api";
 import type { StanProjektu } from "./powloka/Projekt";
+import type { Adres } from "./powloka/Nawigacja";
+import { StanPusty } from "./ui/StanPusty";
 
 export type Zakladka = "lista" | "reczna";
 
@@ -36,7 +38,7 @@ function LinkUstawien({ naUstawienia }: { naUstawienia?: () => void }) {
 
 // Listy zalezne od projektu: tickety (409 blokuje pole) i workflow. Stany sa osobne, bo brak tokenu
 // dotyczy tylko ticketow. Wynik niesie id projektu: odpowiedz o innym projekcie sie nie liczy.
-export function useListyProjektu(projektId: string, offline: boolean) {
+export function useListyProjektu(projektId: string, offline: boolean, widoczny: boolean, zmianyWorkflow: number) {
   const [proba, setProba] = useState(0);
   // Osobno od `proba`: odswiezenie po 409 podgladu nie przeladowuje workflow.
   const [probaTicketow, setProbaTicketow] = useState(0);
@@ -71,10 +73,10 @@ export function useListyProjektu(projektId: string, offline: boolean) {
     };
   }, [projektId, offline, proba, probaTicketow]);
 
-  // null = ladowanie.
+  // null = ladowanie. Ukrycie tez czysci: po powrocie stara lista nie moze udawac aktualnej (Builder mogl zapisac).
   useEffect(() => {
     setWorkflowy(null);
-    if (offline || projektId === "") return;
+    if (!widoczny || offline || projektId === "") return;
     let anulowano = false;
     const zapisz = (lista: WorkflowNaLiscie[], blad: string | null) => {
       if (!anulowano) setWorkflowy({ projekt: projektId, lista, blad });
@@ -93,7 +95,7 @@ export function useListyProjektu(projektId: string, offline: boolean) {
     return () => {
       anulowano = true;
     };
-  }, [projektId, offline, proba]);
+  }, [projektId, offline, proba, widoczny, zmianyWorkflow]);
 
   const biezace = !offline && tickety?.projekt === projektId ? tickety : null;
   const wf = !offline && workflowy?.projekt === projektId ? workflowy : null;
@@ -128,7 +130,10 @@ export function WyborTicketu({
   ustawAdres,
   naUstawienia,
   listy,
+  idz,
 }: {
+  // Brak = widok ukryty: stanu pustego nie renderujemy.
+  idz?: (a: Adres) => void;
   listy: ReturnType<typeof useListyProjektu>;
   offline: boolean;
   zakladka: Zakladka;
@@ -148,7 +153,9 @@ export function WyborTicketu({
   const [filtr, setFiltr] = useState("");
   const idTicketu = ticket.trim();
   const wybor = zakladka === "lista" && projektId !== "" && !offline;
-  const { skroty, blokada, bladListy, workflowy, workflow, brakWorkflow } = listy;
+  const { skroty, blokada, bladListy, workflowy, workflow, brakWorkflow, czekaNaListe } = listy;
+  // Tylko udana, pusta odpowiedz: czekanie, blad i 409 to nie "brak ticketow".
+  const brakKandydatow = wybor && !czekaNaListe && blokada === null && !bladListy && skroty.length === 0;
   const stany = [...new Set(skroty.map((s) => s.stan))];
   // Stan, ktorego nie ma na nowej liscie, nie moze zostac niewidocznym filtrem.
   const stan = stany.includes(filtr) ? filtr : "";
@@ -233,6 +240,7 @@ export function WyborTicketu({
             </label>
           )}
           {bladListy && <p style={{ color: "var(--fail)" }}>Nie udało się pobrać listy ticketów; wpisz identyfikator.</p>}
+          {brakKandydatow && idz && <StanPusty id="zero-kandydatow" naAkcje={idz} />}
           {/* Tytuly w atrybucie label, nie w tekscie: podglad jest jedynym miejscem z tytulem na ekranie. */}
           <datalist id="lista-identyfikatorow">
             {skroty.filter((s) => stan === "" || s.stan === stan).map((s) => (

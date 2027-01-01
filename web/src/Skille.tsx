@@ -1,16 +1,32 @@
 // Sekcja Skille (HAR-195): biblioteka kafelkow aktywnego projektu i edytor.
 import { useEffect, useState } from "react";
-import { odczytaj, type CapabilitiesProjektu, type ListaRol, type ListaSkilli } from "./api";
+import { odczytaj, type CapabilitiesProjektu, type ListaRol, type ListaSkilli, type RunnerZespolu } from "./api";
+import type { Adres } from "./powloka/Nawigacja";
+import type { StanProjektu } from "./powloka/Projekt";
 import { EdytorSkilla, type Role } from "./skille/EdytorSkilla";
 import { KafelekSkilla } from "./skille/KafelekSkilla";
+import { krokBezProjektu } from "./stany-puste";
 import { Przycisk } from "./ui/Przycisk";
 import { RamkaOstrzezenia } from "./ui/RamkaOstrzezenia";
 import { Siatka } from "./ui/Siatka";
 import { StanBledu } from "./ui/StanBledu";
+import { StanPusty } from "./ui/StanPusty";
 
 const KLASA_FILTRA = "ml-2 rounded-control border border-solid border-control-line bg-control-bg px-3 py-2 font-sans text-[14px] text-ink";
 
-export function Skille({ projektId }: { projektId: string }) {
+export function Skille({
+  projektId,
+  runnerOnline,
+  runnery,
+  projekty,
+  idz,
+}: {
+  projektId: string;
+  runnerOnline: boolean;
+  runnery: RunnerZespolu[] | null;
+  projekty: StanProjektu["projekty"];
+  idz: (a: Adres) => void;
+}) {
   const [proba, setProba] = useState(0);
   const [skille, setSkille] = useState<ListaSkilli | { blad: string } | null>(null);
   const [role, setRole] = useState<Role>("ladowanie");
@@ -81,7 +97,11 @@ export function Skille({ projektId }: { projektId: string }) {
     setEdytor({ skillId });
   }
 
-  if (projektId === "") return <p className="text-muted">Wybierz projekt, aby zobaczyć skille.</p>;
+  if (projektId === "") {
+    const krok = krokBezProjektu(runnery, projekty);
+    if (krok) return <StanPusty id={krok} runnery={runnery} naAkcje={idz} />;
+    return <p className="text-muted">Wybierz projekt, aby zobaczyć skille.</p>;
+  }
 
   function biblioteka() {
     if (skille === null) return <p className="text-muted">Ładowanie skilli…</p>;
@@ -90,13 +110,22 @@ export function Skille({ projektId }: { projektId: string }) {
       return <p className="text-muted">{skille.odswiezono_at === null ? "Katalog tego projektu nie ma skilli albo nie był jeszcze odświeżony." : "W tym projekcie nie ma skilli."}</p>;
     }
     const widoczne = skille.skille.filter((s) => (filtrRoli === "" || s.role === filtrRoli) && (filtrZakresu === "" || s.zakres === filtrZakresu));
-    if (widoczne.length === 0) return <p className="text-muted">Żaden skill nie pasuje do filtrów.</p>;
+    // Liczone z calej listy, nie z filtrow. odswiezono_at === null = nie wiadomo.
+    const globalny = skille.skille.find((s) => s.zakres === "globalny" && s.problem === null);
+    const tylkoGlobalne = runnerOnline && skille.odswiezono_at !== null && skille.skille.every((s) => s.zakres === "globalny");
     return (
-      <Siatka>
-        {widoczne.map((s) => (
-          <KafelekSkilla key={s.id} skill={s} capabilities={capabilities} onEdytuj={otworz} />
-        ))}
-      </Siatka>
+      <>
+        {tylkoGlobalne && globalny && <StanPusty id="zero-skilli" naAkcje={() => otworz(globalny.id)} />}
+        {widoczne.length === 0 ? (
+          <p className="text-muted">Żaden skill nie pasuje do filtrów.</p>
+        ) : (
+          <Siatka>
+            {widoczne.map((s) => (
+              <KafelekSkilla key={s.id} skill={s} capabilities={capabilities} onEdytuj={otworz} />
+            ))}
+          </Siatka>
+        )}
+      </>
     );
   }
 
