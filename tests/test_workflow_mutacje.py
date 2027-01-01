@@ -268,7 +268,7 @@ def uruchom_krok(
     krok = _krok(zadanie, nazwa_kroku)
     if nazwa_kroku == KROK_MAIN:
         # Krok zapadki skleja wyniki shardow prawdziwym narzedziem; statusy ida po kolei do shardow.
-        for nazwa in ("shardy_mutantow.py", "mutanty_zmian.py", "statystyki_mutmuta.py"):
+        for nazwa in ("shardy_mutantow.py", "statystyki_mutmuta.py"):
             shutil.copy(KORZEN / "tools" / nazwa, praca / "tools" / nazwa)
         liczba = int(krok["env"]["LICZBA_SHARDOW_MAIN"])
         linie = [_linia_mutanta(i, s) for i, s in enumerate(statusy or [], 1)]
@@ -310,7 +310,7 @@ def _krok_main(tmp_path: Path, **kw) -> Przebieg:
 def _lepszy_od_baseline() -> list[str]:
     # 100% > baseline: bez wczesnego wyjscia zapadka podniosalaby baseline.
     assert BASELINE_SCORE < WYNIK_LEPSZY, "baseline 100: lepszy wynik niemozliwy, test wymaga innego kryterium"
-    return ["killed"] * 8
+    return ["killed"] * 20  # co najmniej jeden mutant na shard
 
 
 # =============================================================================
@@ -352,7 +352,7 @@ def test_pelny_przebieg_skleja_wyniki_wszystkich_shardow_w_jeden_raport_bez_uruc
 
     assert przebieg.kod == 0, przebieg.wyjscie
     assert przebieg.wywolania_mutmut == []
-    assert (przebieg.praca / "mutants" / "mutmut-results.txt").read_text(encoding="utf-8").count("killed") == 8
+    assert (przebieg.praca / "mutants" / "mutmut-results.txt").read_text(encoding="utf-8").count("killed") == 20
 
 
 def test_brak_wynikow_jednego_shardu_oblewa_zadanie_zanim_zapadka_porowna_niepelny_wynik(tmp_path):
@@ -370,7 +370,7 @@ def test_brak_wynikow_jednego_shardu_oblewa_zadanie_zanim_zapadka_porowna_niepel
 
 
 def test_pelny_przebieg_bez_zabitego_mutanta_oblewa_zadanie_i_nie_zapisuje_baseline(tmp_path):
-    przebieg = _krok_main(tmp_path, statusy=["survived"] * 6 + ["no tests"] * 2)
+    przebieg = _krok_main(tmp_path, statusy=["survived"] * 15 + ["no tests"] * 5)
 
     assert przebieg.kod != 0
     assert przebieg.jest_blad_ci, przebieg.wyjscie
@@ -742,7 +742,7 @@ def test_blad_grepa_przy_wyborze_poprzedniego_przebiegu_oblewa_krok_z_komunikate
 
 
 def test_zero_zabitych_mutantow_oblewa_krok_zapadki_pelnym_komunikatem(tmp_path):
-    przebieg = _krok_main(tmp_path, statusy=["survived"] * 8)
+    przebieg = _krok_main(tmp_path, statusy=["survived"] * 20)
 
     assert (
         "::error::mutmut nie zabil zadnego mutanta - testy najpewniej nie wystartowaly w mutants/ "
@@ -931,14 +931,13 @@ def test_zadanie_po_scaleniu_czeka_na_shardy_mutantow_a_shardy_na_statystyki():
 
 # =============================================================================
 # Pelny przebieg w shardach (`mutation-main-shard`): jeden job nie miescil sie w 240 min
-# (run 45061686542: anulowany przy 14799/15011 mutantow). Shard mutuje swoje pliki, `mutation-main`
+# (run 45061686542: anulowany przy 14799/15011 mutantow). Shard mutuje co N-ty mutant, `mutation-main`
 # skleja wyniki i liczy zapadke.
 # =============================================================================
 
 KROK_SHARDU_MAIN = "mutanty shardu pelnego przebiegu"
-WZORCE_ATRAPY = ["cockpit.services.runs.x_*", "cockpit.services.runs.xǁ*"]
 # Atrapa tools/shardy_mutantow.py i tools/statystyki_mutmuta.py: dopisuje "<narzedzie> argv" do dziennika,
-# konczy sie kodem z ATRAPA_KOD_<narzedzie>_<podkomenda> (domyslnie 0); `wzorce` i `wyniki` cos wypisuja.
+# konczy sie kodem z ATRAPA_KOD_<narzedzie>_<podkomenda> (domyslnie 0); `wyniki` cos wypisuje.
 ATRAPA_NARZEDZIA_SHARDU = """import os
 import sys
 from pathlib import Path
@@ -946,8 +945,6 @@ from pathlib import Path
 narzedzie = Path(sys.argv[0]).stem
 with open(os.environ["ATRAPA_DZIENNIK"], "a", encoding="utf-8") as plik:
     plik.write("\\t".join([narzedzie, *sys.argv[1:]]) + "\\n")
-if narzedzie == "shardy_mutantow" and sys.argv[1] == "wzorce":
-    print(os.environ["ATRAPA_WZORCE"])
 if narzedzie == "shardy_mutantow" and sys.argv[1] == "wyniki":
     print("cockpit.services.runs.x_a__mutmut_1: killed")
 sys.exit(int(os.environ.get(f"ATRAPA_KOD_{narzedzie}_{sys.argv[1]}".replace("-", "_"), "0")))
@@ -984,8 +981,6 @@ def uruchom_krok_shardu_main(tmp_path: Path, *, mutmut_na_path: bool = True, kod
     (praca / "tools").mkdir(parents=True)
     for nazwa in ("shardy_mutantow.py", "statystyki_mutmuta.py"):
         _atrapa(praca / "tools", nazwa, ATRAPA_NARZEDZIA_SHARDU)
-    # Plik pasujacy do wzorca jako glob: rozwiniecie gwiazdki przez powloke podmieniloby wzorzec na nazwe pliku.
-    (praca / "cockpit.services.runs.x_plik").write_text("", encoding="utf-8")
     narzedzia = tmp_path / "narzedzia"
     narzedzia.mkdir()
     (narzedzia / "python3").symlink_to(sys.executable)
@@ -1005,7 +1000,6 @@ def uruchom_krok_shardu_main(tmp_path: Path, *, mutmut_na_path: bool = True, kod
         "PATH": f"{atrapy}:{narzedzia}:/usr/bin:/bin",
         "HOME": str(tmp_path),
         "ATRAPA_DZIENNIK": str(przebieg.dziennik),
-        "ATRAPA_WZORCE": "\n".join(WZORCE_ATRAPY),
         "ATRAPA_LOG_MUTMUT": str(przebieg.log_mutmut),
         "ATRAPA_RAPORT": str(raport),
         "ATRAPA_KOD_RUN": "0",
@@ -1025,15 +1019,16 @@ def test_liczba_shardow_w_kroku_zapadki_jest_rowna_macierzy_shardow_pelnego_prze
     assert int(_krok(ZADANIE_MAIN, KROK_MAIN)["env"]["LICZBA_SHARDOW_MAIN"]) == len(shardy)
 
 
-def test_shard_pelnego_przebiegu_scala_statystyki_mutuje_swoje_wzorce_i_zapisuje_swoje_wyniki(tmp_path):
+def test_shard_pelnego_przebiegu_scala_statystyki_mutuje_swoja_czesc_wszystkich_mutantow_i_zapisuje_swoje_wyniki(tmp_path):
     przebieg = uruchom_krok_shardu_main(tmp_path)
 
     assert przebieg.kod == 0, przebieg.wyjscie
     assert przebieg.wywolania == [
         ["statystyki_mutmuta", "scal", "--katalog-dowodow", KATALOG_DOWODOW],
-        ["shardy_mutantow", "wzorce", "--indeks", "2", "--liczba", "4"],
-        ["statystyki_mutmuta", "mutmut-run", "--katalog-dowodow", KATALOG_DOWODOW, *WZORCE_ATRAPY],
-        ["shardy_mutantow", "wyniki", "--indeks", "2", "--liczba", "4", "--raport", "wyniki-mutmuta.txt"],
+        # "*" doslownie: rozwiniecie gwiazdki przez powloke podmieniloby wzorzec na nazwy plikow z katalogu pracy.
+        ["statystyki_mutmuta", "mutmut-run", "--katalog-dowodow", KATALOG_DOWODOW,
+         "--liczba-shardow", "4", "--indeks-shardu", "2", "--przydzial", "przydzial.json", "*"],
+        ["shardy_mutantow", "wyniki", "--przydzial", "przydzial.json", "--raport", "wyniki-mutmuta.txt"],
     ]
     assert przebieg.wywolania_mutmut == ["results --all true"]
     assert (przebieg.praca / "wyniki-mutmuta.txt").read_text(encoding="utf-8") == _linia_mutanta(1, "killed") + "\n"
@@ -1063,7 +1058,7 @@ def test_shard_bez_mutmuta_na_runnerze_oblewa_krok_zanim_cokolwiek_uruchomi(tmp_
 
 
 @pytest.mark.parametrize(
-    "podkomenda", ["statystyki_mutmuta_scal", "shardy_mutantow_wzorce", "shardy_mutantow_wyniki"]
+    "podkomenda", ["statystyki_mutmuta_scal", "shardy_mutantow_wyniki"]
 )
 def test_blad_narzedzia_shardu_oblewa_krok(tmp_path, podkomenda):
     przebieg = uruchom_krok_shardu_main(tmp_path, kody={podkomenda: 2})

@@ -6,8 +6,9 @@ name: mutation
 #
 # Uklad:
 # - `mutation-statystyki`: statystyki mutmuta (caly zestaw testow) w shardach,
-# - `mutation-main-shard`: pelny przebieg w rownoleglych shardach po plikach zrodel
-#   (tools/shardy_mutantow.py). Jeden job przekroczyl 240 min przy 14799/15011 mutantow (run 45061686542),
+# - `mutation-main-shard`: pelny przebieg w rownoleglych shardach; kazdy bierze co N-ty mutant kazdej funkcji
+#   (`mutmut-run --przydzial`), bo podzial po plikach dawal shardy 23-115 min (run 53026875495).
+#   Jeden job przekroczyl 240 min przy 14799/15011 mutantow (run 45061686542),
 # - `mutation-main`: skleja wyniki shardow w raport i liczy zapadke. Spadek score nie oblewa joba; przebieg,
 #   ktory niczego nie zmierzyl (testy nie wystartowaly, zero zabitych), oblewa go. Czerwony shard pomija
 #   `mutation-main`, wiec przebieg nie jest zielony i nie staje sie odniesieniem zapadki.
@@ -53,13 +54,13 @@ jobs:
   mutation-main-shard:
     needs: mutation-statystyki
     runs-on: ubuntu-24.04
-    # Pelny przebieg na jednym jobie: 240 min na 98,6% mutantow; shard ma ok. 1/8 linii zrodel.
+    # Pelny przebieg na jednym jobie: 240 min na 98,6% mutantow; shard ma 1/12 mutantow.
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
         # Liczba shardow = LICZBA_SHARDOW_MAIN w `mutation-main` (test pilnuje zgodnosci).
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v7
 
@@ -83,17 +84,13 @@ jobs:
         run: |
           command -v mutmut >/dev/null || { echo "::error::narzedzie mutacyjne (mutmut) nie jest zainstalowane na runnerze - nic nie zmierzono."; exit 1; }
           python3 tools/statystyki_mutmuta.py scal --katalog-dowodow dowody
-          python3 tools/shardy_mutantow.py wzorce --indeks "$SHARD_PELNY" --liczba "$LICZBA_SHARDOW_PELNYCH" > wzorce.txt
-          # Tablica, nie $(cat): gwiazdki we wzorcach nie moga rozwinac sie w nazwy plikow.
-          wzorce=()
-          while IFS= read -r wzorzec; do wzorce+=("$wzorzec"); done < wzorce.txt
-          if ! python3 tools/statystyki_mutmuta.py mutmut-run --katalog-dowodow dowody "${wzorce[@]}"; then
+          if ! python3 tools/statystyki_mutmuta.py mutmut-run --katalog-dowodow dowody --liczba-shardow "$LICZBA_SHARDOW_PELNYCH" --indeks-shardu "$SHARD_PELNY" --przydzial przydzial.json '*'; then
             echo "::error::mutmut run shardu $SHARD_PELNY zakonczyl sie bledem - sprawdz log mutmut run."
             exit 1
           fi
           mutmut results --all true > wyniki-mutmuta.txt
           mkdir -p wyniki
-          python3 tools/shardy_mutantow.py wyniki --indeks "$SHARD_PELNY" --liczba "$LICZBA_SHARDOW_PELNYCH" --raport wyniki-mutmuta.txt > "wyniki/shard-$SHARD_PELNY.txt"
+          python3 tools/shardy_mutantow.py wyniki --przydzial przydzial.json --raport wyniki-mutmuta.txt > "wyniki/shard-$SHARD_PELNY.txt"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -169,7 +166,7 @@ jobs:
       - name: pelny przebieg mutacyjny i zapadka
         env:
           # Liczba elementow macierzy `mutation-main-shard` (test pilnuje zgodnosci).
-          LICZBA_SHARDOW_MAIN: "8"
+          LICZBA_SHARDOW_MAIN: "12"
         run: |
           # Wyniki wszystkich shardow, kazdy mutant raz; brak shardu albo powtorzenie to brak dowodu.
           mkdir -p mutants
