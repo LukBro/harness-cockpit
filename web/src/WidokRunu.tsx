@@ -9,6 +9,7 @@ import { OdbiorDowody } from "./OdbiorDowody";
 import type { TicketRunuWklejony, TicketRunuZProjektu } from "./api";
 import { useListyProjektu, WyborTicketu, type Zakladka } from "./WyborTicketu";
 import type { StanProjektu } from "./powloka/Projekt";
+import type { Adres } from "./powloka/Nawigacja";
 
 // "nieznany": brak odpowiedzi albo blad pobrania. Nie blokujemy akcji, bo backend i tak broni sie 409.
 export type StanRunnera = "nieznany" | "online" | "offline";
@@ -110,6 +111,7 @@ export function WidokRunu({
   wybranyRun,
   zapomnijRun,
   zKafelka,
+  idz,
 }: {
   poWygasnieciuSesji: () => void;
   stanRunnera: StanRunnera;
@@ -122,6 +124,8 @@ export function WidokRunu({
   zapomnijRun: () => void;
   // Workflow klikniety na kafelku (HAR-212).
   zKafelka?: { nazwa: string };
+  // Brak = widok ukryty: stanu pustego nie renderujemy.
+  idz?: (a: Adres) => void;
 }) {
   const offline = stanRunnera === "offline";
   const [runId, setRunId] = useState<string | null>(runZAdresu);
@@ -462,6 +466,7 @@ export function WidokRunu({
         adres={adres}
         ustawAdres={setAdres}
         naUstawienia={naUstawienia}
+        idz={idz}
         listy={{
           ...listy,
           // Niedostepny wybor z kafelka: lista w oknie nie pokazuje podstawionego jako wybranego.

@@ -1,9 +1,13 @@
 // Kafelki workflow aktywnego projektu (HAR-212).
 import { useEffect, useState } from "react";
-import type { RunNaLiscie, RunStatus, WorkflowNaLiscie } from "./api";
+import type { RunnerZespolu, RunNaLiscie, RunStatus, WorkflowNaLiscie } from "./api";
 import { fetchZSesja } from "./Konto";
+import type { Adres } from "./powloka/Nawigacja";
+import type { StanProjektu } from "./powloka/Projekt";
+import { przeszkoda } from "./stany-puste";
 import { Przycisk } from "./ui/Przycisk";
 import { Siatka } from "./ui/Siatka";
+import { StanPusty } from "./ui/StanPusty";
 import { ImportWorkflowu } from "./workflowy/ImportWorkflowu";
 import { KafelekWorkflowu, type OstatniRun } from "./workflowy/KafelekWorkflowu";
 
@@ -60,11 +64,18 @@ export function Workflowy({
   offline,
   uruchom,
   otworzBuilder,
+  runnery,
+  projekty,
+  idz,
 }: {
   projektId: string;
   offline: boolean;
   uruchom: (nazwa: string) => void;
   otworzBuilder: (nazwa: string) => void;
+  runnery: RunnerZespolu[] | null;
+  projekty: StanProjektu["projekty"];
+  // Brak = widok ukryty: stanu pustego nie renderujemy.
+  idz?: (a: Adres) => void;
 }) {
   const [proba, setProba] = useState(0);
   const [wynik, setWynik] = useState<{ projekt: string; lista: WorkflowNaLiscie[]; blad: string | null } | null>(null);
@@ -94,7 +105,9 @@ export function Workflowy({
   }, [projektId, offline, proba]);
 
   function tresc() {
-    if (offline) return <p className="text-muted">Runner jest offline: lista workflow jest niedostępna.</p>;
+    // offline zawsze daje przeszkode (brak runnera albo runner offline).
+    const stoi = przeszkoda(runnery, projekty);
+    if (stoi) return idz ? <StanPusty id={stoi} runnery={runnery} naAkcje={idz} /> : null;
     if (projektId === "") return <p className="text-muted">Wybierz projekt, aby zobaczyć workflow.</p>;
     if (wynik?.projekt !== projektId) return <p className="text-muted">Ładowanie kafelków…</p>;
     if (wynik.blad !== null) {
@@ -107,7 +120,7 @@ export function Workflowy({
         </>
       );
     }
-    if (wynik.lista.length === 0) return <p className="text-muted">W tym projekcie nie ma workflow.</p>;
+    if (wynik.lista.length === 0) return idz ? <StanPusty id="zero-workflow" naAkcje={idz} /> : null;
     return (
       <Siatka>
         {wynik.lista.map((w) => (

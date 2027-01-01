@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { fetchZSesja } from "./Konto";
 import type { SkrotTicketu, TicketPobrany, WorkflowNaLiscie } from "./api";
 import type { StanProjektu } from "./powloka/Projekt";
+import type { Adres } from "./powloka/Nawigacja";
+import { StanPusty } from "./ui/StanPusty";
 
 export type Zakladka = "lista" | "reczna";
 
@@ -128,7 +130,10 @@ export function WyborTicketu({
   ustawAdres,
   naUstawienia,
   listy,
+  idz,
 }: {
+  // Brak = widok ukryty: stanu pustego nie renderujemy.
+  idz?: (a: Adres) => void;
   listy: ReturnType<typeof useListyProjektu>;
   offline: boolean;
   zakladka: Zakladka;
@@ -148,7 +153,9 @@ export function WyborTicketu({
   const [filtr, setFiltr] = useState("");
   const idTicketu = ticket.trim();
   const wybor = zakladka === "lista" && projektId !== "" && !offline;
-  const { skroty, blokada, bladListy, workflowy, workflow, brakWorkflow } = listy;
+  const { skroty, blokada, bladListy, workflowy, workflow, brakWorkflow, czekaNaListe } = listy;
+  // Tylko udana, pusta odpowiedz: czekanie, blad i 409 to nie "brak ticketow".
+  const brakKandydatow = wybor && !czekaNaListe && blokada === null && !bladListy && skroty.length === 0;
   const stany = [...new Set(skroty.map((s) => s.stan))];
   // Stan, ktorego nie ma na nowej liscie, nie moze zostac niewidocznym filtrem.
   const stan = stany.includes(filtr) ? filtr : "";
@@ -233,6 +240,7 @@ export function WyborTicketu({
             </label>
           )}
           {bladListy && <p style={{ color: "var(--fail)" }}>Nie udało się pobrać listy ticketów; wpisz identyfikator.</p>}
+          {brakKandydatow && idz && <StanPusty id="zero-kandydatow" naAkcje={idz} />}
           {/* Tytuly w atrybucie label, nie w tekscie: podglad jest jedynym miejscem z tytulem na ekranie. */}
           <datalist id="lista-identyfikatorow">
             {skroty.filter((s) => stan === "" || s.stan === stan).map((s) => (

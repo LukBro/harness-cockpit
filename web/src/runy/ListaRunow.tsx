@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import { fetchZSesja } from "../Konto";
-import type { Projekt, RunNaLiscie, RunStatus } from "../api";
+import type { Projekt, RunnerZespolu, RunNaLiscie, RunStatus } from "../api";
+import type { Adres } from "../powloka/Nawigacja";
+import type { StanProjektu } from "../powloka/Projekt";
+import { przeszkoda } from "../stany-puste";
+import { StanPusty } from "../ui/StanPusty";
 import { napisStatusuRunu, STATUS_RUNU } from "../WidokRunu";
 
 const ODSWIEZANIE_MS = 5000;
@@ -20,7 +24,18 @@ const PILNOSC: Record<RunStatus, number> = {
 };
 const pilnosc = (s: RunStatus) => PILNOSC[s] ?? 8;
 
-export function ListaRunow({ onOtworz }: { onOtworz: (id: string) => void }) {
+export function ListaRunow({
+  onOtworz,
+  runnery,
+  projektyPowloki,
+  idz,
+}: {
+  onOtworz: (id: string) => void;
+  runnery: RunnerZespolu[] | null;
+  // Osobno od lokalnych `projekty`: tam [] znaczy tez "jeszcze nie wiadomo".
+  projektyPowloki: StanProjektu["projekty"];
+  idz: (a: Adres) => void;
+}) {
   const [runy, setRuny] = useState<RunNaLiscie[] | null>(null);
   const [projekty, setProjekty] = useState<Projekt[]>([]);
   const [blad, setBlad] = useState(false);
@@ -61,6 +76,7 @@ export function ListaRunow({ onOtworz }: { onOtworz: (id: string) => void }) {
   const widoczne = (runy ?? [])
     .filter((r) => filtr === "" || r.status === filtr)
     .sort((a, b) => pilnosc(a.status) - pilnosc(b.status) || b.created_at.localeCompare(a.created_at));
+  const stoi = przeszkoda(runnery, projektyPowloki);
 
   return (
     <section aria-label="Lista runów" style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto" }}>
@@ -78,7 +94,9 @@ export function ListaRunow({ onOtworz }: { onOtworz: (id: string) => void }) {
       </label>
       {blad && <p style={{ color: "var(--fail)" }}>Nie udało się pobrać listy runów. Ponawiam; pokazana lista może być nieaktualna.</p>}
       {runy === null && !blad && <p style={{ color: "var(--muted)" }}>Ładowanie listy runów…</p>}
-      {runy?.length === 0 && <p style={{ color: "var(--muted)" }}>Brak runów. Pierwszy wystartujesz w widoku „Run”.</p>}
+      {!blad &&
+        runy?.length === 0 &&
+        (stoi === undefined ? <p style={{ color: "var(--muted)" }}>Brak runów.</p> : <StanPusty id={stoi ?? "zero-runow"} runnery={runnery} naAkcje={idz} />)}
       {pelna && <p style={{ color: "var(--muted)" }}>Lista obejmuje runy aktywne i najnowsze, do {LIMIT_LISTY}.</p>}
       {runy !== null && runy.length > 0 && widoczne.length === 0 && (
         <p style={{ color: "var(--muted)" }}>{pelna ? "Na tej liście nie ma runów w tym stanie; starsze mogą być poza nią." : "Brak runów w tym stanie."}</p>

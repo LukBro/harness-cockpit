@@ -35,8 +35,9 @@ function dataStanu(iso: string): string {
 }
 
 // Wlasny polling, niezalezny od PanelRunnerow: ten panel zostaje nietkniety.
-function useStanRunnera(): StanRunnera {
-  const [stan, setStan] = useState<StanRunnera>("nieznany");
+// runnery: null = przed odpowiedzia albo blad. Stany puste odrozniaja "brak runnera" od "offline".
+function useStanRunnera(): { stan: StanRunnera; runnery: RunnerZespolu[] | null } {
+  const [runnery, setRunnery] = useState<RunnerZespolu[] | null>(null);
 
   useEffect(() => {
     let anulowano = false;
@@ -46,14 +47,14 @@ function useStanRunnera(): StanRunnera {
         const r = await fetchZSesja("/api/runners");
         if (anulowano) return;
         if (!r.ok) {
-          setStan("nieznany");
+          setRunnery(null);
           return;
         }
         const lista: RunnerZespolu[] = await r.json();
         if (anulowano) return;
-        setStan(lista.some((x) => x.online) ? "online" : "offline");
+        setRunnery(Array.isArray(lista) ? lista : null);
       } catch {
-        if (!anulowano) setStan("nieznany");
+        if (!anulowano) setRunnery(null);
       }
     }
 
@@ -65,7 +66,8 @@ function useStanRunnera(): StanRunnera {
     };
   }, []);
 
-  return stan;
+  const stan: StanRunnera = runnery === null ? "nieznany" : runnery.some((x) => x.online) ? "online" : "offline";
+  return { stan, runnery };
 }
 
 // Bramka: bez sesji ekran logowania, z sesja dotychczasowy widok runu.
@@ -193,7 +195,7 @@ export function App() {
 
 // Osobny komponent, bo hook stanu runnera nie moze stac za wczesnymi return w App.
 function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; rola: string; poWygasnieciuSesji: () => void }) {
-  const stanRunnera = useStanRunnera();
+  const { stan: stanRunnera, runnery } = useStanRunnera();
   const projekt = useProjekt(stanRunnera === "offline");
   const { adres, idz, otworzRun, zapomnijRun } = useTrasa();
   // Obiekt, nie napis: ponowny wybor tego samego runu tez ma go otworzyc.
@@ -248,22 +250,23 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
       <div style={{ display: adres === "/" ? "block" : "none" }}>
         <NaglowekSekcji tytul="Workflowy" zdanie="Automaty dla poszczególnych czynności. Każdy złożony ze skilli." />
         {stanRunnera === "offline" && <PasekTrybuOdczytu />}
-        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={otworzWBuilderze} />
-        <WidokRunu zKafelka={zKafelka} poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
+        {/* idz tylko na ekranie: ukryty widok nie renderuje stanow pustych. */}
+        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={otworzWBuilderze} runnery={runnery} projekty={projekt.projekty} idz={adres === "/" ? idz : undefined} />
+        <WidokRunu idz={adres === "/" ? idz : undefined} zKafelka={zKafelka}poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
         <Definicje stanRunnera={stanRunnera} naOdswiezenie={() => setKatalog((n) => n + 1)} />
         <PanelRunnerow />
       </div>
       {adres === "/projekty" && (
         <>
           <NaglowekSekcji tytul="Projekty" />
-          <Projekty projektId={projekt.projektId} />
+          <Projekty projektId={projekt.projektId} runnery={runnery} idz={idz} naPodlaczeniu={projekt.odswiez} />
         </>
       )}
       {adres === "/skille" && (
         <>
           <NaglowekSekcji tytul="Skille" />
           {/* key: zmiana projektu zamyka edytor, zeby zapis nie trafil do innego projektu. */}
-          <Skille key={projekt.projektId} projektId={projekt.projektId} />
+          <Skille key={projekt.projektId} projektId={projekt.projektId} runnerOnline={stanRunnera === "online"} />
         </>
       )}
       {adres === "/statystyki" && <NaglowekSekcji tytul="Statystyki" />}
@@ -291,7 +294,7 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
           </div>
         </div>
       )}
-      {adres === "/runy" && <ListaRunow onOtworz={otworz} />}
+      {adres === "/runy" && <ListaRunow onOtworz={otworz} runnery={runnery} projektyPowloki={projekt.projekty} idz={idz} />}
       {adres === "/ustawienia" && <Ustawienia rola={rola} email={email} moznaPorzucic={moznaPorzucic} />}
     </Powloka>
   );
