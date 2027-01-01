@@ -276,6 +276,12 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
     }
     idz("/builder");
   }
+  // Ekran wyboru w Builderze: porzucamy otwarty workflow.
+  function nowyWorkflow() {
+    if (!moznaPorzucic()) return;
+    setWBuilderze(undefined);
+    idz("/builder");
+  }
   function otworz(id: string, stepId?: string | null) {
     otworzRun(id, stepId);
     setWybrany({ id, stepId });
@@ -299,7 +305,7 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
         <NaglowekSekcji tytul="Workflowy" zdanie="Automaty dla poszczególnych czynności. Każdy złożony ze skilli." />
         {stanRunnera === "offline" && <PasekTrybuOdczytu />}
         {/* idz tylko na ekranie: ukryty widok nie renderuje stanow pustych. */}
-        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={otworzWBuilderze} runnery={runnery} projekty={projekt.projekty} idz={adres === "/" ? idz : undefined} naZmiane={() => setZmianyWorkflow((n) => n + 1)} />
+        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={otworzWBuilderze} nowyWorkflow={nowyWorkflow} runnery={runnery} projekty={projekt.projekty} idz={adres === "/" ? idz : undefined} naZmiane={() => setZmianyWorkflow((n) => n + 1)} />
         <WidokRunu zmianyWorkflow={zmianyWorkflow} idz={adres === "/" ? idz : undefined} zKafelka={zKafelka} poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
         <Definicje stanRunnera={stanRunnera} naOdswiezenie={() => setKatalog((n) => n + 1)} />
         <PanelRunnerow />
