@@ -95,6 +95,7 @@ WSTRZYKNIETE = {
     "wykonaj_mutate_diff": ("mutanty",),
     "opis_kroku": ("run", "wznowienie"),
     "_przodkowie": ("run", "wznowienie"),
+    "_producent": ("run", "wznowienie"),   # wolany przez `_wejscie`, sam bez I/O (HAR-248)
     # HAR-83: `_wejscie` nie wola juz `_krok_producenta`; zostaly dwa wywolania: `_wykonaj_check`
     # dla `mutate_diff` (scenariusz `mutanty`) i `_wariant` dla skilla z notatka zmiany
     "_krok_producenta": ("mutanty",),

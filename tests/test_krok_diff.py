@@ -580,7 +580,8 @@ class KrokZLicznikiem:
 
 def _przygotowany(*kroki: KrokZLicznikiem) -> SimpleNamespace:
     return SimpleNamespace(
-        workflow=SimpleNamespace(kroki=list(kroki)), pominiete_presetem=frozenset())
+        workflow=SimpleNamespace(kroki=list(kroki)), pominiete_presetem=frozenset(),
+        pominiete=frozenset())
 
 
 def test_producent_diffu_jest_znaleziony_mimo_nieznanego_kroku_wsrod_zaleznosci():

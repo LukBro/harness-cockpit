@@ -1363,6 +1363,85 @@ async def test_w_szybkim_konsument_dostaje_plik_zapisany_przez_jedynego_recenzen
     assert plik.read_text(encoding="utf-8") == "TAK\n\nuwagi recenzenta\n"
 
 
+# --- blizszy producent pominiety z powodu innego niz preset ----------------------------
+
+
+class PisarzPlanu(Szpieg):
+    """Autor `a` zapisuje swoj plan w worktree."""
+
+    async def __call__(self, spec, polecenie, katalog, emit, **kw):
+        if spec.step_id == "a":
+            (Path(katalog) / "plan.md").write_text("plan autora", encoding="utf-8")
+        return await super().__call__(spec, polecenie, katalog, emit, **kw)
+
+
+def _za_pominietym_producentem(
+    tmp_path, rola: str, plan: str, s_extra: str = "", s_opcje=None, s_needs=("r",),
+):
+    """x (brak capability, x.md) i a (autor, `plan`) -> r (bez zapisu, czyta x.md, tez `plan`) -> s."""
+    return swiat_runu(
+        tmp_path,
+        [K("x"), K("a"), K("r", ("a", "x")), K("s", s_needs, extra=s_extra)],
+        opcje_skilli={
+            "x": {"produces": ["x.md"], "needs": ["deploy"]},
+            "a": {"role": "author", "produces": [plan]},
+            "r": {"role": rola, "consumes": ["x.md"], "produces": [plan]},
+            "s": s_opcje or {}})
+
+
+@pytest.mark.parametrize("preset", ["standardowy", "szybki"])
+@pytest.mark.parametrize("rola", ["reviewer", "gatherer"])
+async def test_konsument_dostaje_plik_autora_gdy_blizszy_producent_bez_zapisu_wypadl(
+    tmp_path, rola, preset,
+):
+    s = _za_pominietym_producentem(
+        tmp_path, rola, "plan.md", s_opcje={"consumes": ["plan.md"]})
+    agent = PisarzPlanu()
+
+    zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, preset))
+
+    jedno(zdarzenia, "step_skipped", "r")
+    assert "step_failed" not in rodzaje(zdarzenia)
+    (wejscie,) = agent.spec("s").wejscia
+    plik = s.worktree / wejscie
+    assert plik.is_file(), wejscie
+    assert plik.read_text(encoding="utf-8") == "plan autora"
+
+
+@pytest.mark.parametrize("preset", ["standardowy", "szybki"])
+@pytest.mark.parametrize("rola", ["reviewer", "gatherer"])
+async def test_krok_po_liscie_rusza_na_liscie_autora_gdy_blizszy_producent_bez_zapisu_wypadl(
+    tmp_path, rola, preset,
+):
+    # `a` w needs, zeby `s` czekal na liste; `r` pierwszy, zeby szukanie trafialo najpierw na niego
+    s = _za_pominietym_producentem(
+        tmp_path, rola, "plan.json", s_extra=LISTA, s_needs=("r", "a"))
+    agent = PisarzListy()
+
+    zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, preset))
+
+    jedno(zdarzenia, "step_skipped", "r")
+    assert "step_failed" not in rodzaje(zdarzenia)
+    warianty = [w.spec for w in agent.wywolania if w.spec.step_id == "s"]
+    elementy = {v.agent_id: json.loads((s.worktree / v.wejscia[-1]).read_text()) for v in warianty}
+    assert elementy == {"a1": "p1", "a2": "p2", "a3": "p3"}
+
+
+async def test_krok_po_liscie_bez_zadnego_dzialajacego_autora_konczy_sie_bledem_braku_listy(
+    tmp_path,
+):
+    s = swiat_runu(
+        tmp_path, [K("a"), K("c", ("a",), extra=LISTA)],
+        opcje_skilli={"a": {"produces": ["plan.json"], "needs": ["deploy"]}})
+    agent = Szpieg()
+
+    zdarzenia = await uruchom(s, agent)
+
+    tekst = jedno(zdarzenia, "step_failed", "c")["text"]
+    assert tekst.startswith("foreach plan.json#x: nie można odczytać "), tekst
+    assert agent.wywolania == []
+
+
 async def test_liczby_nie_licza_kroku_z_zatwierdzeniem_ktory_padnie_bez_listy_ani_potomkow(
     swiat, wyslane, tmp_path,
 ):

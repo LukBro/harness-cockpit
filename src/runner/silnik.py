@@ -15,7 +15,8 @@ z artefaktu. N liczymy z dysku przy starcie kroku (albo przy bramce) i utrwalamy
 `step_waiting`/`step_started`, krok po decyzji i konsument uzywaja utrwalonego N, nie liczba od nowa
 ze zmiennego pliku. Ponowienie kroku liczy liste od nowa i nadpisuje utrwalone N, gdy lista nie jest
 pusta; pusta lista pomija krok (`pusty_foreach`) i zostawia plik z N z poprzedniej proby. `_wejscie` czyta
-ten plik dla kazdego konsumenta artefaktu producenta z foreach. Konsumenta, ktorego wszyscy
+ten plik dla konsumenta artefaktu, gdy wybranym producentem jest krok z foreach (`_producent`:
+najblizszy niepominiety, a gdy wszyscy pominieci, najblizszy). Konsumenta, ktorego wszyscy
 producenci artefaktu z `consumes` wypadli, graf pomija. Gdy zginelo samo zrodlo `foreach` (bez
 `consumes`), graf pomija krok tylko przy utracie z presetu i bez `approval`; inaczej krok konczy sie
 bledem, o ile w repozytorium nie lezy starszy plik listy (HAR-248).
@@ -192,6 +193,8 @@ class Przygotowany:
     wylaczone: frozenset[str] = frozenset()
     # z ostatniego planu: kroki pominiete presetem, ich artefaktow nie ma na dysku
     pominiete_presetem: frozenset[str] = frozenset()
+    # z ostatniego planu: wszystkie kroki POMINIETY (dowolny powod), do wyboru producenta
+    pominiete: frozenset[str] = frozenset()
 
 
 # Wykonawca kroku systemowego: (krok, przygotowany run) -> wynik. Kazdy krok systemowy ma
@@ -329,15 +332,28 @@ def _przodkowie(p: Przygotowany, id_kroku: str) -> Iterator[Krok]:
         stos.extend(krok.needs)
 
 
-def _krok_producenta(p: Przygotowany, id_kroku: str, artefakt: str) -> str | None:
-    """Id kroku systemowego, ktory produkuje `artefakt` i jest przodkiem `id_kroku` (albo None).
+def _producent(
+    p: Przygotowany, id_kroku: str, artefakt: str, tylko_systemowy: bool = False,
+) -> Krok | None:
+    """Wspolny wybor producenta `artefakt` wsrod przodkow: najblizszy niepominiety, a gdy wszyscy
+    sa pominieci, najblizszy (jego brak zglasza dalej czytajacy). `None`: brak producenta.
+    `tylko_systemowy`: kandydatami sa wylacznie kroki systemowe."""
+    kandydaci = [
+        k for k in _przodkowie(p, id_kroku)
+        if not (tylko_systemowy and k.skill is not None) and artefakt in (
+            opis_kroku(k).produces if k.skill is None else p.rejestr.skille[k.skill].produces)]
+    return next(
+        (k for k in kandydaci if k.id not in p.pominiete), kandydaci[0] if kandydaci else None)
 
-    Producent skillowy nie jest tu potrzebny: wolajacy szukaja tylko artefaktu kroku
-    systemowego, ktory zapisuje pod `<katalog_runu>/<id kroku>/`."""
-    for krok in _przodkowie(p, id_kroku):
-        if krok.skill is None and artefakt in opis_kroku(krok).produces:
-            return krok.id
-    return None
+
+def _krok_producenta(p: Przygotowany, id_kroku: str, artefakt: str) -> str | None:
+    """Id kroku systemowego, ktory produkuje `artefakt` i jest przodkiem `id_kroku` (albo None):
+    najblizszy niepominiety, a gdy wszystkie pominiete, najblizszy.
+
+    Producent skillowy sie nie liczy (takze blizszy w grafie): wolajacy szukaja tylko artefaktu
+    kroku systemowego, ktory zapisuje pod `<katalog_runu>/<id kroku>/`."""
+    krok = _producent(p, id_kroku, artefakt, tylko_systemowy=True)
+    return None if krok is None else krok.id
 
 
 def _agenci_kroku(krok: Krok, liczba: int | None = None) -> list[str]:
@@ -354,12 +370,12 @@ def _agenci_kroku(krok: Krok, liczba: int | None = None) -> list[str]:
 
 
 def _producent_skilla(p: Przygotowany, id_kroku: str, artefakt: str) -> Krok:
-    """Najblizszy przodek ze skillem, ktory produkuje `artefakt`. Wolac tylko, gdy `_wejscie` zwrocilo
+    """Producent `artefakt` ze skillem, ten sam co w `_wejscie`. Wolac tylko, gdy `_wejscie` zwrocilo
     sama nazwe artefaktu: wtedy producent jest skillowy (krok systemowy dalby sciezke bezwzgledna,
     a brak producenta odrzuca walidator `foreach_bez_producenta`)."""
-    return next(
-        k for k in _przodkowie(p, id_kroku)
-        if k.skill is not None and artefakt in p.rejestr.skille[k.skill].produces)
+    krok = _producent(p, id_kroku, artefakt)
+    assert krok is not None and krok.skill is not None
+    return krok
 
 
 def _plik_liczby(katalog_runu: Path, krok: Krok) -> Path:
@@ -475,30 +491,28 @@ def _wejscia_wariantow(
 
 def _wejscie(p: Przygotowany, id_kroku: str, artefakt: str) -> list[str]:
     """Wejscia agenta dla artefaktu: sciezka bezwzgledna z kroku systemowego, sciezki wszystkich
-    wariantow z producenta z `fanout > 1` albo `foreach` (N utrwalone, HAR-98; najblizszy przodek
-    wygrywa), kopia zwyciezcy przy consensus, sciezka w katalogu runu od jedynego wariantu roli
-    bez zapisu, inaczej sama nazwa."""
-    for krok in _przodkowie(p, id_kroku):
-        if krok.skill is None:
-            if artefakt in opis_kroku(krok).produces:
-                return [str(p.worktree.katalog_runu / krok.id / artefakt)]
-        elif artefakt in p.rejestr.skille[krok.skill].produces:
-            # najblizszy producent konczy szukanie
-            if krok.foreach is not None:
-                # producent z foreach (HAR-98): jeden wariant na pozycje listy; N utrwalone przy
-                # starcie producenta (nie z listy, ktora agent mogl zmienic)
-                return _wejscia_wariantow(
-                    p, krok, artefakt, _liczba_wierszy(p.worktree.katalog_runu, krok))
-            if krok.fanout > 1 and krok.consensus is not None:
-                return [(KATALOG_ARTEFAKTOW / artefakt).as_posix()]   # kopia zwyciezcy (HAR-95)
-            if krok.fanout > 1:
-                return _wejscia_wariantow(p, krok, artefakt)
-            skill = p.rejestr.skille[krok.skill]
-            if profil_roli(skill.role).zapis:
-                return [artefakt]
-            return [str(_sciezka_artefaktu_wariantu(p, krok, skill, krok.id, artefakt, jeden=True))]
-    # wszyscy producenci wypadli presetem: brak wejscia, nie plik o tej nazwie z repozytorium
-    return [] if p.pominiete_presetem else [artefakt]
+    wariantow z producenta z `fanout > 1` albo `foreach` (N utrwalone, HAR-98), kopia zwyciezcy
+    przy consensus, sciezka w katalogu runu od jedynego wariantu roli bez zapisu, inaczej sama
+    nazwa. Producenta wybiera `_producent`."""
+    krok = _producent(p, id_kroku, artefakt)
+    if krok is None:
+        # wszyscy producenci wypadli presetem: brak wejscia, nie plik o tej nazwie z repozytorium
+        return [] if p.pominiete_presetem else [artefakt]
+    if krok.skill is None:
+        return [str(p.worktree.katalog_runu / krok.id / artefakt)]
+    if krok.foreach is not None:
+        # producent z foreach (HAR-98): jeden wariant na pozycje listy; N utrwalone przy
+        # starcie producenta (nie z listy, ktora agent mogl zmienic)
+        return _wejscia_wariantow(
+            p, krok, artefakt, _liczba_wierszy(p.worktree.katalog_runu, krok))
+    if krok.fanout > 1 and krok.consensus is not None:
+        return [(KATALOG_ARTEFAKTOW / artefakt).as_posix()]   # kopia zwyciezcy (HAR-95)
+    if krok.fanout > 1:
+        return _wejscia_wariantow(p, krok, artefakt)
+    skill = p.rejestr.skille[krok.skill]
+    if profil_roli(skill.role).zapis:
+        return [artefakt]
+    return [str(_sciezka_artefaktu_wariantu(p, krok, skill, krok.id, artefakt, jeden=True))]
 
 
 async def _krok_systemowy(krok: Krok, p: Przygotowany) -> WynikKroku:
@@ -1079,6 +1093,9 @@ async def _wykonaj_plan(
                     run_id, "step_skipped", id_kroku, id_kroku,
                     f"{plan.powody[id_kroku].value}: {powod}",
                     attempt=startowane.get(id_kroku, 0) + 1))
+            # od nowa w kazdym obiegu: petla naprawcza cofa stany, wznowienie wnosi je z checkpointu
+            p = replace(p, pominiete=frozenset(
+                i for i, stan in stany.items() if stan is StanKroku.POMINIETY))
             for id_kroku in plan.do_startu:
                 if blad_zapisu is not None:
                     break      # bez dalszych startow; kroki w toku dobiegaja konca
