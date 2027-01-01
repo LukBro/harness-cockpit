@@ -885,8 +885,9 @@ async def _do_odbioru(serwis, tenant_id: str, run_id: str) -> Run:
 
 async def _diff(serwis, tenant_id: str, run_id: str, wyslij, polaczone=(B1, B2)) -> str:
     async with serwis.maker() as s:
-        return await asyncio.wait_for(
+        diff, _slad = await asyncio.wait_for(
             odbior.diff_runu(s, run_id, tenant_id, frozenset(polaczone), wyslij), 10)
+        return diff
 
 
 # --- run_do_odbioru: czy run mozna odebrac ------------------------------------------
@@ -1262,7 +1263,7 @@ async def test_diff_runu_zwraca_200_z_plikiem_zmienionym_i_nowym_bez_plikow_runu
     r = await _pobierz_diff(http.klient, RUN_ID)
 
     assert r.status_code == 200
-    assert set(r.json()) == {"diff"}
+    assert set(r.json()) == {"diff", "slad"}
     diff = r.json()["diff"]
     assert "diff --git a/a.txt b/a.txt" in diff and "+zmieniona linia" in diff
     assert "diff --git a/nowy.txt b/nowy.txt" in diff and "--- /dev/null" in diff

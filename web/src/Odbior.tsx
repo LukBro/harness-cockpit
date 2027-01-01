@@ -5,6 +5,8 @@ import type { DiffRunu, ZdarzenieRunu as Zdarzenie } from "./api";
 const KOMUNIKAT_SIEC_ODBIORU = "Brak połączenia z kokpitem.";
 const KOMUNIKAT_NIECZYTELNY = "Nie udało się odczytać szczegółów tego wpisu.";
 const KOMUNIKAT_PUSTY_DIFF = "Brak zmian do pokazania.";
+const OGRANICZENIE_SLADU =
+  "Rekonstrukcja obejmuje tylko zapisy narzędziami Write, Edit, MultiEdit i NotebookEdit. Zmiany przez Bash, w runach sprzed śledzenia zapisów i ze ścieżką dłuższą niż 500 znaków pojawią się jako „poza śladem narzędzi”. Kolizji między wariantami jednego kroku nie wykrywamy.";
 
 const ETYKIETA_WPISU: Record<string, string> = {
   integrated: "Zintegrowano",
@@ -42,7 +44,8 @@ async function detailLubKod(r: Response): Promise<string> {
 }
 
 export function Odbior({ runId, zdarzenia, odswiez }: { runId: string; zdarzenia: Zdarzenie[]; odswiez: () => void }) {
-  const [diff, setDiff] = useState<string | null>(null);
+  // slad opcjonalny mimo kontraktu: starszy kokpit pod nowym frontem nie moze wywrocic widoku
+  const [wynik, setWynik] = useState<{ diff: string; slad?: DiffRunu["slad"] } | null>(null);
   const [pobieramDiff, setPobieramDiff] = useState(false);
   const [potwierdzam, setPotwierdzam] = useState(false);
   const [wysylam, setWysylam] = useState(false);
@@ -71,7 +74,7 @@ export function Odbior({ runId, zdarzenia, odswiez }: { runId: string; zdarzenia
         return;
       }
       const dane: DiffRunu = await r.json();
-      setDiff(typeof dane.diff === "string" ? dane.diff : "");
+      setWynik({ diff: typeof dane.diff === "string" ? dane.diff : "", slad: dane.slad });
     } catch {
       setBlad(`Nie udało się pobrać diffu: ${KOMUNIKAT_SIEC_ODBIORU}`);
     } finally {
@@ -110,14 +113,49 @@ export function Odbior({ runId, zdarzenia, odswiez }: { runId: string; zdarzenia
       <button data-testid="odbior-pokaz-diff" onClick={() => void pokazDiff()} disabled={pobieramDiff}>
         {pobieramDiff ? "Pobieram diff…" : "Pokaż diff"}
       </button>
-      {diff !== null &&
-        (diff === "" ? (
-          <p data-testid="odbior-diff-pusty">{KOMUNIKAT_PUSTY_DIFF}</p>
-        ) : (
-          <pre data-testid="odbior-diff" style={{ overflowX: "auto", background: "var(--code-bg)", padding: 8 }}>
-            {diff}
-          </pre>
-        ))}
+      {wynik !== null && (
+        <>
+          <div style={{ display: "flex", gap: 16, alignItems: "flex-start" }}>
+            <div data-testid="slad-kolumna-narzedzia" style={{ flex: "1 1 0", minWidth: 0, overflowWrap: "anywhere" }}>
+              <h3 style={{ fontSize: 14 }}>Zapisy narzędzi</h3>
+              {!wynik.slad ? (
+                <p>Kokpit nie przysłał śladu zapisów.</p>
+              ) : wynik.slad.zapisy.length === 0 ? (
+                <p>Brak zapisów narzędzi.</p>
+              ) : (
+                <ul>
+                  {wynik.slad.zapisy.map((z) => (
+                    <li key={JSON.stringify([z.sciezka, z.step_id, z.agent_id])} data-testid="slad-zapis">
+                      <code>{z.sciezka}</code> · {z.step_id} · {z.agent_id || "wątek główny"}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div data-testid="slad-kolumna-git" style={{ flex: "1 1 0", minWidth: 0 }}>
+              <h3 style={{ fontSize: 14 }}>Diff z gita</h3>
+              {wynik.diff === "" ? (
+                <p data-testid="odbior-diff-pusty">{KOMUNIKAT_PUSTY_DIFF}</p>
+              ) : (
+                <pre data-testid="odbior-diff" style={{ overflowX: "auto", background: "var(--code-bg)", padding: 8 }}>
+                  {wynik.diff}
+                </pre>
+              )}
+            </div>
+          </div>
+          {wynik.slad?.poza_sladem.map((sciezka) => (
+            <p key={sciezka} data-testid="slad-poza">
+              {sciezka} — zmienione poza śladem narzędzi
+            </p>
+          ))}
+          {wynik.slad?.kolizje.map((k) => (
+            <p key={k.sciezka} data-testid="slad-kolizja">
+              Uwaga: {k.sciezka} zapisały równoległe kroki: {k.kroki.join(", ")}
+            </p>
+          ))}
+          <p data-testid="slad-ograniczenie">{OGRANICZENIE_SLADU}</p>
+        </>
+      )}
       {!zintegrowany && (
         <p>
           {!potwierdzam ? (

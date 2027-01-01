@@ -120,6 +120,15 @@ class EventIn(BaseModel):
     model_profilu: str | None = Field(default=None, min_length=1, max_length=200)
     backend: str | None = Field(default=None, min_length=1, max_length=64)
     artefakt: str | None = Field(default=None, min_length=1, max_length=500)
+    # HAR-266: plik zapisany narzedziem, wzgledem worktree; tylko w hook:PostToolUse
+    sciezka: str | None = Field(default=None, min_length=1, max_length=500)
+
+    @field_validator("sciezka")
+    @classmethod
+    def _sciezka_wewnatrz_worktree(cls, wartosc: str | None) -> str | None:
+        if wartosc is not None and (wartosc.startswith("/") or ".." in wartosc.split("/")):
+            raise ValueError("sciezka musi byc wzgledna i bez '..'")
+        return wartosc
 
     def dane(self) -> dict | None:
         """Podane pola dowodowe jako `Event.dane`; zadne nie podane to None (SQL NULL), nie `{}`."""
@@ -134,7 +143,7 @@ class EventIn(BaseModel):
             dane["artefakty"] = self.artefakty
         if self.manifest is not None:
             dane["manifest"] = [w.model_dump() for w in self.manifest]
-        for pole in ("model_profilu", "backend", "artefakt"):
+        for pole in ("model_profilu", "backend", "artefakt", "sciezka"):
             if (wartosc := getattr(self, pole)) is not None:
                 dane[pole] = wartosc
         return dane or None
@@ -556,8 +565,27 @@ class Artefakt(BaseModel):
     full_len: int      # rozmiar całego pliku w bajtach, także bez obcięcia
 
 
+class ZapisNarzedzia(BaseModel):
+    sciezka: str
+    step_id: str
+    agent_id: str      # "" = watek glowny
+
+
+class KolizjaZapisu(BaseModel):
+    sciezka: str
+    kroki: list[str]
+
+
+class SladZmian(BaseModel):
+    """Zapisy narzedziami obok diffu (HAR-266)."""
+    zapisy: list[ZapisNarzedzia]
+    poza_sladem: list[str]
+    kolizje: list[KolizjaZapisu]
+
+
 class DiffRunu(BaseModel):
     diff: str
+    slad: SladZmian
 
 
 class Zintegrowano(BaseModel):

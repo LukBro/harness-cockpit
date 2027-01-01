@@ -575,10 +575,14 @@
           "diff": {
             "title": "Diff",
             "type": "string"
+          },
+          "slad": {
+            "$ref": "#/components/schemas/SladZmian"
           }
         },
         "required": [
-          "diff"
+          "diff",
+          "slad"
         ],
         "title": "DiffRunu",
         "type": "object"
@@ -1074,6 +1078,19 @@
             "title": "Run Id",
             "type": "string"
           },
+          "sciezka": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sciezka"
+          },
           "session_id": {
             "anyOf": [
               {
@@ -1302,6 +1319,27 @@
           "pominiete"
         ],
         "title": "KatalogOdswiezony",
+        "type": "object"
+      },
+      "KolizjaZapisu": {
+        "properties": {
+          "kroki": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Kroki",
+            "type": "array"
+          },
+          "sciezka": {
+            "title": "Sciezka",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sciezka",
+          "kroki"
+        ],
+        "title": "KolizjaZapisu",
         "type": "object"
       },
       "KomentarzTicketu": {
@@ -3268,6 +3306,39 @@
         "title": "SkrotTicketu",
         "type": "object"
       },
+      "SladZmian": {
+        "description": "Zapisy narzedziami obok diffu (HAR-266).",
+        "properties": {
+          "kolizje": {
+            "items": {
+              "$ref": "#/components/schemas/KolizjaZapisu"
+            },
+            "title": "Kolizje",
+            "type": "array"
+          },
+          "poza_sladem": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Poza Sladem",
+            "type": "array"
+          },
+          "zapisy": {
+            "items": {
+              "$ref": "#/components/schemas/ZapisNarzedzia"
+            },
+            "title": "Zapisy",
+            "type": "array"
+          }
+        },
+        "required": [
+          "zapisy",
+          "poza_sladem",
+          "kolizje"
+        ],
+        "title": "SladZmian",
+        "type": "object"
+      },
       "StrukturaWorkflowu": {
         "properties": {
           "kroki": {
@@ -4207,6 +4278,29 @@
           "sha"
         ],
         "title": "Zacommitowano",
+        "type": "object"
+      },
+      "ZapisNarzedzia": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "sciezka": {
+            "title": "Sciezka",
+            "type": "string"
+          },
+          "step_id": {
+            "title": "Step Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sciezka",
+          "step_id",
+          "agent_id"
+        ],
+        "title": "ZapisNarzedzia",
         "type": "object"
       },
       "ZapisSkilla": {

@@ -18,7 +18,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from cockpit.kernel.events import normalize
+from cockpit.kernel.events import KLUCZE_SCIEZKI, normalize
 from cockpit.services.errors import BladDziedziny
 from cockpit.services.invariants import Rola
 from runner import bufor
@@ -163,6 +163,11 @@ def ustawienia_hookow(
         if "matcher" in opcje:
             grupa["matcher"] = opcje["matcher"]
         hooki[zdarzenie] = [grupa]
+    # HAR-266: slad zapisow narzedzi, niezaleznie od phase_timer
+    hooki["PostToolUse"].append({
+        "matcher": "|".join(KLUCZE_SCIEZKI),
+        "hooks": [{"type": "command", "command": polecenie}],
+    })
     if rola is not None and worktree is not None:
         # WHY brak `|| true` i `if`: odmowa idzie kodem 0 i JSON-em na stdout, a straz jest
         # fail-closed sama - zdjecie kodu wyjscia albo warunek wylaczylyby ja po cichu.
@@ -177,8 +182,10 @@ class CzytnikHookow:
     """Przyrostowy czytnik pliku hookow jednego kroku."""
 
     def __init__(
-        self, plik: Path, run_id: str, step_id: str, *, interwal: float = 0.2
+        self, plik: Path, run_id: str, step_id: str, *, worktree: Path | None = None,
+        interwal: float = 0.2,
     ) -> None:
+        self.worktree = worktree
         self.plik = plik
         self.run_id = run_id
         self.step_id = step_id
@@ -334,8 +341,32 @@ def _tekst_odmowy(ev: dict) -> str:
     return f"{narzedzie}: {komenda} [role={rola}]"
 
 
-def do_wysylki(ev: dict, run_id: str, step_id: str) -> dict:
+# limit `EventIn.sciezka`; spojnosc pilnuja testy na 500/501 znakach po obu stronach
+_MAKS_SCIEZKI = 500
+
+
+def _sciezka_w_worktree(ev: dict, worktree: Path | None) -> str | None:
+    """Sciezka zapisu wzgledem worktree albo None; z maszyny uzytkownika nie wychodzi nic
+    spoza worktree ani z `.cockpit/_run/` (artefakty runu)."""
+    extra = ev.get("extra")
+    surowa = extra.get("sciezka") if isinstance(extra, dict) else None
+    if worktree is None or not isinstance(surowa, str) or not Path(surowa).is_absolute():
+        return None
+    try:
+        wzgledna = Path(surowa).resolve().relative_to(worktree.resolve())
+        tekst = wzgledna.as_posix()
+        tekst.encode()  # samotny surogat wywrocilby serializacje i zadanie przekazywania
+    except (OSError, ValueError, RuntimeError):
+        return None
+    if tekst == "." or wzgledna.parts[:2] == (".cockpit", "_run") or len(tekst) > _MAKS_SCIEZKI:
+        return None
+    return tekst
+
+
+def do_wysylki(ev: dict, run_id: str, step_id: str, worktree: Path | None = None) -> dict:
     """Zdarzenie hooka -> pola wysylane w gore: same metadane, nigdy tresc.
+
+    Jedyne pole z `tool_input` to `sciezka` udanego zapisu, wzgledna wobec `worktree` (HAR-266).
 
     Wynik budowany jawnie z bialej listy kluczy (nie `{**ev}`): `extra`, `tool_input`,
     `tool_response` i reszta tresci nie maja jak wyjsc. Brak pomiaru to `None`, nie 0.
@@ -355,7 +386,7 @@ def do_wysylki(ev: dict, run_id: str, step_id: str) -> dict:
     text = tool or phase or ""
     if event == "ToolDenied":
         text = _tekst_odmowy(ev)
-    return {
+    wysylka = {
         "kind": kind,
         "run_id": run_id,
         "step_id": step_id,
@@ -366,6 +397,9 @@ def do_wysylki(ev: dict, run_id: str, step_id: str) -> dict:
         "duration_ms": ms if isinstance(ms, int) and not isinstance(ms, bool) else None,
         "text": text,
     }
+    if event == "PostToolUse" and (sciezka := _sciezka_w_worktree(ev, worktree)) is not None:
+        wysylka["sciezka"] = sciezka
+    return wysylka
 
 
 async def przekazuj(czytnik: CzytnikHookow, wyslij) -> None:
@@ -378,7 +412,7 @@ async def przekazuj(czytnik: CzytnikHookow, wyslij) -> None:
     while True:
         ev = await czytnik.kolejka.get()
         try:
-            wysylka = do_wysylki(ev, czytnik.run_id, czytnik.step_id)
+            wysylka = do_wysylki(ev, czytnik.run_id, czytnik.step_id, czytnik.worktree)
             await wyslij(**wysylka)
             if ev.get("event") == "ToolDenied":
                 narzedzie, komenda, _ = _dane_odmowy(ev)
