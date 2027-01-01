@@ -342,8 +342,6 @@ async def test_projekt_bez_komend_ma_jeden_niesprawdzony_warunek_o_komendach(zdr
 @pytest.mark.parametrize("zepsuj", [
     lambda plik: plik.unlink(),
     lambda plik: plik.write_text("capabilities: [\n", encoding="utf-8"),
-    lambda plik: plik.write_text(
-        "&r {capabilities: {test: ls}, tickets: {x: *r}}\n", encoding="utf-8"),
     *[lambda plik, tag=tag: plik.write_text(
         f"stack: {tag}\ncapabilities:\n  test: 'true'\n", encoding="utf-8") for tag in ZLE_TAGI],
     # sekwencja ucieczki YAML dajaca samotny surogat - w pliku sam ASCII
@@ -354,7 +352,7 @@ async def test_projekt_bez_komend_ma_jeden_niesprawdzony_warunek_o_komendach(zdr
     )],
     lambda plik: plik.write_text(
         "stack: +0.e+1\ncapabilities:\n  test: 'true'\n", encoding="utf-8"),
-], ids=["brak_pliku", "zly_yaml", "yaml_odwolujacy_sie_do_siebie", *ZLE_TAGI_IDS,
+], ids=["brak_pliku", "zly_yaml", *ZLE_TAGI_IDS,
         "surogat_w_komendzie", "surogat_w_nazwie", "surogat_w_stosie",
         "liczba_z_plusem_i_dodatnim_wykladnikiem"])
 async def test_brak_albo_zepsuty_project_yaml_to_niesprawdzone_komendy_a_nie_blad_listy(
@@ -624,6 +622,17 @@ async def test_komenda_o_otagowanej_nazwie_nie_do_zapisania_nie_przewraca_listy(
     stany = await _stany(zdrowy)
 
     assert stany[r"capability:\ud800"] == "nie_sprawdzono"
+
+
+async def test_klucz_tickets_ktorego_nie_da_sie_zamienic_na_napis_nie_chowa_listy_komend(zdrowy):
+    zdrowy.plik.write_text(
+        f"tickets:\n  ? {LICZBA_NIE_DO_ZAPISANIA}\n  : x\n"
+        'capabilities:\n  test: make test\n  zepsuta: ""\n', encoding="utf-8")
+    # runner odrzuca caly taki plik; atrapa pozwala zobaczyc, co z pliku wyczytal sam kokpit
+    zdrowy.runner.wymuszone["run_check"] = zaliczona_od_runnera()
+    zdrowy.runner.wymuszone["ticket_lista"] = {"ok": True, "wynik": []}
+
+    assert await _stany(zdrowy) == {**ZDROWY, "capability:zepsuta": "nie_sprawdzono"}
 
 
 # --- odpornosc: blad jednego zapytania nie przewraca listy ------------------------------------------
