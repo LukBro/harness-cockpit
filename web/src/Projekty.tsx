@@ -117,6 +117,8 @@ export function Projekty({
       <div ref={podlaczanie}>
         <Podlaczanie
           naPodlaczeniu={() => {
+            // Pusta lista sprzed podlaczenia to juz "nie wiadomo".
+            lista.setDane((d) => (d?.length ? d : null));
             lista.ponow();
             naPodlaczeniu();
           }}

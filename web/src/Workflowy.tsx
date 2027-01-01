@@ -67,6 +67,7 @@ export function Workflowy({
   runnery,
   projekty,
   idz,
+  naZmiane,
 }: {
   projektId: string;
   offline: boolean;
@@ -76,15 +77,23 @@ export function Workflowy({
   projekty: StanProjektu["projekty"];
   // Brak = widok ukryty: stanu pustego nie renderujemy.
   idz?: (a: Adres) => void;
+  naZmiane: () => void;
 }) {
   const [proba, setProba] = useState(0);
   const [wynik, setWynik] = useState<{ projekt: string; lista: WorkflowNaLiscie[]; blad: string | null } | null>(null);
   const ostatniRun = useRunyProjektu(projektId);
-  const odswiez = () => setProba((p) => p + 1);
-
-  useEffect(() => {
+  const odswiez = () => {
     setWynik(null);
-    if (offline || projektId === "") return;
+    setProba((p) => p + 1);
+    naZmiane();
+  };
+  const widoczny = idz !== undefined;
+
+  // Powrot na ekran pobiera od nowa: w ukryciu Builder mogl zapisac pierwszy workflow.
+  useEffect(() => {
+    // Pusta lista i blad sprzed tego odczytu to "nie wiadomo"; kafelki zostaja (maja otwarte panele).
+    setWynik((w) => (w?.lista.length ? w : null));
+    if (!widoczny || offline || projektId === "") return;
     let anulowano = false;
     (async () => {
       let lista: WorkflowNaLiscie[] = [];
@@ -102,7 +111,7 @@ export function Workflowy({
     return () => {
       anulowano = true;
     };
-  }, [projektId, offline, proba]);
+  }, [projektId, offline, proba, widoczny]);
 
   function tresc() {
     // offline zawsze daje przeszkode (brak runnera albo runner offline).

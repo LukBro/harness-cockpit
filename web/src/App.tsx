@@ -207,6 +207,8 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
   const niezapisaneWBuilderze = useRef(false);
   // Licznik udanych odswiezen katalogu: Builder pobiera po nim skille i waliduje od nowa.
   const [katalog, setKatalog] = useState(0);
+  // Licznik zmian z kafelkow: okno uruchomienia pobiera po nim liste workflow.
+  const [zmianyWorkflow, setZmianyWorkflow] = useState(0);
   const moznaPorzucic = () => !niezapisaneWBuilderze.current || window.confirm("Porzucić niezapisane zmiany?");
   // Z niezapisanymi zmianami nie przeladowujemy i nie pytamy (ponawiana walidacja otwieralaby okno w kolko).
   // Ref, nie stan: wolajacy trzymaja stare domkniecia. Po odmontowaniu ref jest false, wiec znowu przeladowanie.
@@ -251,8 +253,8 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
         <NaglowekSekcji tytul="Workflowy" zdanie="Automaty dla poszczególnych czynności. Każdy złożony ze skilli." />
         {stanRunnera === "offline" && <PasekTrybuOdczytu />}
         {/* idz tylko na ekranie: ukryty widok nie renderuje stanow pustych. */}
-        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={otworzWBuilderze} runnery={runnery} projekty={projekt.projekty} idz={adres === "/" ? idz : undefined} />
-        <WidokRunu idz={adres === "/" ? idz : undefined} zKafelka={zKafelka}poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
+        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={otworzWBuilderze} runnery={runnery} projekty={projekt.projekty} idz={adres === "/" ? idz : undefined} naZmiane={() => setZmianyWorkflow((n) => n + 1)} />
+        <WidokRunu zmianyWorkflow={zmianyWorkflow} idz={adres === "/" ? idz : undefined} zKafelka={zKafelka} poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
         <Definicje stanRunnera={stanRunnera} naOdswiezenie={() => setKatalog((n) => n + 1)} />
         <PanelRunnerow />
       </div>
@@ -266,7 +268,7 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
         <>
           <NaglowekSekcji tytul="Skille" />
           {/* key: zmiana projektu zamyka edytor, zeby zapis nie trafil do innego projektu. */}
-          <Skille key={projekt.projektId} projektId={projekt.projektId} runnerOnline={stanRunnera === "online"} />
+          <Skille key={projekt.projektId} projektId={projekt.projektId} runnerOnline={stanRunnera === "online"} runnery={runnery} projekty={projekt.projekty} idz={idz} />
         </>
       )}
       {adres === "/statystyki" && <NaglowekSekcji tytul="Statystyki" />}
@@ -283,6 +285,9 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
             <Builder
               key={projekt.projektId}
               widoczny={adres === "/builder"}
+              runnery={runnery}
+              projekty={projekt.projekty}
+              idz={idz}
               katalog={katalog}
               niezapisaneRef={niezapisaneWBuilderze}
               projekt={Array.isArray(projekt.projekty) ? (projekt.projekty.find((p) => p.id === projekt.projektId)?.name ?? "") : ""}

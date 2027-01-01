@@ -38,7 +38,7 @@ function LinkUstawien({ naUstawienia }: { naUstawienia?: () => void }) {
 
 // Listy zalezne od projektu: tickety (409 blokuje pole) i workflow. Stany sa osobne, bo brak tokenu
 // dotyczy tylko ticketow. Wynik niesie id projektu: odpowiedz o innym projekcie sie nie liczy.
-export function useListyProjektu(projektId: string, offline: boolean) {
+export function useListyProjektu(projektId: string, offline: boolean, widoczny: boolean, zmianyWorkflow: number) {
   const [proba, setProba] = useState(0);
   // Osobno od `proba`: odswiezenie po 409 podgladu nie przeladowuje workflow.
   const [probaTicketow, setProbaTicketow] = useState(0);
@@ -73,10 +73,10 @@ export function useListyProjektu(projektId: string, offline: boolean) {
     };
   }, [projektId, offline, proba, probaTicketow]);
 
-  // null = ladowanie.
+  // null = ladowanie. Ukrycie tez czysci: po powrocie stara lista nie moze udawac aktualnej (Builder mogl zapisac).
   useEffect(() => {
     setWorkflowy(null);
-    if (offline || projektId === "") return;
+    if (!widoczny || offline || projektId === "") return;
     let anulowano = false;
     const zapisz = (lista: WorkflowNaLiscie[], blad: string | null) => {
       if (!anulowano) setWorkflowy({ projekt: projektId, lista, blad });
@@ -95,7 +95,7 @@ export function useListyProjektu(projektId: string, offline: boolean) {
     return () => {
       anulowano = true;
     };
-  }, [projektId, offline, proba]);
+  }, [projektId, offline, proba, widoczny, zmianyWorkflow]);
 
   const biezace = !offline && tickety?.projekt === projektId ? tickety : null;
   const wf = !offline && workflowy?.projekt === projektId ? workflowy : null;

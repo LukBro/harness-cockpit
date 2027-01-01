@@ -1,8 +1,11 @@
 // Sekcja Skille (HAR-195): biblioteka kafelkow aktywnego projektu i edytor.
 import { useEffect, useState } from "react";
-import { odczytaj, type CapabilitiesProjektu, type ListaRol, type ListaSkilli } from "./api";
+import { odczytaj, type CapabilitiesProjektu, type ListaRol, type ListaSkilli, type RunnerZespolu } from "./api";
+import type { Adres } from "./powloka/Nawigacja";
+import type { StanProjektu } from "./powloka/Projekt";
 import { EdytorSkilla, type Role } from "./skille/EdytorSkilla";
 import { KafelekSkilla } from "./skille/KafelekSkilla";
+import { krokBezProjektu } from "./stany-puste";
 import { Przycisk } from "./ui/Przycisk";
 import { RamkaOstrzezenia } from "./ui/RamkaOstrzezenia";
 import { Siatka } from "./ui/Siatka";
@@ -11,7 +14,19 @@ import { StanPusty } from "./ui/StanPusty";
 
 const KLASA_FILTRA = "ml-2 rounded-control border border-solid border-control-line bg-control-bg px-3 py-2 font-sans text-[14px] text-ink";
 
-export function Skille({ projektId, runnerOnline }: { projektId: string; runnerOnline: boolean }) {
+export function Skille({
+  projektId,
+  runnerOnline,
+  runnery,
+  projekty,
+  idz,
+}: {
+  projektId: string;
+  runnerOnline: boolean;
+  runnery: RunnerZespolu[] | null;
+  projekty: StanProjektu["projekty"];
+  idz: (a: Adres) => void;
+}) {
   const [proba, setProba] = useState(0);
   const [skille, setSkille] = useState<ListaSkilli | { blad: string } | null>(null);
   const [role, setRole] = useState<Role>("ladowanie");
@@ -82,7 +97,11 @@ export function Skille({ projektId, runnerOnline }: { projektId: string; runnerO
     setEdytor({ skillId });
   }
 
-  if (projektId === "") return <p className="text-muted">Wybierz projekt, aby zobaczyć skille.</p>;
+  if (projektId === "") {
+    const krok = krokBezProjektu(runnery, projekty);
+    if (krok) return <StanPusty id={krok} runnery={runnery} naAkcje={idz} />;
+    return <p className="text-muted">Wybierz projekt, aby zobaczyć skille.</p>;
+  }
 
   function biblioteka() {
     if (skille === null) return <p className="text-muted">Ładowanie skilli…</p>;

@@ -112,6 +112,7 @@ export function WidokRunu({
   zapomnijRun,
   zKafelka,
   idz,
+  zmianyWorkflow,
 }: {
   poWygasnieciuSesji: () => void;
   stanRunnera: StanRunnera;
@@ -126,6 +127,8 @@ export function WidokRunu({
   zKafelka?: { nazwa: string };
   // Brak = widok ukryty: stanu pustego nie renderujemy.
   idz?: (a: Adres) => void;
+  // Rosnie, gdy kafelki zmienily liste workflow (duplikat, import).
+  zmianyWorkflow: number;
 }) {
   const offline = stanRunnera === "offline";
   const [runId, setRunId] = useState<string | null>(runZAdresu);
@@ -145,7 +148,7 @@ export function WidokRunu({
   const { projektId, projekty, wyboryCzlowieka } = projekt;
   const [wklejony, setWklejony] = useState("");
   const [adres, setAdres] = useState("");
-  const listy = useListyProjektu(projektId, offline);
+  const listy = useListyProjektu(projektId, offline, idz !== undefined, zmianyWorkflow);
   const [ostrzezenie, setOstrzezenie] = useState<{ aktywnyRunId: string } | null>(null);
   const [powod, setPowod] = useState("");
   const [bladDecyzji, setBladDecyzji] = useState<string | null>(null);

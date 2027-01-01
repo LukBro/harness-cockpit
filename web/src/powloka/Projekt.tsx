@@ -18,7 +18,7 @@ export function useProjekt(offline: boolean) {
     const porazka = () => {
       if (!anulowano) setProjekty((p) => (Array.isArray(p) && p.length > 0 ? p : "blad"));
     };
-    setProjekty((p) => (Array.isArray(p) ? p : "ladowanie"));
+    setProjekty((p) => (Array.isArray(p) && p.length > 0 ? p : "ladowanie"));
     (async () => {
       try {
         const r = await fetchZSesja("/api/projects");

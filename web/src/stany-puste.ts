@@ -61,3 +61,9 @@ export function przeszkoda(
   if (!Array.isArray(projekty)) return undefined;
   return projekty.length === 0 ? "zero-projektow" : null;
 }
+
+// Ekran bez wybranego projektu: krok zamiast "Wybierz projekt", gdy nie ma z czego wybierac (albo nie ma runnera).
+export function krokBezProjektu(runnery: RunnerZespolu[] | null, projekty: unknown) {
+  const stoi = przeszkoda(runnery, projekty);
+  return stoi === "brak-runnera" || (Array.isArray(projekty) && projekty.length === 0) ? stoi : null;
+}
