@@ -28,7 +28,7 @@ from cockpit.db import session as db_session
 from cockpit.db.models import Base, Project, RolaWZespole
 from cockpit.settings import Settings, settings
 from procesy import czekaj, czekaj_na_warunek, czy_zyje, zabij_proces, zadanie_tla
-from runner import operacje
+from runner import operacje, wybor_katalogu
 from runner.bufor import Bufor
 from runner.client import Runner, StrumienZamkniety
 from sesja_testowa import zaloguj_klienta, zaloz_czlonka, zaloz_runnera, zaloz_wlasciciela
@@ -142,10 +142,10 @@ def _wynik(odp: dict, wynik: str, sciezka: str | None = None) -> None:
     assert odp["wynik"] == {"wynik": wynik, "sciezka": sciezka}
 
 
-def _blad(odp: dict) -> None:
-    """Blad nazwany przez operacje, nie zlapany wyjatek ani brak operacji."""
+def _blad(odp: dict, kod: str = "blad_okna") -> None:
+    """Blad nazwany przez operacje kodem dla kokpitu, nie zlapany wyjatek ani brak operacji."""
     assert odp["ok"] is False, odp
-    assert odp["kod"] not in ("blad_operacji", "nieznana_operacja"), odp
+    assert odp["kod"] == kod, odp
     assert odp["blad"]
 
 
@@ -197,7 +197,7 @@ async def test_na_macos_okno_otwiera_osascript_i_nie_potrzebuje_zmiennej_display
     assert odp["ok"] is True, odp
     assert odp["wynik"]["wynik"] == "wybrano"
     assert Path(odp["wynik"]["sciezka"]) == katalog
-    assert "choose folder" in " ".join(maszyna.wywolania())
+    assert maszyna.wywolania() == ["osascript -e POSIX path of (choose folder)"]
 
 
 @pytest.mark.parametrize("nazwa", ["app ", " app", "app\n"],
@@ -305,7 +305,7 @@ async def test_brak_programu_okna_to_czytelny_blad_a_nie_anulowanie_ani_brak_ses
 
     odp = await _wybierz()
 
-    _blad(odp)
+    _blad(odp, "brak_programu")
     assert program in odp["blad"]
 
 
@@ -314,7 +314,7 @@ async def test_nieobslugiwana_platforma_to_blad_i_zaden_program_nie_startuje(mas
     for program in ("zenity", "kdialog", "osascript"):
         maszyna.wybiera(program, _katalog(maszyna, program))
 
-    _blad(await _wybierz())
+    _blad(await _wybierz(), "nieobslugiwana_platforma")
 
     assert maszyna.wywolania() == []
 
@@ -359,6 +359,22 @@ async def test_program_okna_nie_czyta_wejscia_runnera(maszyna):
             os.close(fd)
 
     assert zapis.read_text().strip() == "/dev/null"
+
+
+async def test_komunikat_okna_w_obcym_kodowaniu_nie_psuje_anulowania(maszyna):
+    maszyna.atrapa("zenity", "printf '\\377' >&2\nexit 1")
+
+    _wynik(await _wybierz(), "anulowano")
+
+
+async def test_bez_limitu_w_zapytaniu_okno_zamyka_sie_po_domyslnym_limicie_okna(
+    maszyna, monkeypatch,
+):
+    monkeypatch.setattr(wybor_katalogu, "DOMYSLNY_LIMIT_OKNA_S", 1)
+    monkeypatch.setattr(operacje, "LIMIT_SONDY_S", 60)   # inny limit domyslny przekroczylby czas testu
+    maszyna.wisi()
+
+    _wynik(await _wybierz(), "przekroczony_czas")
 
 
 # --- zakres ---------------------------------------------------------------------------------------
@@ -450,7 +466,7 @@ async def test_drugie_zadanie_przy_otwartym_oknie_dostaje_od_razu_blad_i_nie_otw
 
         drugie = await czekaj(_wybierz(limit_s=60), 3, "drugie zadanie")
 
-        _blad(drugie)
+        _blad(drugie, "zajete")
         assert drugie["blad"] == ZAJETE
         assert not pierwsze.done()
         assert len(maszyna.wywolania()) == 1

@@ -2522,3 +2522,39 @@ async def test_rola_bez_prawa_podgladu_nie_dostaje_listy_workflow_ani_walidacji_
     assert (lista.status_code, walidacja.status_code) == (403, 403)
     assert swiat.runner.wywolania == []
 
+
+# ---- HAR-304: blokada doradcza i komunikat o wartosci nie do odeslania --------------------------
+
+async def test_zapisy_globalne_jednego_runnera_szereguje_blokada_doradcza_z_nazwa_tego_runnera():
+    wykonane: list[tuple] = []
+
+    class Sesja:
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        async def execute(self, zapytanie, parametry=None):
+            wykonane.append((zapytanie, parametry))
+            return SimpleNamespace(scalar_one_or_none=lambda: object())
+
+    await skille_api._zablokuj_runnera(Sesja(), "zespol", "r-1")
+
+    zapytanie, parametry = wykonane[0]
+    skompilowane = zapytanie.bindparams(**parametry).compile(dialect=postgresql.dialect())
+    sql = str(skompilowane).lower()
+    assert sql.startswith("select pg_advisory_xact_lock(hashtextextended("), sql
+    assert sql.endswith(", 0))"), sql
+    assert skompilowane.params == {"klucz": "skille_api.runner:r-1"}
+
+
+async def test_skill_globalny_z_wartoscia_nie_do_odeslania_to_422_z_powodem(swiat):
+    klient = await _klient_z_katalogiem(swiat)
+    # po odswiezeniu katalogu: odczyt wersji globalnej idzie prosto z pliku
+    _bajty(swiat.dom, PODKATALOG, "x",
+           _tekst_pliku('id: x\nname: "\\ud800"\nrole: author\n', "B\n"))
+
+    odp = await klient.get(
+        "/api/skills/x", params={"project": swiat.projekt_a, "scope": "global"})
+
+    assert odp.status_code == 422, odp.text
+    assert odp.json()["detail"] not in ("", "None")
+

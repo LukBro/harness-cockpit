@@ -8,15 +8,20 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
+from cockpit.services import workflow as modul
+from cockpit.services.errors import NiespojneDane
 from cockpit.services.workflow import (
     BLAD_ODCZYTU,
     BLAD_POLA,
+    BLAD_POZYCJI,
     BRAK_KROKOW,
     BRAK_SKILLA,
     NIEPOPRAWNY_YAML,
     ZDUPLIKOWANY_KLUCZ,
     Krok,
+    OnFail,
     Poziom,
     Problem,
     ma_bledy,
@@ -1249,8 +1254,302 @@ def test_usuniety_krok_nie_zostawia_pozycji_w_tekscie():
     ("name: w\nsteps:\n  plan: [niezamkniete\n", [{"id": "a", "skill": "x"}], {}),
 ], ids=["zdublowany_krok", "pozycja_nieznanego_kroku", "brak_steps", "niepoprawny_yaml"])
 def test_struktura_ktorej_nie_da_sie_naniesc_jest_bledem_dziedziny(tekst, kroki, pozycje):
-    from cockpit.services.errors import NiespojneDane
-
-    with pytest.raises(NiespojneDane):
+    with pytest.raises(NiespojneDane) as blad:
         _nanies(tekst, kroki, pozycje)
+
+    assert blad.value.args[0]
+
+
+# --- HAR-304: luki z przebiegu mutacyjnego ------------------------------------------------------
+
+
+def _po_zmianie(tekst: str, id_kroku: str, **pola) -> str:
+    workflow, _ = modul.wczytaj_workflow_z_tekstu(tekst)
+    assert workflow is not None
+    for nazwa, wartosc in pola.items():
+        setattr(_krok(workflow, id_kroku), nazwa, wartosc)
+    return _tekst_po_zapisie(workflow)
+
+
+@pytest.mark.parametrize("ostatnie_pole", [
+    "    approval: true\n",
+    "    needs:\n      - z\n",
+], ids=["komentarz_po_wartosci", "komentarz_po_ostatniej_zaleznosci"])
+def test_nowe_pole_kroku_nie_wciaga_do_srodka_komentarza_o_nastepnym_kroku(ostatnie_pole):
+    glowa = "name: w\nsteps:\n  a:\n    skill: x\n"
+    ogon = ostatnie_pole + "  # o kroku b\n  b:\n    skill: y\n"
+
+    assert _po_zmianie(glowa + ogon, "a", fanout=2) == glowa + "    fanout: 2\n" + ogon
+
+
+def test_zmiana_limitu_powtorzen_po_porazce_zapisuje_nowy_limit_w_tym_samym_wierszu():
+    tekst = "name: w\nsteps:\n  a:\n    skill: x\n    on_fail: {retry: a, max: 2}\n"
+
+    wynik = _po_zmianie(tekst, "a", on_fail=OnFail(retry="a", max=3))
+
+    assert wynik == tekst.replace("max: 2", "max: 3")
+
+
+def test_zaleznosci_dodane_i_potem_zmienione_zapisuja_sie_za_kazdym_razem(tmp_path):
+    plik = _zapisz(tmp_path, "name: w\nsteps:\n  a:\n    skill: x\n")
+    workflow, _ = wczytaj_workflow(plik)
+    assert workflow is not None
+
+    for zaleznosc in ("p", "q"):
+        _krok(workflow, "a").needs = [zaleznosc]
+        zapisz_workflow(workflow, plik)
+
+        assert plik.read_text(encoding="utf-8").endswith(f"    needs:\n      - {zaleznosc}\n")
+
+
+def test_przestawienie_krokow_zachowuje_komentarz_przy_kroku_ktorego_nie_da_sie_odczytac():
+    workflow, _ = modul.wczytaj_workflow_z_tekstu(
+        "name: w\nsteps:\n  a:\n    skill: x\n  zly: 5  # popraw\n  b:\n    skill: y\n")
+    assert workflow is not None
+    workflow.kroki = workflow.kroki[::-1]
+
+    assert _tekst_po_zapisie(workflow) == (
+        "name: w\nsteps:\n  b:\n    skill: y\n  zly: 5  # popraw\n  a:\n    skill: x\n")
+
+
+def test_zmiana_pola_nie_lamie_dlugiego_opisu_ani_nie_przesuwa_obcych_list():
+    opis = "slowo " * 20 + "koniec"
+    tekst = f"name: w\nopis: {opis}\nlista:\n  - a: 1\n    b: 2\nsteps:\n  a:\n    skill: x\n    fanout: 2\n"
+
+    assert _po_zmianie(tekst, "a", fanout=3) == tekst.replace("fanout: 2", "fanout: 3")
+
+
+def test_pytanie_o_krok_ktorego_nie_ma_w_pliku_wskazuje_jego_identyfikator():
+    workflow, _ = modul.wczytaj_workflow_z_tekstu(DWA_KROKI)
+    assert workflow is not None
+
+    with pytest.raises(KeyError) as blad:
+        workflow.surowy_krok("duch")
+
+    assert blad.value.args == ("duch",)
+
+
+def test_klucz_bedacy_ogromna_liczba_jest_bledem_dziedziny_z_powodem():
+    with pytest.raises(NiespojneDane) as blad:
+        modul._nazwa_klucza(10**5000)
+
+    assert blad.value.args[0]
+
+
+def test_niedozwolony_znak_w_pliku_to_problem_yaml_bez_numeru_linii():
+    workflow, problemy = modul.wczytaj_workflow_z_tekstu("a: 1\nb: \x07\n")
+
+    assert workflow is None
+    assert problemy == [Problem(None, NIEPOPRAWNY_YAML, "niepoprawny YAML")]
+
+
+# --- pozycje krokow na kanwie
+
+
+def test_sekcja_pozycji_ktora_nie_jest_mapa_to_ostrzezenie_dla_calego_pliku():
+    pozycje, problemy = modul._pozycje_z_mapy(CommentedMap({"positions": 5}), {"a"})
+
+    assert pozycje == {}
+    assert [(p.krok, p.kod, p.poziom) for p in problemy] == [(None, BLAD_POZYCJI, Poziom.ostrzezenie)]
+    assert isinstance(problemy[0].komunikat, str) and problemy[0].komunikat
+
+
+def test_wspolrzedna_tak_nie_zamiast_liczby_to_ostrzezenie_przy_kroku():
+    pozycje, problemy = modul._pozycje_z_mapy(
+        CommentedMap({"positions": CommentedMap({"a": {"x": True, "y": 1}})}), {"a"})
+
+    assert pozycje == {}
+    assert [(p.krok, p.kod, p.poziom) for p in problemy] == [("a", BLAD_POZYCJI, Poziom.ostrzezenie)]
+    assert isinstance(problemy[0].komunikat, str) and problemy[0].komunikat
+
+
+@pytest.mark.parametrize("obcy", ["duch", 10**5000], ids=["nieznany_krok", "ogromna_liczba"])
+def test_obcy_wpis_w_pozycjach_nie_przerywa_odczytu_nastepnych(obcy):
+    sekcja = CommentedMap()
+    sekcja[obcy] = {"x": 0, "y": 0}
+    sekcja["a"] = {"x": 1, "y": 2}
+
+    pozycje, problemy = modul._pozycje_z_mapy(CommentedMap({"positions": sekcja}), {"a"})
+
+    assert pozycje == {"a": {"x": 1.0, "y": 2.0}}
+    assert problemy == []
+
+
+def test_przesuniecie_kroku_o_numerze_zamiast_nazwy_zmienia_jego_wpis_a_nie_dopisuje_drugiego():
+    tekst = "steps:\n  1:\n    skill: a\npositions:\n  1: {x: 1, y: 2}\n"
+
+    wynik = _nanies(tekst, [{"id": "1", "skill": "a"}], {"1": {"x": 5.0, "y": 2.0}})
+
+    assert wynik == "steps:\n  1:\n    skill: a\npositions:\n  1: {x: 5.0, y: 2}\n"
+
+
+# --- struktura z kanwy: odmowy i reszta pliku
+
+
+@pytest.mark.parametrize("tekst", [
+    "steps:\n  a:\n    skill: s\n    fanout: 2\npositions: 5\n",
+    "name: X\nsteps:\n  a:\n    skill: s\n    fanout: 2\n",
+], ids=["obca_wartosc_w_pozycjach", "wielkie_litery_w_pliku"])
+def test_zmiana_pola_w_strukturze_zostawia_reszte_pliku_bez_zmian(tekst):
+    wynik = _nanies(tekst, [{"id": "a", "skill": "s", "fanout": 3}])
+
+    assert wynik == tekst.replace("fanout: 2", "fanout: 3")
+
+
+@pytest.mark.parametrize(("tekst", "kroki"), [
+    ("steps:\n  a: 5\n", [{"id": "a", "skill": "s"}]),
+    ("x: &a [*a]\nsteps:\n  a:\n    skill: s\n", [{"id": "a", "skill": "t"}]),
+    ("steps:\n  a: &k\n    skill: s\n  b: *k\n", [{"id": "a", "skill": "t"}, {"id": "b", "skill": "s"}]),
+], ids=["krok_nie_jest_mapa", "alias_na_samego_siebie", "zmiana_przecieka_przez_alias"])
+def test_odmowa_naniesienia_struktury_na_plik_podaje_powod(tekst, kroki):
+    with pytest.raises(NiespojneDane) as blad:
+        _nanies(tekst, kroki)
+
+    assert blad.value.args[0]
+
+
+@pytest.mark.parametrize(("etap", "wyjatek"), [
+    ("_zrzut", ValueError),
+    ("_nanies_strukture", KeyError),
+    ("_sprawdz_wynik", RecursionError),
+], ids=["zbyt_dluga_liczba", "brak_klucza", "zbyt_gleboka_struktura"])
+def test_blad_biblioteki_przy_zapisie_struktury_to_blad_dziedziny_z_powodem(monkeypatch, etap, wyjatek):
+    def pada(*_):
+        raise wyjatek
+
+    monkeypatch.setattr(modul, etap, pada)
+
+    with pytest.raises(NiespojneDane) as blad:
+        _nanies(PLIK_Z_UKLADEM, _struktura_pliku(), UKLAD)
+
+    assert blad.value.args[0]
+
+
+def test_wynik_ktorego_nie_da_sie_wczytac_jest_odrzucany_z_powodem():
+    with pytest.raises(NiespojneDane) as blad:
+        modul._sprawdz_wynik("name: w\n", {}, {}, set(), None)
+
+    assert blad.value.args[0]
+
+
+def test_znikniecie_pozycji_po_kroku_ktorego_nie_ma_to_zmiana_reszty_pliku():
+    przed = modul._nowy_yaml().load("steps: {}\npositions:\n  duch: {x: 1, y: 2}\n")
+    po = modul._nowy_yaml().load("steps: {}\npositions: {}\n")
+
+    assert modul._reszta_bez_zmian(przed, po, set(), set()) is False
+
+
+def test_ponowne_uzycie_kotwicy_wewnatrz_jej_wezla_nie_jest_aliasem_na_samego_siebie():
+    assert modul._alias_na_otwarta_kotwice("a: &k [&k 1, *k]\n") is False
+
+
+# --- komentarze
+
+
+@pytest.mark.parametrize(("tekst", "komentarze"), [
+    ('"x # y"  # k\n', [(0, "# k", True)]),
+    ("a: 1\nb: | # tak\n  # t1\n  # t2\nc: 2 # po\n", [(1, "# tak", True), (4, "# po", True)]),
+    ("a: 1\nb: > # tak\n  # t1\n  # t2\n", [(1, "# tak", True)]),
+    ("b: |\n# k\n", [(1, "# k", False)]),
+    ("# zero\na: 1\n", [(0, "# zero", False)]),
+    ("a: 1 #bezspacji   \nb: 2  # dwa\n", [(0, "#bezspacji", True), (1, "# dwa", True)]),
+    ("a: 1 #", [(0, "#", True)]),
+    ("a: !X#y 1\n", []),
+], ids=["kratka_w_cudzyslowie", "blok_doslowny", "blok_zwijany", "po_pustym_bloku",
+        "od_poczatku_linii", "bez_spacji_i_dwa", "na_koncu_pliku", "kratka_w_wartosci"])
+def test_komentarzem_jest_tylko_to_co_nie_nalezy_do_wartosci(tekst, komentarze):
+    assert list(modul._komentarze(tekst)) == komentarze
+
+
+@pytest.mark.parametrize(("tekst", "linie"), [
+    ("a: |\n  x\n  # y\n\nb: 1\n", {1, 2}),
+    ("a: |+\n  x\n\nb: 1\n", {1, 2}),
+    ("a: |\n  x\n\n\nb: 1\n", {1}),
+], ids=["kratka_jest_trescia", "zachowane_puste_linie", "obciete_puste_linie"])
+def test_linie_wartosci_wieloliniowej_nie_obejmuja_pustych_linii_po_niej(tekst, linie):
+    assert modul._linie_tresci(tekst, tekst.removesuffix("\n").split("\n")) == linie
+
+
+@pytest.mark.parametrize(("tekst", "naglowek", "reszta"), [
+    ("# a", "", "# a"),
+    ("# a\n", "# a\n", ""),
+    ("  # w\nb: 1\n", "  # w\n", "b: 1\n"),
+    ("---  \na: 1\n", "---  \n", "a: 1\n"),
+    ("# a\na: 1\n", "# a\n", "a: 1\n"),
+], ids=["sam_komentarz_bez_konca_linii", "sam_komentarz", "wciety_komentarz",
+        "znacznik_ze_spacjami", "jedna_linia_naglowka"])
+def test_naglowek_pliku_to_wszystko_przed_pierwsza_trescia(tekst, naglowek, reszta):
+    assert modul._odetnij_naglowek(tekst) == (naglowek, reszta)
+
+
+def test_komentarze_nad_kluczami_ida_w_kolejnosci_pliku_od_pierwszej_do_ostatniej_linii():
+    bez, bloki = modul._wytnij_komentarze("# p\nb: 1\n# s\na: 2\n# k\n")
+
+    assert bez == "b: 1\na: 2\n"
+    assert list(bloki.items()) == [(("b",), ["# p"]), (("a",), ["# s"]), ((), ["# k"])]
+
+
+def test_powtorzona_pozycja_listy_nie_przerywa_zbierania_dalszych_komentarzy():
+    bez, bloki = modul._wytnij_komentarze("l:\n- x\n- x\n# przed m\nm: 1\n")
+
+    assert bez == "l:\n- x\n- x\nm: 1\n"
+    assert bloki[("m",)] == ["# przed m"]
+
+
+def test_klucze_wskazane_przez_alias_licza_sie_tylko_tam_gdzie_je_zapisano():
+    mapa = modul._nowy_yaml().load("a: &k\n  b: 1\nc: *k\n")
+
+    assert [sciezka for sciezka, _ in modul._linie_kluczy(mapa)] == [("a",), ("a", "b"), ("c",)]
+
+
+# --- porownywanie wartosci
+
+
+def _skrot(wartosc) -> bytes:
+    return modul._odcisk(wartosc, {})
+
+
+@pytest.mark.parametrize(("jedna", "druga"), [
+    ({"a": 1}, {"b": 1}),
+    ([1], [2]),
+], ids=["inny_klucz", "inny_element_listy"])
+def test_rozne_wartosci_nie_uchodza_za_te_same(jedna, druga):
+    assert _skrot(jedna) != _skrot(druga)
+
+
+def test_wartosc_z_wlasnym_oznaczeniem_jest_rowna_tylko_przy_tym_samym_oznaczeniu_i_tresci():
+    jedna, taka_sama, inne_oznaczenie, inna_tresc = (
+        modul._nowy_yaml().load(f"a: {wpis}\n")["a"] for wpis in ("!foo x", "!foo x", "!bar x", "!foo y"))
+
+    assert _skrot(jedna) == _skrot(taka_sama)
+    assert _skrot(jedna) != _skrot(inne_oznaczenie)
+    assert _skrot(jedna) != _skrot(inna_tresc)
+
+
+def _lista_w_sobie() -> CommentedSeq:
+    lista = CommentedSeq()
+    lista.append(lista)
+    return lista
+
+
+@pytest.mark.parametrize("wartosc", [_lista_w_sobie(), 10**5000], ids=["wezel_w_sobie", "ogromna_liczba"])
+def test_wartosc_ktorej_nie_da_sie_porownac_jest_bledem_dziedziny_z_powodem(wartosc):
+    with pytest.raises(NiespojneDane) as blad:
+        _skrot(wartosc)
+
+    assert blad.value.args[0]
+
+
+def test_wspolny_wezel_jest_porownywany_tylko_raz():
+    odczyty = []
+
+    class Liczona(dict):
+        def items(self):
+            odczyty.append(1)
+            return super().items()
+
+    wspolny = Liczona(a=1)
+    _skrot([wspolny, wspolny])
+
+    assert len(odczyty) == 1
 

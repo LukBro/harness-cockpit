@@ -12,6 +12,7 @@ Nazwy testow w jezyku dziedziny, nie technologii (CLAUDE.md).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import hashlib
 import json
@@ -903,6 +904,23 @@ async def test_wiszace_dowiazanie_na_liscie_jest_pomijane_a_pozostale_wpisy_zost
 
     assert odp["ok"] is True
     assert [Path(p["sciezka"]).name for p in odp["wynik"]["pliki"]] == ["dobry.txt", "drugi.txt"]
+
+
+async def test_wiszace_dowiazanie_przegladane_jako_pierwsze_nie_urywa_listy(projekt, monkeypatch):
+    (projekt.korzen / "a_wisi").symlink_to(projekt.korzen / "nie_ma")
+    (projekt.korzen / "dobry.txt").write_text("x", encoding="utf-8")
+    prawdziwy = os.scandir
+
+    @contextlib.contextmanager
+    def po_nazwach(sciezka="."):   # kolejnosc systemu plikow jest dowolna, tu ja ustalamy
+        with prawdziwy(sciezka) as wpisy:
+            yield iter(sorted(wpisy, key=lambda w: w.name))
+
+    monkeypatch.setattr(os, "scandir", po_nazwach)
+
+    odp = await _wyk("list_files", sciezka=str(projekt.korzen))
+
+    assert [Path(p["sciezka"]).name for p in odp["wynik"]["pliki"]] == ["dobry.txt"]
 
 
 @pytest.mark.parametrize("wzorzec", ["", "a\0b"], ids=["pusty", "bajt_zerowy"])
