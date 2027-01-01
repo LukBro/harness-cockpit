@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Builder } from "./Builder";
-import { fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, ustawPoUtracieCzlonkostwa, ustawPoZmianieZespolu, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, type Ja } from "./Konto";
+import { fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, ustawPoUtracieCzlonkostwa, ustawOsobe, ustawPoZmianieZespolu, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, type Ja } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
 import { Skille } from "./Skille";
 import { PrzyjecieZaproszenia, zaproszenieZAdresu } from "./Zespol";
@@ -105,8 +105,9 @@ export function App() {
     return () => window.removeEventListener("hashchange", poZmianieFragmentu);
   }, []);
 
-  // Jedyne miejsce (start i logowanie), w ktorym karta przyjmuje zespol z "ja".
+  // Jedyne miejsce (start i logowanie), w ktorym karta przyjmuje osobe i zespol z "ja".
   function pokazZalogowanego(ja: Ja) {
+    ustawOsobe(ja.email);
     ustawZespol(ja.zespol_id);
     setStan({ email: ja.email, rola: ja.rola });
   }
@@ -125,7 +126,8 @@ export function App() {
   function poZalogowaniu() {
     setKomunikatLogowania(null);
     setStan("ladowanie");
-    // Zespol poprzedniego konta nie moze przezyc logowania, takze gdy "ja" da 403.
+    // Osoba i zespol poprzedniego konta nie moga przezyc logowania, takze gdy "ja" da 403.
+    ustawOsobe(null);
     ustawZespol(null);
     odswiezSesje().then((ja) => (ja ? pokazZalogowanego(ja) : setStan("gosc")), poBledzieSesji);
   }
@@ -238,7 +240,7 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
     <Powloka adres={adres} idz={idz} belka={<><PrzelacznikZespolu moznaPorzucic={moznaPorzucic} /><WyborProjektu projekt={projektWBelce} /></>} konto={<PanelKonta email={email} />}>
       {zmienionyZespol && (
         <div role="alert" className="mb-4 text-fail">
-          W innej karcie zmieniono zespół. Zapis z tej karty jest niemożliwy.{" "}
+          W innej karcie zmieniono zespół lub konto. Zapis z tej karty jest niemożliwy.{" "}
           <button type="button" onClick={() => window.location.assign("/")}>
             Przeładuj i porzuć niezapisane zmiany
           </button>
