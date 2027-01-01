@@ -10,13 +10,14 @@ import { ListaRunow } from "./runy/ListaRunow";
 import { Powloka, useTrasa } from "./powloka/Powloka";
 import { useProjekt, WyborProjektu } from "./powloka/Projekt";
 import { NaglowekSekcji } from "./ui/NaglowekSekcji";
-import type { Katalog, RunnerZespolu } from "./api";
+import { odczytaj, pobierzJson, type Katalog, type ListaPowiadomien, type Powiadomienie, type RunnerZespolu } from "./api";
 import { Workflowy } from "./Workflowy";
 import { KOMUNIKAT_SIEC, opisOffline, PODPOWIEDZ_OFFLINE_ID, PODPOWIEDZ_OFFLINE, WidokRunu, type StanRunnera } from "./WidokRunu";
 
 // Raz przy ladowaniu modulu: efekty StrictMode odpalaja sie dwa razy, a hash znika po pierwszym odczycie.
 const TOKEN_RESETU_Z_ADRESU = wytnijTokenResetu();
 const ODSWIEZANIE_RUNNEROW_MS = 5000;
+const ODSWIEZANIE_POWIADOMIEN_MS = 5000;
 const KOMUNIKAT_TRYB_ODCZYTU = "Runner offline — tryb tylko do odczytu";
 const KOMUNIKAT_KATALOG_PUSTY = "Katalog jeszcze nie odświeżony";
 const KOMUNIKAT_BLAD_KATALOGU = "Nie udało się pobrać katalogu.";
@@ -66,6 +67,44 @@ function useStanRunnera(): StanRunnera {
   }, []);
 
   return stan;
+}
+
+// Jedno odpytywanie dla licznika i listy. Blad zostawia ostatnie znane dane.
+function usePowiadomienia() {
+  const [dane, setDane] = useState<ListaPowiadomien | null>(null);
+  const [blad, setBlad] = useState(false);
+  const [wersja, setWersja] = useState(0);
+
+  useEffect(() => {
+    let anulowano = false;
+    async function pobierz() {
+      try {
+        const d = await pobierzJson<ListaPowiadomien>("/api/powiadomienia");
+        if (!Array.isArray(d.powiadomienia) || typeof d.nieprzeczytane !== "number") throw new Error("zły kształt");
+        if (anulowano) return;
+        setDane(d);
+        setBlad(false);
+      } catch {
+        if (!anulowano) setBlad(true);
+      }
+    }
+    void pobierz();
+    const timer = setInterval(() => void pobierz(), ODSWIEZANIE_POWIADOMIEN_MS);
+    return () => {
+      anulowano = true;
+      clearInterval(timer);
+    };
+  }, [wersja]);
+
+  // Tu, nie w liscie: klik w pozycje odmontowuje liste. Po porazce pozycja zostaje nieprzeczytana.
+  function oznaczPrzeczytane(id: string) {
+    odczytaj(`/api/powiadomienia/${encodeURIComponent(id)}/przeczytane`, { method: "POST" }).then(
+      () => setWersja((w) => w + 1),
+      () => {},
+    );
+  }
+
+  return { dane, blad, oznaczPrzeczytane };
 }
 
 // Bramka: bez sesji ekran logowania, z sesja dotychczasowy widok runu.
@@ -198,8 +237,9 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
   const stanRunnera = useStanRunnera();
   const projekt = useProjekt(stanRunnera === "offline");
   const { adres, idz, otworzRun, zapomnijRun } = useTrasa();
+  const powiadomienia = usePowiadomienia();
   // Obiekt, nie napis: ponowny wybor tego samego runu tez ma go otworzyc.
-  const [wybrany, setWybrany] = useState<{ id: string }>();
+  const [wybrany, setWybrany] = useState<{ id: string; stepId?: string | null }>();
   // Obiekt z tego samego powodu: ponowny klik tego samego kafelka.
   const [zKafelka, setZKafelka] = useState<{ nazwa: string }>();
   // Workflow otwarty w Builderze; nalezy do projektu, w ktorym go otwarto.
@@ -232,12 +272,16 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
     }
     idz("/builder");
   }
-  function otworz(id: string) {
-    otworzRun(id);
-    setWybrany({ id });
+  function otworz(id: string, stepId?: string | null) {
+    otworzRun(id, stepId);
+    setWybrany({ id, stepId });
+  }
+  function otworzPowiadomienie(p: Powiadomienie) {
+    powiadomienia.oznaczPrzeczytane(p.id);
+    otworz(p.run_id, p.step_id);
   }
   return (
-    <Powloka adres={adres} idz={idz} belka={<><PrzelacznikZespolu moznaPorzucic={moznaPorzucic} /><WyborProjektu projekt={projektWBelce} /></>} konto={<PanelKonta email={email} />}>
+    <Powloka adres={adres} idz={idz} belka={<><PrzelacznikZespolu moznaPorzucic={moznaPorzucic} /><WyborProjektu projekt={projektWBelce} /></>} konto={<PanelKonta email={email} />} licznik={powiadomienia.dane?.nieprzeczytane ?? 0}>
       {zmienionyZespol && (
         <div role="alert" className="mb-4 text-fail">
           W innej karcie zmieniono zespół lub konto. Zapis z tej karty jest niemożliwy.{" "}
@@ -293,7 +337,7 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
           </div>
         </div>
       )}
-      {adres === "/runy" && <ListaRunow onOtworz={otworz} />}
+      {adres === "/runy" && <ListaRunow onOtworz={otworz} powiadomienia={powiadomienia} onPowiadomienie={otworzPowiadomienie} />}
       {adres === "/ustawienia" && <Ustawienia rola={rola} email={email} moznaPorzucic={moznaPorzucic} />}
     </Powloka>
   );

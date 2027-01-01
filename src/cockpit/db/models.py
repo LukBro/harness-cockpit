@@ -129,6 +129,8 @@ class Run(Base):
     # projekt zespolu (HAR-79); run bez projektu to None
     project_id: Mapped[str | None] = mapped_column(
         ForeignKey("project.id"), index=True, default=None)
+    # kto uruchomil run: adresat powiadomien (HAR-218); runy sprzed migracji maja None
+    user_id: Mapped[str | None] = mapped_column(ForeignKey("user.id"), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
     # pokrycie bramkami (HAR-178); brak pomiaru to None w kazdej z pieciu kolumn, nigdy 0
     bramki_zaplanowane: Mapped[int | None] = mapped_column(Integer, default=None)
@@ -233,6 +235,30 @@ class Membership(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("user.id"), index=True)
     rola: Mapped[RolaWZespole] = mapped_column(Enum(RolaWZespole))   # rola zyje na czlonkostwie (BRO-118)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    # ustawienia powiadomien w tym zespole (HAR-218); NULL to domyslne
+    powiadomienia: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True), nullable=True, default=None)
+
+
+class Powiadomienie(Base):
+    """Powiadomienie o runie (HAR-218); unikalnosc (run, rodzaj) odcina duplikaty."""
+    __tablename__ = "powiadomienie"
+    __table_args__ = (
+        UniqueConstraint("run_id", "rodzaj", name="uq_powiadomienie_run_rodzaj"),
+        Index("ix_powiadomienie_odbiorca", "tenant_id", "user_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    tenant_id: Mapped[str] = mapped_column(ForeignKey("tenant.id"))
+    user_id: Mapped[str] = mapped_column(ForeignKey("user.id"))
+    run_id: Mapped[str] = mapped_column(ForeignKey("run.id"))
+    rodzaj: Mapped[str] = mapped_column(String(20))
+    step_id: Mapped[str | None] = mapped_column(String(100), default=None)
+    utworzone_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    przeczytane_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    wyslane_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # list swiadomie nie wyjdzie (kanal wylaczony, brak SMTP, adresat poza zespolem)
+    pominiete_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class Sesja(Base):

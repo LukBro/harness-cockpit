@@ -28,8 +28,8 @@ export function useTrasa() {
     setAdres(cel);
   }
 
-  function otworzRun(id: string) {
-    zapytanie.current = `?run=${encodeURIComponent(id)}`;
+  function otworzRun(id: string, stepId?: string | null) {
+    zapytanie.current = `?run=${encodeURIComponent(id)}${stepId ? `&step_id=${encodeURIComponent(stepId)}` : ""}`;
     window.history.pushState(null, "", `/${zapytanie.current}`);
     setAdres("/");
   }
@@ -47,12 +47,15 @@ export function Powloka({
   idz,
   belka,
   konto,
+  licznik,
   children,
 }: {
   adres: Adres;
   idz: (a: Adres) => void;
   belka: ReactNode;
   konto: ReactNode;
+  // Nieprzeczytane powiadomienia przy "Runy".
+  licznik: number;
   children: ReactNode;
 }) {
   // "Ja" istnieje tylko na telefonie; na desktopie konto stoi stale pod nawigacja.
@@ -72,7 +75,7 @@ export function Powloka({
       <div className={cn("flex flex-col bg-nav md:w-[220px] md:flex-none", !ja && "max-md:hidden", ja && "max-md:min-h-screen")}>
         <div data-testid="pasek-boczny" className="w-[220px] bg-nav py-5 max-md:hidden">
           <div className="px-5 pb-6 text-[15px] font-semibold tracking-tight text-nav-strong">Harness Cockpit</div>
-          <Nawigacja adres={adres} idz={przejdz} />
+          <Nawigacja adres={adres} idz={przejdz} licznik={licznik} />
         </div>
         <div className="konto px-5 pb-5 text-[13px] max-md:pt-5 max-md:pb-20 md:mt-auto">{konto}</div>
       </div>
@@ -82,7 +85,7 @@ export function Powloka({
           {children}
         </div>
       </div>
-      <DolnyPasek adres={adres} ja={ja} idz={przejdz} pokazJa={() => setJa(true)} />
+      <DolnyPasek adres={adres} ja={ja} idz={przejdz} pokazJa={() => setJa(true)} licznik={licznik} />
     </div>
   );
 }

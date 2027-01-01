@@ -36,7 +36,7 @@ pytestmark = [
 ]
 
 TABELE_MODELU = {"tenant", "runner", "run", "event", "user", "membership", "sesja", "blokada_logowania",
-                 "definicja", "step_run", "project", "token_resetu", "zaproszenie"}
+                 "definicja", "step_run", "project", "token_resetu", "zaproszenie", "powiadomienie"}
 TYPY_ENUM = {"runstatus", "runnerkind", "rolawzespole", "stepstatus"}
 
 
@@ -450,7 +450,7 @@ def test_cofniecie_do_migracji_0007_usuwa_tylko_tabele_katalogu_definicji(cfg):
 
     tabele, _ = _tabele_i_typy_w_public()
     # znikaja tabele z migracji powyzej 0007 (katalog definicji, stan krokow) i nic wiecej
-    nowsze = {"definicja", "step_run", "project", "token_resetu", "zaproszenie"}
+    nowsze = {"definicja", "step_run", "project", "token_resetu", "zaproszenie", "powiadomienie"}
     assert not (nowsze & tabele)
     assert (TABELE_MODELU - nowsze) <= tabele
 
@@ -642,7 +642,8 @@ def test_cofniecie_stanu_krokow_do_0008_usuwa_tabele_kolumne_i_typ(cfg):
     assert "attempt" not in _kolumny_tabeli("event")
     # cofniecie tylko jednej migracji: reszta schematu zostaje
     # project powstaje w 0010, token_resetu w 0016 (HAR-105)
-    assert (TABELE_MODELU - {"step_run", "project", "token_resetu", "zaproszenie"}) <= tabele
+    assert (TABELE_MODELU - {"step_run", "project", "token_resetu", "zaproszenie",
+                             "powiadomienie"}) <= tabele
     assert (TYPY_ENUM - {"stepstatus"}) <= typy
 
 
@@ -1199,3 +1200,24 @@ def test_po_przyjeciu_albo_odwolaniu_mozna_zaprosic_ten_sam_adres_ponownie(cfg, 
         return c.execute(text("SELECT count(*) FROM zaproszenie")).one()[0]
 
     assert _z_polaczeniem(zapytaj) == 2
+
+
+# --- HAR-218: powiadomienia (migracja 0021) ---
+
+
+def test_migracja_powiadomien_dodaje_uruchamiajacego_runu_i_tabele_a_cofniecie_je_usuwa(cfg):
+    command.upgrade(cfg, "0020")
+    przed, _ = _tabele_i_typy_w_public()
+    assert "user_id" not in _kolumny_tabeli("run")  # kontrast
+
+    command.upgrade(cfg, "0021")
+
+    assert "powiadomienie" in _tabele_i_typy_w_public()[0] - przed
+    assert _kolumny_tabeli("run").get("user_id") == "YES"
+    assert any("UNIQUE" in d and "(run_id, rodzaj)" in d
+               for d in _definicje_indeksow("powiadomienie").values())
+
+    command.downgrade(cfg, "0020")
+
+    assert _tabele_i_typy_w_public()[0] == przed
+    assert "user_id" not in _kolumny_tabeli("run")

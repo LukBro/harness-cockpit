@@ -261,6 +261,8 @@ def domyslne_wyjatki() -> dict[type, str]:
         app.PlikIn: "plik zapisywany u runnera, nie w bazie",
         app.ProsbaOWyborKatalogu: "runner_id służy tylko do wyszukania runnera, nie jest zapisywany",
         schematy.DecyzjaIn: "powód trafia do kolumny Text",
+        schematy.UstawieniaPowiadomien: (
+            "trafia do kolumny JSON Membership.powiadomienia; godziny i strefę sprawdza model"),
         schematy.DecyzjaOdbioruIn: "uzasadnienie trafia do Event.text (Text)",
         schematy.ZmianaProjektu: "project.yaml u runnera",
         schematy.ZapisSkilla: "plik SKILL.md u runnera",
