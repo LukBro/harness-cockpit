@@ -1,9 +1,13 @@
 // Kafelki workflow aktywnego projektu (HAR-212).
 import { useEffect, useState } from "react";
-import type { RunNaLiscie, RunStatus, WorkflowNaLiscie } from "./api";
+import type { RunnerZespolu, RunNaLiscie, RunStatus, WorkflowNaLiscie } from "./api";
 import { fetchZSesja } from "./Konto";
+import type { Adres } from "./powloka/Nawigacja";
+import type { StanProjektu } from "./powloka/Projekt";
+import { przeszkoda } from "./stany-puste";
 import { Przycisk } from "./ui/Przycisk";
 import { Siatka } from "./ui/Siatka";
+import { StanPusty } from "./ui/StanPusty";
 import { ImportWorkflowu } from "./workflowy/ImportWorkflowu";
 import { KafelekWorkflowu, type OstatniRun } from "./workflowy/KafelekWorkflowu";
 
@@ -60,20 +64,36 @@ export function Workflowy({
   offline,
   uruchom,
   otworzBuilder,
+  runnery,
+  projekty,
+  idz,
+  naZmiane,
 }: {
   projektId: string;
   offline: boolean;
   uruchom: (nazwa: string) => void;
   otworzBuilder: (nazwa: string) => void;
+  runnery: RunnerZespolu[] | null;
+  projekty: StanProjektu["projekty"];
+  // Brak = widok ukryty: stanu pustego nie renderujemy.
+  idz?: (a: Adres) => void;
+  naZmiane: () => void;
 }) {
   const [proba, setProba] = useState(0);
   const [wynik, setWynik] = useState<{ projekt: string; lista: WorkflowNaLiscie[]; blad: string | null } | null>(null);
   const ostatniRun = useRunyProjektu(projektId);
-  const odswiez = () => setProba((p) => p + 1);
-
-  useEffect(() => {
+  const odswiez = () => {
     setWynik(null);
-    if (offline || projektId === "") return;
+    setProba((p) => p + 1);
+    naZmiane();
+  };
+  const widoczny = idz !== undefined;
+
+  // Powrot na ekran pobiera od nowa: w ukryciu Builder mogl zapisac pierwszy workflow.
+  useEffect(() => {
+    // Pusta lista i blad sprzed tego odczytu to "nie wiadomo"; kafelki zostaja (maja otwarte panele).
+    setWynik((w) => (w?.lista.length ? w : null));
+    if (!widoczny || offline || projektId === "") return;
     let anulowano = false;
     (async () => {
       let lista: WorkflowNaLiscie[] = [];
@@ -91,10 +111,12 @@ export function Workflowy({
     return () => {
       anulowano = true;
     };
-  }, [projektId, offline, proba]);
+  }, [projektId, offline, proba, widoczny]);
 
   function tresc() {
-    if (offline) return <p className="text-muted">Runner jest offline: lista workflow jest niedostępna.</p>;
+    // offline zawsze daje przeszkode (brak runnera albo runner offline).
+    const stoi = przeszkoda(runnery, projekty);
+    if (stoi) return idz ? <StanPusty id={stoi} runnery={runnery} naAkcje={idz} /> : null;
     if (projektId === "") return <p className="text-muted">Wybierz projekt, aby zobaczyć workflow.</p>;
     if (wynik?.projekt !== projektId) return <p className="text-muted">Ładowanie kafelków…</p>;
     if (wynik.blad !== null) {
@@ -107,7 +129,7 @@ export function Workflowy({
         </>
       );
     }
-    if (wynik.lista.length === 0) return <p className="text-muted">W tym projekcie nie ma workflow.</p>;
+    if (wynik.lista.length === 0) return idz ? <StanPusty id="zero-workflow" naAkcje={idz} /> : null;
     return (
       <Siatka>
         {wynik.lista.map((w) => (

@@ -726,12 +726,15 @@ def test_przy_runnerze_offline_blad_pobrania_projektow_ma_wlasny_komunikat(
     expect(page.get_by_text("wybierz projekt powyżej")).to_have_count(0)
 
 
-def test_przy_runnerze_offline_brak_projektow_ma_wlasny_komunikat(token_runnera, zalogowana_strona):
+def test_przy_runnerze_offline_i_bez_projektow_lista_workflow_pokazuje_stan_runner_offline(
+    token_runnera, zalogowana_strona
+):
     page = zalogowana_strona
     _zakladka(page, "Wklej ręcznie").click()
     expect(_komunikat_offline(page)).to_be_visible(timeout=LIMIT_SONDY_MS)
 
-    expect(page.get_by_text("Brak projektów")).to_be_visible(timeout=LIMIT_UI_MS)
+    expect(page.get_by_role("region", name="Lista workflow", exact=True).locator(
+        '[data-testid="stan-pusty"][data-stan="runner-offline"]')).to_be_visible(timeout=LIMIT_UI_MS)
     expect(page.get_by_text("wybierz projekt powyżej")).to_have_count(0)
 
 

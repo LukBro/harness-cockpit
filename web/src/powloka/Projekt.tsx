@@ -8,15 +8,17 @@ export function useProjekt(offline: boolean) {
   const [projektId, setProjektId] = useState("");
   // Licznik wyborow czlowieka: tylko one czyszcza pola zalezne od projektu, auto-wybor nie.
   const [wyboryCzlowieka, setWybory] = useState(0);
+  // Podlaczenie repozytorium: bez ponownego pobrania zostalby stan "zero projektow".
+  const [proba, setProba] = useState(0);
 
   // Projekty pobieramy takze offline: wklejona tresc mozna przygotowac przed powrotem runnera.
-  // Nieudane ponowne pobranie nie kasuje listy, ktora juz mamy.
+  // Nieudane ponowne pobranie nie kasuje niepustej listy; pusta to juz "nie wiadomo".
   useEffect(() => {
     let anulowano = false;
     const porazka = () => {
-      if (!anulowano) setProjekty((p) => (Array.isArray(p) ? p : "blad"));
+      if (!anulowano) setProjekty((p) => (Array.isArray(p) && p.length > 0 ? p : "blad"));
     };
-    setProjekty((p) => (Array.isArray(p) ? p : "ladowanie"));
+    setProjekty((p) => (Array.isArray(p) && p.length > 0 ? p : "ladowanie"));
     (async () => {
       try {
         const r = await fetchZSesja("/api/projects");
@@ -34,9 +36,10 @@ export function useProjekt(offline: boolean) {
     return () => {
       anulowano = true;
     };
-  }, [offline]);
+  }, [offline, proba]);
 
   return {
+    odswiez: () => setProba((p) => p + 1),
     projekty,
     projektId,
     wyboryCzlowieka,

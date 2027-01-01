@@ -20,13 +20,18 @@ import type {
   SkillNaLiscie,
   StrukturaWorkflowu,
   WorkflowNaLiscie,
+  RunnerZespolu,
 } from "./api";
 import { Paleta, TYP_PRZECIAGANIA } from "./builder/Paleta";
 import { PanelWlasciwosci } from "./builder/PanelWlasciwosci";
 import { BRAK_POLACZENIA, brakujaceArtefakty, NIECZYTELNA_ODPOWIEDZ, przodkowie, szczegolBledu, useWalidacja, zamykaCykl, type Dokument } from "./builder/walidacja";
 import { WezelKroku, type Wezel } from "./builder/WezelKroku";
 import { fetchZSesja } from "./Konto";
+import type { Adres } from "./powloka/Nawigacja";
+import type { StanProjektu } from "./powloka/Projekt";
+import { krokBezProjektu } from "./stany-puste";
 import { Przycisk } from "./ui/Przycisk";
+import { StanPusty } from "./ui/StanPusty";
 
 // Stala tresc odmowy odczytu brakujacego pliku (KOMUNIKAT_BRAK_PLIKU w services/projekty.py).
 const BRAK_PLIKU = "sciezka nie istnieje";
@@ -95,7 +100,13 @@ export function Builder({
   offline,
   nazwa,
   otworz,
+  runnery,
+  projekty,
+  idz,
 }: {
+  runnery: RunnerZespolu[] | null;
+  projekty: StanProjektu["projekty"];
+  idz: (a: Adres) => void;
   widoczny: boolean;
   katalog: number;
   // Dla App: kafelek otwierajacy inny workflow pyta przed porzuceniem zmian.
@@ -108,7 +119,12 @@ export function Builder({
 }) {
   // Anuluj = ponowne wczytanie: nowy klucz montuje edytor od zera.
   const [proba, setProba] = useState(0);
-  if (projektId === "") return <p className="text-muted">Wybierz projekt, aby otworzyć Builder.</p>;
+  if (projektId === "") {
+    // Ukryty Builder nie renderuje stanow pustych.
+    const krok = widoczny ? krokBezProjektu(runnery, projekty) : null;
+    if (krok) return <StanPusty id={krok} runnery={runnery} naAkcje={idz} />;
+    return <p className="text-muted">Wybierz projekt, aby otworzyć Builder.</p>;
+  }
   if (nazwa === null) return <WyborWorkflow projektId={projektId} offline={offline} otworz={otworz} />;
   return (
     <Wczytanie

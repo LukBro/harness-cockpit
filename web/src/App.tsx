@@ -36,8 +36,9 @@ function dataStanu(iso: string): string {
 }
 
 // Wlasny polling, niezalezny od PanelRunnerow: ten panel zostaje nietkniety.
-function useStanRunnera(): StanRunnera {
-  const [stan, setStan] = useState<StanRunnera>("nieznany");
+// runnery: null = przed odpowiedzia albo blad. Stany puste odrozniaja "brak runnera" od "offline".
+function useStanRunnera(): { stan: StanRunnera; runnery: RunnerZespolu[] | null } {
+  const [runnery, setRunnery] = useState<RunnerZespolu[] | null>(null);
 
   useEffect(() => {
     let anulowano = false;
@@ -47,14 +48,14 @@ function useStanRunnera(): StanRunnera {
         const r = await fetchZSesja("/api/runners");
         if (anulowano) return;
         if (!r.ok) {
-          setStan("nieznany");
+          setRunnery(null);
           return;
         }
         const lista: RunnerZespolu[] = await r.json();
         if (anulowano) return;
-        setStan(lista.some((x) => x.online) ? "online" : "offline");
+        setRunnery(Array.isArray(lista) ? lista : null);
       } catch {
-        if (!anulowano) setStan("nieznany");
+        if (!anulowano) setRunnery(null);
       }
     }
 
@@ -66,7 +67,8 @@ function useStanRunnera(): StanRunnera {
     };
   }, []);
 
-  return stan;
+  const stan: StanRunnera = runnery === null ? "nieznany" : runnery.some((x) => x.online) ? "online" : "offline";
+  return { stan, runnery };
 }
 
 // Jedno odpytywanie dla licznika i listy. Blad zostawia ostatnie znane dane.
@@ -234,7 +236,7 @@ export function App() {
 
 // Osobny komponent, bo hook stanu runnera nie moze stac za wczesnymi return w App.
 function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; rola: string; poWygasnieciuSesji: () => void }) {
-  const stanRunnera = useStanRunnera();
+  const { stan: stanRunnera, runnery } = useStanRunnera();
   const projekt = useProjekt(stanRunnera === "offline");
   const { adres, idz, otworzRun, zapomnijRun } = useTrasa();
   const powiadomienia = usePowiadomienia();
@@ -247,6 +249,8 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
   const niezapisaneWBuilderze = useRef(false);
   // Licznik udanych odswiezen katalogu: Builder pobiera po nim skille i waliduje od nowa.
   const [katalog, setKatalog] = useState(0);
+  // Licznik zmian z kafelkow: okno uruchomienia pobiera po nim liste workflow.
+  const [zmianyWorkflow, setZmianyWorkflow] = useState(0);
   const moznaPorzucic = () => !niezapisaneWBuilderze.current || window.confirm("Porzucić niezapisane zmiany?");
   // Z niezapisanymi zmianami nie przeladowujemy i nie pytamy (ponawiana walidacja otwieralaby okno w kolko).
   // Ref, nie stan: wolajacy trzymaja stare domkniecia. Po odmontowaniu ref jest false, wiec znowu przeladowanie.
@@ -294,22 +298,23 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
       <div style={{ display: adres === "/" ? "block" : "none" }}>
         <NaglowekSekcji tytul="Workflowy" zdanie="Automaty dla poszczególnych czynności. Każdy złożony ze skilli." />
         {stanRunnera === "offline" && <PasekTrybuOdczytu />}
-        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={otworzWBuilderze} />
-        <WidokRunu zKafelka={zKafelka} poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
+        {/* idz tylko na ekranie: ukryty widok nie renderuje stanow pustych. */}
+        <Workflowy projektId={projekt.projektId} offline={stanRunnera === "offline"} uruchom={(nazwa) => setZKafelka({ nazwa })} otworzBuilder={otworzWBuilderze} runnery={runnery} projekty={projekt.projekty} idz={adres === "/" ? idz : undefined} naZmiane={() => setZmianyWorkflow((n) => n + 1)} />
+        <WidokRunu zmianyWorkflow={zmianyWorkflow} idz={adres === "/" ? idz : undefined} zKafelka={zKafelka} poWygasnieciuSesji={poWygasnieciuSesji} stanRunnera={stanRunnera} projekt={projekt} naUstawienia={() => idz("/ustawienia")} wybranyRun={wybrany} zapomnijRun={zapomnijRun} />
         <Definicje stanRunnera={stanRunnera} naOdswiezenie={() => setKatalog((n) => n + 1)} />
         <PanelRunnerow />
       </div>
       {adres === "/projekty" && (
         <>
           <NaglowekSekcji tytul="Projekty" />
-          <Projekty projektId={projekt.projektId} />
+          <Projekty projektId={projekt.projektId} runnery={runnery} idz={idz} naPodlaczeniu={projekt.odswiez} />
         </>
       )}
       {adres === "/skille" && (
         <>
           <NaglowekSekcji tytul="Skille" />
           {/* key: zmiana projektu zamyka edytor, zeby zapis nie trafil do innego projektu. */}
-          <Skille key={projekt.projektId} projektId={projekt.projektId} />
+          <Skille key={projekt.projektId} projektId={projekt.projektId} runnerOnline={stanRunnera === "online"} runnery={runnery} projekty={projekt.projekty} idz={idz} />
         </>
       )}
       {adres === "/statystyki" && <NaglowekSekcji tytul="Statystyki" />}
@@ -326,6 +331,9 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
             <Builder
               key={projekt.projektId}
               widoczny={adres === "/builder"}
+              runnery={runnery}
+              projekty={projekt.projekty}
+              idz={idz}
               katalog={katalog}
               niezapisaneRef={niezapisaneWBuilderze}
               projekt={Array.isArray(projekt.projekty) ? (projekt.projekty.find((p) => p.id === projekt.projektId)?.name ?? "") : ""}
@@ -337,7 +345,7 @@ function WidokZalogowany({ email, rola, poWygasnieciuSesji }: { email: string; r
           </div>
         </div>
       )}
-      {adres === "/runy" && <ListaRunow onOtworz={otworz} powiadomienia={powiadomienia} onPowiadomienie={otworzPowiadomienie} />}
+      {adres === "/runy" && <ListaRunow onOtworz={otworz} powiadomienia={powiadomienia} onPowiadomienie={otworzPowiadomienie} runnery={runnery} projektyPowloki={projekt.projekty} idz={idz} />}
       {adres === "/ustawienia" && <Ustawienia rola={rola} email={email} moznaPorzucic={moznaPorzucic} />}
     </Powloka>
   );
