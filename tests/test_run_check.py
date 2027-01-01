@@ -408,6 +408,50 @@ async def test_wyjscie_wieksze_niz_bufor_nie_wraca_puste_ani_bez_swojego_konca(
     assert oczekiwane in wynik["wyjscie"]
 
 
+# HAR-296: kazde wejscie lapie dokladnie jeden nowy wzorzec i zaden dotychczasowy. Tokeny sa
+# falszywe i sklejane w kodzie, zeby skaner sekretow nie zatrzymal wypchniecia.
+@pytest.mark.parametrize(("tekst", "oczekiwane"), [
+    ("blad: postgresql://app:fakehaslo@db:5432/baza odmowa\n",
+     "blad: postgresql://app:***@db:5432/baza odmowa\n"),
+    ("dsn=redis://:fakehaslo@cache:6379/0 koniec\n", "dsn=redis://:***@cache:6379/0 koniec\n"),
+    ("connect postgresql+asyncpg://app:fakehaslo@db/baza failed\n",
+     "connect postgresql+asyncpg://app:***@db/baza failed\n"),
+    ("amqp://app:fake@haslo@mq/v dla jan@example.org\n",
+     "amqp://app:***@mq/v dla jan@example.org\n"),
+    ("przed API_KEY: fakewartosc123 po\n", "przed API_KEY: *** po\n"),
+    ('odpowiedz {"access_token": "fake wartosc, 123", "id": 7}\n',
+     'odpowiedz {"access_token": ***, "id": 7}\n'),
+    ("cfg {'password': 'fake haslo', 'user': 'jan'}\n",
+     "cfg {'password': ***, 'user': 'jan'}\n"),
+    ("> Authorization: Basic ZmFrZTpmYWtl koniec\n", "> Authorization: Basic *** koniec\n"),
+    ("blad dla " + "ghp_" + "FAKE" * 5 + " koniec\n", "blad dla *** koniec\n"),
+], ids=["url_haslo", "url_pusty_uzytkownik", "url_schemat_z_plusem", "url_malpa_w_hasle",
+        "klucz_wartosc", "json", "python_repr", "authorization_basic", "goly_token"])
+async def test_sekret_w_wyniku_komendy_jest_zastapiony_gwiazdkami_a_reszta_tekstu_zostaje(
+    repo, tekst, oczekiwane,
+):
+    wynik = await wynik_komendy(repo, _wypisz(repo, tekst))
+
+    assert wynik["wyjscie"] == oczekiwane
+
+
+async def test_adresy_bez_hasla_i_pola_bez_nazwy_sekretu_zostaja_w_wyniku_komendy_bez_zmian(repo):
+    tekst = (
+        "http://host:8080/a@b\n"
+        "ssh://git@host/repo.git\n"
+        "https://example.org/strona\n"
+        '{"u":"http://h:80","m":"a@b"}\n'
+        "KeyError: 'x'\n"
+        "Author: Jan\n"
+        "test_x.py::TestAuth::test_y\n"
+        "secrets:\n  a: b\n"
+        "name: x\n")
+
+    wynik = await wynik_komendy(repo, _wypisz(repo, tekst))
+
+    assert wynik["wyjscie"] == tekst
+
+
 # =================================================================================================
 # 5. API: POST /api/projects/{project_id}/capabilities/{nazwa}/sprawdzenie
 # =================================================================================================
