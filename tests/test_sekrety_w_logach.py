@@ -696,3 +696,440 @@ def test_wartosc_opcji_z_sekretem_zlozona_z_fragmentow_jest_zamaskowana_do_konca
 )
 def test_pusta_wartosc_sekretu_nie_jest_maskowana_bo_nie_ma_czego_ukrywac(komenda):
     assert maskuj_komende(komenda) == komenda
+
+
+# HAR-296: haslo w adresie URL, zapis „klucz: wartość” i goly token. Tokeny sa falszywe i sklejane
+# w kodzie, zeby skaner sekretow nie zatrzymal wypchniecia.
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param("u http://jan:fakehaslo@h/x", "u http://jan:***@h/x", id="uzytkownik-i-haslo"),
+        pytest.param("redis://:fakehaslo@h", "redis://:***@h", id="pusty-uzytkownik"),
+        pytest.param(
+            "postgresql+asyncpg://app:fakehaslo@h/b", "postgresql+asyncpg://app:***@h/b",
+            id="schemat-z-plusem",
+        ),
+        pytest.param("http://jan:fake@haslo@h/x", "http://jan:***@h/x", id="malpa-w-hasle"),
+        pytest.param(
+            "http://a:fake1@h1 i http://b:fake2@h2", "http://a:***@h1 i http://b:***@h2",
+            id="dwa-adresy",
+        ),
+    ],
+)
+def test_haslo_w_adresie_jest_zamaskowane_a_uzytkownik_i_host_zostaja(tekst, oczekiwany):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst",
+    [
+        pytest.param("http://host:8080/a@b", id="malpa-w-sciezce"),
+        pytest.param("http://host:8080?do=a@b", id="malpa-w-parametrach"),
+        pytest.param("http://host:8080#a@b", id="malpa-we-fragmencie"),
+        pytest.param("ssh://git@host", id="sam-uzytkownik"),
+        pytest.param("https://example.org/strona", id="zwykly-adres"),
+        pytest.param("http://host:80 jan@example.org", id="email-po-spacji"),
+        pytest.param('{"u":"http://h:80","m":"a@b"}', id="zminifikowany-json"),
+    ],
+)
+def test_adres_bez_hasla_zostaje_bez_zmian(tekst):
+    assert maskuj_komende(tekst) == tekst
+
+
+@pytest.mark.parametrize(
+    "nazwa",
+    [
+        "ACCESS_TOKEN", "CLIENT_SECRET", "DB_PASSWORD", "DB_PASSWD", "API_KEY", "HTTP_AUTH",
+        "TOKENS", "secrets", "PASSWORDS", "KEYS",
+        "API_KEY_ID", "KEY-2", "client-secret-id", "KEY2", "keys_old", "apiKey",
+    ],
+)
+def test_wartosc_po_dwukropku_przy_nazwie_sekretu_jest_zamaskowana(nazwa):
+    assert maskuj_komende(f"a {nazwa}: fakewartosc b") == f"a {nazwa}: *** b"
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param("token:\tfakewartosc b", "token:\t*** b", id="tabulator-po-dwukropku"),
+        pytest.param("password: fa,ke}w]a b", "password: *** b", id="bez-cudzyslowu-do-spacji"),
+        pytest.param("password: fakewartosc\nreszta", "password: ***\nreszta", id="do-konca-linii"),
+        pytest.param('password: "fake a b" c', "password: *** c", id="goly-klucz-cudzyslow"),
+        pytest.param('{"token":"fake a,b}"}', '{"token":***}', id="json-bez-spacji"),
+        pytest.param('{"token": "fake a,b}", "x":1}', '{"token": ***, "x":1}', id="json-ze-spacja"),
+        pytest.param("{'token': 'fake a,b}', 'x': 1}", "{'token': ***, 'x': 1}", id="python-repr"),
+        pytest.param('{"token": "fa\\"ke b", "x":1}', '{"token": ***, "x":1}', id="ucieczka"),
+        pytest.param('{"client_secret_2": "fake"}', '{"client_secret_2": ***}', id="przyrostek"),
+        pytest.param('{"token":null,"x":1}', '{"token":***,"x":1}', id="goła-do-przecinka"),
+        pytest.param('{"x":1,"token":12345}', '{"x":1,"token":***}', id="goła-do-klamry"),
+        pytest.param('["token": 12345] dalej', '["token": ***] dalej', id="goła-do-nawiasu"),
+        pytest.param('{\n  "token": 12345\n}', '{\n  "token": ***\n}', id="goła-do-konca-linii"),
+        pytest.param(
+            'password: "fake abc def\nnastepna linia', "password: ***\nnastepna linia",
+            id="niedomkniety-cudzyslow",
+        ),
+        pytest.param(
+            "{'token': 'fake abc def\nnastepna linia", "{'token': ***\nnastepna linia",
+            id="niedomkniety-apostrof",
+        ),
+    ],
+)
+def test_maska_po_dwukropku_obejmuje_cala_wartosc_i_nic_wiecej(tekst, oczekiwany):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst",
+    [
+        "KeyError: 'x'",
+        "Author: Jan",
+        "test_x.py::TestAuth::test_y",
+        "secrets:\n  a: b",
+        "name: x",
+        "keyspace: x",
+        "token:abc",
+        "password:\nwidoczne",
+        '{"token":\n"widoczne"}',
+    ],
+)
+def test_tekst_z_dwukropkiem_ktory_nie_jest_sekretem_zostaje_bez_zmian(tekst):
+    assert maskuj_komende(tekst) == tekst
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param("Authorization: Basic ZmFrZQ== b", "Authorization: Basic *** b", id="basic"),
+        pytest.param("authorization: token fake1 b", "authorization: token *** b", id="token-male"),
+        pytest.param("Authorization: token x", "Authorization: token ***", id="token-jeden-znak"),
+        pytest.param(
+            "{'Authorization': 'Basic ZmFrZQ=='}", "{'Authorization': 'Basic ***'}",
+            id="basic-w-slowniku",
+        ),
+    ],
+)
+def test_w_naglowku_authorization_schemat_zostaje_a_poswiadczenie_jest_zamaskowane(
+    tekst, oczekiwany
+):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+def test_naglowek_authorization_bearer_daje_ten_sam_wynik_co_dotad():
+    wynik = maskuj_komende("Authorization: Bearer fake-abcdefghij koniec")
+
+    assert wynik == "Authorization: Bearer fake-abc******** koniec"
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        pytest.param("ghp_" + "FAKE000000", id="ghp"),
+        pytest.param("gho_" + "FAKE000000", id="gho"),
+        pytest.param("ghu_" + "FAKE000000", id="ghu"),
+        pytest.param("ghs_" + "FAKE000000", id="ghs"),
+        pytest.param("ghr_" + "FAKE000000", id="ghr"),
+        pytest.param("github_pat_" + "FAKE000000_FAKE000000", id="github-pat"),
+        pytest.param("lin_api_" + "FAKE000000", id="lin-api"),
+        pytest.param("sk-ant-" + "api03-FAKE000000_FAKE-0000", id="sk-ant"),
+    ],
+)
+def test_goly_token_o_znanym_przedrostku_jest_zamaskowany_w_calosci(token):
+    assert maskuj_komende(f"blad ({token}) koniec") == "blad (***) koniec"
+
+
+@pytest.mark.parametrize(
+    "tekst",
+    [
+        pytest.param("x " + "ghp_" + "FAKE00000" + " y", id="za-krotki"),
+        pytest.param("x" + "ghp_" + "FAKE000000" + " y", id="sklejony-z-litera"),
+    ],
+)
+def test_napis_tylko_podobny_do_tokenu_zostaje_bez_zmian(tekst):
+    assert maskuj_komende(tekst) == tekst
+
+
+def test_token_zamaskowany_jako_znany_sekret_nie_jest_maskowany_drugi_raz():
+    token = "ghp_" + "FAKEREJESTR" * 2
+    zarejestruj_sekret(token)
+
+    assert maskuj_komende(f"x {token} y") == "x ghp_FAKE******** y"
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param(
+            "authorization: bearer fake123 b", "authorization: bearer *** b", id="bearer-male"
+        ),
+        pytest.param(
+            "Authorization: BEARER fake123 b", "Authorization: BEARER *** b", id="bearer-wielkie"
+        ),
+        pytest.param("Authorization: Digest fake123 b", "Authorization: Digest *** b", id="digest"),
+        pytest.param("Authorization: ApiKey fake123 b", "Authorization: ApiKey *** b", id="apikey"),
+        pytest.param(
+            '{"Authorization": "fake123", "x": 1}', '{"Authorization": ***, "x": 1}',
+            id="cudzyslow-bez-schematu",
+        ),
+        pytest.param(
+            "{'Authorization': 'fake123', 'x': 1}", "{'Authorization': ***, 'x': 1}",
+            id="apostrofy-bez-schematu",
+        ),
+        pytest.param(
+            "Authorization : token fake123 b", "Authorization : token *** b",
+            id="spacja-przed-dwukropkiem",
+        ),
+        pytest.param(
+            '{"Authorization" : "fake123"}', '{"Authorization" : ***}',
+            id="spacja-przed-dwukropkiem-json",
+        ),
+    ],
+)
+def test_poswiadczenie_authorization_jest_zamaskowane_przy_kazdym_znanym_zapisie(
+    tekst, oczekiwany
+):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param("password : fakewartosc b", "password : *** b", id="spacja-przed-dwukropkiem"),
+        pytest.param('{"token" : "fake"}', '{"token" : ***}', id="spacja-przed-dwukropkiem-json"),
+        pytest.param("{'token': 'fa\\'ke b'}", "{'token': ***}", id="ucieczka-w-apostrofach"),
+        pytest.param("{'token': b'fake b', 'y': 1}", "{'token': ***, 'y': 1}", id="repr-bajtow"),
+        pytest.param('{\'token\': b"fake b", \'y\': 1}', "{'token': ***, 'y': 1}", id="b-cudz"),
+        pytest.param("{'token': r'fake b', 'y': 1}", "{'token': ***, 'y': 1}", id="repr-raw"),
+        pytest.param("{'token': u'fake b', 'y': 1}", "{'token': ***, 'y': 1}", id="repr-unicode"),
+        pytest.param("password: fa'ke b", "password: *** b", id="apostrof-w-srodku"),
+        pytest.param('password: fa"ke b', "password: *** b", id="cudzyslow-w-srodku"),
+        pytest.param("password: [fake b", "password: ***", id="od-nawiasu-kwadratowego"),
+        pytest.param("password: {fake b", "password: ***", id="od-klamry"),
+        pytest.param(
+            '{\\"password\\": \\"fake haslo\\", \\"id\\": 7}', '{\\"password\\": ***, \\"id\\": 7}',
+            id="json-z-ucieczkami",
+        ),
+    ],
+)
+def test_sekret_w_zapisie_repr_i_json_z_ucieczkami_jest_zamaskowany_w_calosci(tekst, oczekiwany):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst",
+    [
+        "secrets: {",
+        "secrets: [",
+        'secrets: {\n  "a": "b"\n}',
+        '"secrets": {',
+        '"secrets": [  ',
+        '"secrets": [\n  "fake"\n]',
+        "secrets: [   ",
+        "secrets: {\t ",
+        "secrets: [\r\n",
+        "Authorization: [",
+        "Authorization: [ \t ",
+        'Authorization: {\n  "a": "b"\n}',
+        "Authorization: [\r\n",
+    ],
+)
+def test_otwarcie_struktury_pod_nazwa_sekretu_zostaje_bez_zmian(tekst):
+    assert maskuj_komende(tekst) == tekst
+
+
+def test_poswiadczenie_authorization_w_repr_bajtow_zachowuje_schemat():
+    wynik = maskuj_komende("{'Authorization': b'Basic ZmFrZQ==', 'y': 1}")
+
+    assert wynik == "{'Authorization': b'Basic ***', 'y': 1}"
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param(
+            "Authorization: Negotiate fake123 b\nreszta", "Authorization: ***\nreszta",
+            id="nieznany-schemat",
+        ),
+        pytest.param(
+            "Authorization: AWS4-HMAC-SHA256 Credential=FAKE/x, Signature=fake123\nreszta",
+            "Authorization: ***\nreszta",
+            id="aws",
+        ),
+        pytest.param(
+            'Authorization: Digest username="jan", response="fake123"\nreszta',
+            "Authorization: ***\nreszta",
+            id="digest-z-parametrami",
+        ),
+        pytest.param(
+            "{'Authorization': 'Negotiate fake123 b', 'x': 1}", "{'Authorization': ***, 'x': 1}",
+            id="nieznany-schemat-do-zamykajacego-apostrofu",
+        ),
+    ],
+)
+def test_authorization_o_nieznanym_ksztalcie_jest_zamaskowany_w_calosci(tekst, oczekiwany):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "przed",
+    [
+        pytest.param("\x1b[32m", id="kod-ansi"),
+        pytest.param("\x1b[1;32m", id="kod-ansi-z-srednikiem"),
+        pytest.param("a\\n", id="doslowne-n"),
+        pytest.param("a\\t", id="doslowne-t"),
+        pytest.param("a\\r", id="doslowne-r"),
+    ],
+)
+def test_goly_token_po_kodzie_koloru_i_doslownym_znaku_konca_linii_jest_zamaskowany(przed):
+    assert maskuj_komende(przed + "ghp_" + "FAKE000000" + " y") == przed + "*** y"
+
+
+@pytest.mark.parametrize("przed", ["an", "at", "ar", "x32m"])
+def test_token_sklejony_z_literami_bez_ukosnika_i_kodu_koloru_zostaje_bez_zmian(przed):
+    tekst = przed + "ghp_" + "FAKE000000" + " y"
+
+    assert maskuj_komende(tekst) == tekst
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param("auth: Basic fake b", "auth: *** b", id="basic"),
+        pytest.param("auth: Bearer fake b", "auth: *** b", id="bearer"),
+        pytest.param("auth: bearer fake b", "auth: *** b", id="bearer-male"),
+        pytest.param("auth: Digest fake b", "auth: *** b", id="digest"),
+        pytest.param("auth: Token fake b", "auth: *** b", id="token"),
+        pytest.param("auth: ApiKey fake b", "auth: *** b", id="apikey"),
+        pytest.param("X-Auth-Token: Token abc b", "X-Auth-Token: *** b", id="x-auth-token"),
+    ],
+)
+def test_schemat_przed_poswiadczeniem_pod_nazwa_sekretu_znika_razem_z_nim(tekst, oczekiwany):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param("{'X-Api-Key': ['fake a'], 'y': 1}", "{'X-Api-Key': ***", id="lista-w-repr"),
+        pytest.param('secrets: ["fake a", "fake b"]', "secrets: ***", id="lista"),
+        pytest.param('password: {"a": "fake b"}', "password: ***", id="slownik"),
+        pytest.param('secrets: [ "fake a" ]', "secrets: ***", id="spacje-w-liscie"),
+        pytest.param("{'tokens': [b'fake a']}", "{'tokens': ***", id="lista-bajtow"),
+        pytest.param('{\\"tokens\\": [\\"fake a\\"]}', '{\\"tokens\\": ***', id="z-ukosnikami"),
+        pytest.param('{"tokens": {"a": "fake b"}}', '{"tokens": ***', id="klucz-w-cudz-slownik"),
+        pytest.param("{'tokens': [ 'fake a' ]}", "{'tokens': ***", id="klucz-w-cudz-spacje"),
+    ],
+)
+def test_struktura_z_napisami_pod_nazwa_sekretu_znika_do_konca_linii(tekst, oczekiwany):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param('{"secrets": [{"a": "fake b"}]}', '{"secrets": ***', id="slownik-w-liscie"),
+        pytest.param('{"tokens": [["fake a"]]}', '{"tokens": ***', id="lista-w-liscie"),
+        pytest.param('{"tokens": [1, "fake a"]}', '{"tokens": ***', id="napis-po-liczbie"),
+        pytest.param('{"password": {a: "fake b"}}', '{"password": ***', id="goly-klucz-w-srodku"),
+        pytest.param('{"token": [fake1, fake2]}', '{"token": ***', id="bez-napisow"),
+        pytest.param('"tokens": [1, 2]', '"tokens": ***', id="same-liczby"),
+    ],
+)
+def test_zagniezdzona_struktura_po_nazwie_sekretu_w_cudzyslowie_znika_do_konca_linii(
+    tekst, oczekiwany
+):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param('password: "fa"ke b', "password: ***", id="po-cudzyslowie"),
+        pytest.param("password: 'fa'ke b", "password: ***", id="po-apostrofie"),
+        pytest.param('password: \\"fa\\"ke b', "password: ***", id="po-cudzyslowie-z-ukosnikiem"),
+        pytest.param('Authorization: "Basic fa"ke b', "Authorization: ***", id="authorization"),
+        pytest.param("Authorization: 'fa'ke b", "Authorization: ***", id="authorization-apostrof"),
+        pytest.param('{\\"password\\": \\"fake abc', '{\\"password\\": ***', id="niedomkniety"),
+        pytest.param('{"token": fa\'ke b', '{"token": ***', id="apostrof-w-golej"),
+        pytest.param('{"token": fa"ke b', '{"token": ***', id="cudzyslow-w-golej"),
+    ],
+)
+def test_sekret_z_ogonem_albo_niedomkniety_znika_do_konca_linii(tekst, oczekiwany):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param('token: "fake"; x', "token: ***; x", id="srednik"),
+        pytest.param('["token": "fake"] b', '["token": ***] b', id="nawias-kwadratowy"),
+        pytest.param('f(token: "fake") b', "f(token: ***) b", id="nawias"),
+    ],
+)
+def test_separator_po_zamknietym_sekrecie_zachowuje_reszte_linii(tekst, oczekiwany):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param("secrets: [fake1, fake2]", "secrets: ***", id="lista"),
+        pytest.param("secrets: {a: fake1, b: fake2}", "secrets: ***", id="slownik"),
+        pytest.param("secrets: [ fake1, fake2 ]", "secrets: ***", id="lista-ze-spacjami"),
+        pytest.param("Authorization: [ fake ]", "Authorization: ***", id="authorization-lista"),
+        pytest.param("Authorization: { a: fake }", "Authorization: ***", id="authorization-slownik"),
+    ],
+)
+def test_struktura_bez_napisow_po_nazwie_sekretu_bez_cudzyslowu_znika_cala(tekst, oczekiwany):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param(
+            '{\\"Authorization\\": \\"Basic ZmFrZQ==\\", \\"x\\": 1}',
+            '{\\"Authorization\\": \\"Basic ***\\", \\"x\\": 1}',
+            id="authorization-z-ukosnikami",
+        ),
+    ],
+)
+def test_poswiadczenie_authorization_w_json_zapisanym_w_napisie_jest_zamaskowane(
+    tekst, oczekiwany
+):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param("{'tokens': (1, 'fake a')}", "{'tokens': ***", id="krotka-w-repr"),
+        pytest.param(
+            "{'token': Cred(id=1, value='fake')}", "{'token': ***", id="wywolanie-w-repr"
+        ),
+        pytest.param("{'token': <Cred value='fake'>}", "{'token': ***", id="obiekt-w-repr"),
+        pytest.param("secrets: ('fake a', 'fake b')", "secrets: ***", id="krotka"),
+        pytest.param("token: Cred(id=1, value='fake')", "token: ***", id="wywolanie"),
+    ],
+)
+def test_krotka_wywolanie_i_opis_obiektu_pod_nazwa_sekretu_znikaja_do_konca_linii(
+    tekst, oczekiwany
+):
+    assert maskuj_komende(tekst) == oczekiwany
+
+
+@pytest.mark.parametrize(
+    "tekst,oczekiwany",
+    [
+        pytest.param(
+            "password: fakewartosc (komentarz)", "password: *** (komentarz)",
+            id="nawias-po-spacji",
+        ),
+        pytest.param(
+            '{"token": fake1, "x": (1)}', '{"token": ***, "x": (1)}', id="nawias-po-przecinku"
+        ),
+    ],
+)
+def test_nawias_stojacy_za_sekretem_nie_rozszerza_maski_na_reszte_linii(tekst, oczekiwany):
+    assert maskuj_komende(tekst) == oczekiwany

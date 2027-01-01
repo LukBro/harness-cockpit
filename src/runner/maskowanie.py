@@ -44,6 +44,53 @@ _OPCJA_SEKRETU = re.compile(
     r"|[^\s\"'\\])+",
     re.IGNORECASE,
 )
+# HAR-296: ksztalty z wyjscia komendy. Kazdy jest liniowy: zadnego nieograniczonego `\w*`
+# przed ani po czlonie, a skany od kolejnych `://` sie nie nakladaja (obie klasy wykluczaja `/`).
+# Haslo w `schemat://user:haslo@host` siega do ostatniego `@` przed `/?#`; user bywa pusty.
+_HASLO_W_URL = re.compile(r"(://[^\s/?#:\"']*:)[^\s/?#\"']+(?=@)")
+# `klucz: wartosc` (JSON, repr, YAML) w jednej linii. Po czlonie moze stac `S` i przyrostek od
+# `-`, `_` albo cyfry (`KeyError:`, `Author:`, `keyspace:` zostaja). Klucz bez cudzyslowu wymaga
+# spacji po `:` (`http://auth:8080`, `TestAuth::test_y`). Maskujemy cala wartosc: gdy po
+# cudzyslowie zamykajacym nie stoi separator albo go nie ma, to do konca linii. Goly sekret siega
+# do spacji, po kluczu w cudzyslowie (grupa 2, JSON) konczy go tez `,`, `}`, `]`. Grupa 3 to
+# ukosniki JSON-a w napisie (`\"x\"`). Struktura (`{`, `[`), po ktorej otwarciu w tej samej linii
+# stoi cokolwiek poza spacja i tabulatorem (takze `[]`, `[1, 2]`), znika do konca linii, po kluczu
+# w cudzyslowie i bez niego; samo otwarcie zostaje, a dalsze linie nie sa przez to maskowane.
+# Goly sekret, w ktorym `(` albo `<` (krotka, wywolanie, `<...>`) stoi przed pierwszym bialym
+# znakiem, cudzyslowem, `,`, `)`, klamra i nawiasem kwadratowym, tez znika do konca linii, po kluczu
+# w cudzyslowie i bez niego; maska zabiera wtedy cala reszte linii, takze tekst niebedacy sekretem.
+_KLUCZ_WARTOSC = re.compile(
+    r"((?:TOKEN|SECRET|PASSWORD|PASSWD|KEY|AUTH)S?(?:[-_0-9][-\w]{0,32})?"
+    r"(?:(\\{0,8}[\"'])[ \t]*:[ \t]*|[ \t]*:[ \t]+))"
+    r"(?:[bru]{0,2}\"(?:\\[^\r\n]?|[^\"\\\r\n])*(?:\"(?![^\s,;}\])])|[^\r\n]*)"
+    r"|[bru]{0,2}'(?:\\[^\r\n]?|[^'\\\r\n])*(?:'(?![^\s,;}\])])|[^\r\n]*)"
+    r"|(\\{1,8})\"[^\"\\\r\n]*(?:\3\"(?![^\s,;}\])])|[^\r\n]*)"
+    r"|[{\[][ \t]*[^ \t\r\n][^\r\n]*"
+    r"|[^\s\"'(){}\[\],<]*[(<][^\r\n]*"
+    r"|(?(2)[^\s\"'{\[,}\]][^\s\"',}\]]*(?:(?=[\"'])[^\r\n]*)?"
+    r"|(?![{\[])(?:(?:Basic|Bearer|Digest|Token|ApiKey)[ \t]+)?\S+))",
+    re.IGNORECASE,
+)
+# Naglowek Authorization. Znany schemat z jednym poswiadczeniem (grupa 2) zostaje, maskowane jest
+# poswiadczenie; kazdy inny ksztalt znika caly (do zamykajacego cudzyslowu albo konca linii).
+# `Bearer x` pomijamy, bo maskuje go juz `_BEARER` (inna pisownia `bearer` idzie tedy).
+_AUTHORIZATION = re.compile(
+    r"(AUTHORIZATION(?:\\{0,8}[\"'][ \t]*:[ \t]*|[ \t]*:[ \t]+)"
+    r"(?![bru]{0,2}\\{0,8}[\"']?(?-i:Bearer)[ \t])"
+    r"((?:[bru]{0,2}\\{0,8}[\"'])?(?:Basic|Bearer|Digest|Token|ApiKey)[ \t]+"
+    r"(?=[-\w.~+/]+=*(?:\s|\Z|\\{0,8}[\"'](?![^\s,;}\])]))))?)"
+    r"(?(2)[-\w.~+/]+=*"
+    r"|(?:[bru]{0,2}\"(?:\\[^\r\n]?|[^\"\\\r\n])*(?:\"(?![^\s,;}\])])|[^\r\n]*)"
+    r"|[bru]{0,2}'(?:\\[^\r\n]?|[^'\\\r\n])*(?:'(?![^\s,;}\])])|[^\r\n]*)"
+    r"|(?:[{\[][ \t]*[^ \t\r\n]|(?![{\[])\S)[^\r\n]*))",
+    re.IGNORECASE,
+)
+# Token o znanym przedrostku (GitHub, Linear, Anthropic) bez zadnej nazwy obok. Przed nim granica
+# slowa, kod koloru ANSI albo doslowne `\n`, `\t`, `\r`; to, co stoi przed (grupa 1), zostaje.
+_GOLY_TOKEN = re.compile(
+    r"(\x1b\[[0-9;]{0,16}m|\\[ntr]|\b)"
+    r"(?:(?:gh[pousr]|github_pat|lin_api)_[A-Za-z0-9_]{10,}|sk-ant-[-A-Za-z0-9_]{10,})"
+)
 _GWIAZDKI = "***"
 
 
@@ -83,10 +130,15 @@ class FiltrSekretow(logging.Filter):
 
 
 def maskuj_komende(tekst: str) -> str:
-    """Maskuje sekrety w komendzie Basha: znane sekrety, przypisania i opcje z sekretem (HAR-219)."""
+    """Maskuje sekrety w komendzie Basha i jej wyjsciu: znane sekrety, przypisania i opcje
+    z sekretem (HAR-219), haslo w URL, `klucz: wartosc` i goly token (HAR-296)."""
     tekst = FiltrSekretow().maskuj(tekst)
-    tekst = _PRZYPISANIE_SEKRETU.sub(lambda m: m.group(1) + _GWIAZDKI, tekst)
-    return _OPCJA_SEKRETU.sub(lambda m: m.group(1) + _GWIAZDKI, tekst)
+    for wzorzec in (
+        _PRZYPISANIE_SEKRETU, _OPCJA_SEKRETU, _HASLO_W_URL, _KLUCZ_WARTOSC, _AUTHORIZATION,
+        _GOLY_TOKEN,
+    ):
+        tekst = wzorzec.sub(lambda m: m.group(1) + _GWIAZDKI, tekst)
+    return tekst
 
 
 _LOGGERY_MASKOWANE = ("uvicorn", "uvicorn.error", "uvicorn.access", "httpx")
