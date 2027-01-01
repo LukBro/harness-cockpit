@@ -43,7 +43,7 @@ from test_workflowy_api import (
 FIXTURY_Z_INNYCH_TESTOW = (swiat,)   # fixture pytest zzaimportowana z innego pliku testow
 
 WF_SAMO_OSTRZEZENIE = (
-    "name: ostrzezenie\nsteps:\n  plan:\n    skill: planner\n    optional: true\n")
+    "name: ostrzezenie\nsteps:\n  plan:\n    skill: planner\n    role: reviewer\n")
 WF_JEDEN_BLAD = "name: jeden\nsteps:\n  a:\n    skill: ghost\n"
 WF_BLAD_W_JEDNYM_Z_WIELU_KROKOW = (
     "name: wiele\nsteps:\n"
@@ -128,7 +128,7 @@ async def test_start_wysyla_runnerowi_jedno_polecenie_run_workflow_z_id_runu_naz
     assert odp.status_code == 200, odp.text
     assert wyslane == [(swiat.runner_a, {
         "type": "run_workflow", "run_id": odp.json()["run_id"], "workflow": "ok",
-        "sciezka": str(swiat.korzen)})]
+        "sciezka": str(swiat.korzen), "preset": "standardowy"})]
 
 
 async def test_start_runu_niczego_nie_zapisuje_na_dysku_uzytkownika(swiat, wyslane):

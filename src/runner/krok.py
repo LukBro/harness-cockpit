@@ -27,7 +27,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -77,6 +77,7 @@ DLUGOSC_FRAGMENTU_LINII = 200
 KATALOG_PROMPTOW = "prompty"
 INT4_MAX = 2_147_483_647
 LIMIT_SESSION_ID = 100   # kolumna step_run.session_id to String(100)
+LIMIT_MODELU = 100       # kolumna step_run.model to String(100)
 PODTYPY_BUDZETU = frozenset({"error_max_budget_usd", "error_max_turns"})
 # Straznik daje agentowi CZAS_NA_ZAKONCZENIE_S na SIGTERM, potem SIGKILL. Runner czeka
 # dwukrotnosc karencji z zapasem: zabity przed swoim SIGKILL-em straznik zostawilby agenta
@@ -128,6 +129,8 @@ class PomiarKroku:
     tokens_out: int | None = None
     num_turns: int | None = None
     session_id: str | None = None
+    model: str | None = None
+    tool_calls: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -147,14 +150,19 @@ class WynikKroku:
     warianty: tuple[tuple[str, WynikKroku], ...] = ()
     # atrapy bramki kroku `check` (HAR-246): ostrzezenia, nie wynik i nie dowod
     sygnaly: tuple[Sygnal, ...] = ()
+    # czas wariantu mierzony przez silnik (HAR-248); None dla kroku z jednym agentem
+    czas_ms: int | None = None
 
 
 @dataclass
 class _StanStrumienia:
-    """Co parser NDJSON wyniosl z wyjscia agenta: pierwszy blad linii i ostatni `result`."""
+    """Co parser NDJSON wyniosl z wyjscia agenta: pierwszy blad linii, ostatni `result`,
+    model sesji z `system/init` i liczba blokow `tool_use`."""
 
     blad_linii: str | None = None
     wynik: dict[str, Any] | None = None
+    model: str | None = None
+    narzedzia: int = 0
 
 
 # Bajtow na znak UTF-8 w najgorszym razie: bufor linii mieści limit znakow zdarzenia z zapasem.
@@ -307,6 +315,11 @@ async def _czytaj_zdarzenia_agenta(
             return
         if zdarzenie["type"] == "result":
             stan.wynik = zdarzenie
+        elif zdarzenie["type"] == "system" and zdarzenie.get("subtype") == "init":
+            model = zdarzenie.get("model")
+            # dluzsza nazwa nie zmiesci sie w kolumnie: brak pomiaru, nie porazka runu
+            if isinstance(model, str) and 0 < len(model) <= LIMIT_MODELU:
+                stan.model = model
         elif zdarzenie["type"] == "assistant":
             wiadomosc = zdarzenie.get("message")
             tresc = wiadomosc.get("content") if isinstance(wiadomosc, dict) else None
@@ -317,6 +330,8 @@ async def _czytaj_zdarzenia_agenta(
             autor = zdarzenie.get("agent_id")
             autor = autor[:_MAKS_ID_AGENTA] if isinstance(autor, str) and autor else spec.agent_id
             for element in tresc:
+                if isinstance(element, dict) and element.get("type") == "tool_use":
+                    stan.narzedzia += 1
                 if (isinstance(element, dict) and element.get("type") == "text"
                         and isinstance(element.get("text"), str)):
                     for linia in element["text"].splitlines():
@@ -662,6 +677,8 @@ async def wykonaj_krok(
         await _czekaj_na_straznika(proc)
 
     pomiar = _pomiar_z_wyniku(stan.wynik)     # dla trybu surowego stan jest pusty
+    if stan.wynik is not None:      # bez `result` model i narzedzia sa niezmierzone
+        pomiar = replace(pomiar, model=stan.model, tool_calls=stan.narzedzia)
     podtyp = stan.wynik.get("subtype") if stan.wynik is not None else None
     if stan.blad_linii is not None:
         return _porazka(stan.blad_linii, kod, pomiar)

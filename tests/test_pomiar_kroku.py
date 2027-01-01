@@ -149,7 +149,8 @@ def asystent(*elementy: dict) -> tuple:
 
 
 POMIAR_PELNY = PomiarKroku(
-    cost_usd=0.0123, tokens_in=1234, tokens_out=567, num_turns=7, session_id="sesja-abc")
+    cost_usd=0.0123, tokens_in=1234, tokens_out=567, num_turns=7, session_id="sesja-abc",
+    tool_calls=0)
 
 
 def spec(rola: Rola = Rola.author, wyjscia: list[str] | None = None,
@@ -204,7 +205,7 @@ def powod_niezrozumialej(tresc: str) -> str:
 
 
 def test_pomiar_kroku_bez_zadnych_wartosci_nie_ma_zmierzonego_niczego_ani_zera():
-    assert dataclasses.astuple(PomiarKroku()) == (None, None, None, None, None)
+    assert dataclasses.astuple(PomiarKroku()) == (None, None, None, None, None, None, None)
     assert WynikKroku(status="zakonczony", powod=None, kod_wyjscia=0).pomiar == PomiarKroku()
     with pytest.raises(dataclasses.FrozenInstanceError):
         PomiarKroku().cost_usd = 1.0  # type: ignore[misc]

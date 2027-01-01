@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from cockpit.services.errors import BladDziedziny
+from cockpit.services.workflow import Preset
 
 PLIK_CHECKPOINTU = "checkpoint.json"
 ZMIENNA_PAUZY = "COCKPIT_TEST_PAUSE_AFTER_CHECKPOINT"
@@ -46,6 +47,7 @@ class Checkpoint:
     worktree: str
     kroki: dict[str, StanKrokuCheckpointu]
     waiting_on: Oczekiwanie | None
+    preset: str = Preset.standardowy.value    # brak klucza w starym pliku = standardowy (HAR-248)
 
 
 def zapisz_checkpoint(katalog_runu: Path, cp: Checkpoint) -> Path:
@@ -119,6 +121,9 @@ def wczytaj_checkpoint(katalog_runu: Path) -> Checkpoint:
     if "waiting_on" not in dane:
         raise BladCheckpointu("checkpoint: brak klucza waiting_on")
     kroki = _obiekt(dane.get("kroki"), "kroki")
+    preset = dane.get("preset", Preset.standardowy.value)
+    if preset not in list(Preset):
+        raise BladCheckpointu(f"checkpoint: nieznany preset {preset!r}")
     return Checkpoint(
         run_id=_napis(dane.get("run_id"), "run_id"),
         repozytorium=_napis(dane.get("repozytorium"), "repozytorium"),
@@ -127,4 +132,5 @@ def wczytaj_checkpoint(katalog_runu: Path) -> Checkpoint:
         worktree=_napis(dane.get("worktree"), "worktree"),
         kroki={i: _krok(i, w) for i, w in kroki.items()},
         waiting_on=_oczekiwanie(dane["waiting_on"]),
+        preset=preset,
     )

@@ -95,6 +95,7 @@ WSTRZYKNIETE = {
     "wykonaj_mutate_diff": ("mutanty",),
     "opis_kroku": ("run", "wznowienie"),
     "_przodkowie": ("run", "wznowienie"),
+    "_producent": ("run", "wznowienie"),   # wolany przez `_wejscie`, sam bez I/O (HAR-248)
     # HAR-83: `_wejscie` nie wola juz `_krok_producenta`; zostaly dwa wywolania: `_wykonaj_check`
     # dla `mutate_diff` (scenariusz `mutanty`) i `_wariant` dla skilla z notatka zmiany
     "_krok_producenta": ("mutanty",),
@@ -199,6 +200,11 @@ CZYSTE = {
         "czysta funkcja grafu na danych w pamieci; `ValueError` (cel poza sciezka) tlumaczy "
         "`_obsluz_porazke` na tekst porazki bez ponowienia (test_petla_naprawcza)",
         "kroki_do_powtorzenia",
+    ),
+    **_grupa(
+        "czysta funkcja na modelu w pamieci (HAR-248); jedyny jej wyjatek to nieznany preset, a ten "
+        "odrzuca walidacja polecenia i checkpointu przed wywolaniem (test_presety_glebokosci)",
+        "zastosuj_preset",
     ),
     **_grupa(
         "wyszukanie w slowniku wykonawcow; blad wykonawcy pokrywa wpis `wykonawca`",

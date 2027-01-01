@@ -33,12 +33,13 @@ from cockpit.db import session as db_session
 from cockpit.db.session import get_session
 from cockpit.services import (
     artefakty, decyzje, dostep, gotowosc_projektu, graf_runu, katalog, kroki, odbior,
-    odbior_dowody, pliki_runnera, projekty, sesje, skille_api, tickety, workflowy_api,
+    odbior_dowody, pliki_runnera, projekty, sesje, skille_api, tickety, workflowy_api, zuzycie,
 )
 from cockpit.services import powiadomienia as uslugi_powiadomien
 from cockpit.services import runs as uslugi
 from cockpit.services.dostep import Kontekst, Uprawnienie
 from cockpit.services.errors import BrakDostepu, NieZnaleziono
+from cockpit.services.workflow import Preset
 from cockpit.settings import settings
 
 from . import bus, konta, powiadomienia, runnery, ustawienia, zespol
@@ -68,6 +69,7 @@ from .schematy import (
     NazwaWorkflowu,
     NowySkill,
     OdpowiedzWalidacji,
+    PodsumowaniePresetow,
     OdpowiedzZapisuStruktury,
     OstrzezeniePominiete,
     PlikOdczytany,
@@ -84,6 +86,7 @@ from .schematy import (
     SkillSzczegoly,
     SkrotTicketu,
     StrukturaWorkflowu,
+    SumaZuzycia,
     TicketPobrany,
     WalidacjaStruktury,
     WorkflowNaLiscie,
@@ -99,6 +102,7 @@ from .schematy import (
     Zdrowie,
     Zintegrowano,
     ZmianaProjektu,
+    ZuzycieZespolu,
     odpowiedzi_bledow,
 )
 from .zaleznosci import (
@@ -204,6 +208,15 @@ class RunCreate(BaseModel):
     project_id: str | None = Field(default=None, min_length=1, max_length=36)  # kolumna String(36)
     # ticket zamrazany przez runnera w katalogu runu (HAR-117); nie ustawia `ticket_id` runu
     ticket: TicketRunuZProjektu | TicketRunuWklejony | None = None
+    # `Literal`, nie `Preset`: `tools/check_granica.py` liczy z niego limit kolumny String(20)
+    preset: Literal[Preset.szybki, Preset.standardowy, Preset.dokladny] | None = None
+
+    @model_validator(mode="after")
+    def _preset_wymaga_projektu_runu(self) -> "RunCreate":
+        """Preset dostaje tylko silnik workflow; bez `project_id` zostalby po cichu zgubiony."""
+        if self.preset is not None and self.project_id is None:
+            raise ValueError("preset wymaga project_id")
+        return self
 
     @model_validator(mode="after")
     def _ticket_wymaga_projektu_runu(self) -> "RunCreate":
@@ -334,10 +347,11 @@ async def create_run(
     s: AsyncSession = Depends(get_session),
 ) -> RunUtworzony:
     dostep.wymagaj(k, Uprawnienie.uruchamianie)
+    preset = body.preset or Preset.standardowy
     run = await uslugi.utworz_run(
         s, k.tenant_id, body.workflow, polaczone=bus.connected_runner_ids(),
         ticket_id=body.ticket_id, potwierdz_rownolegly=body.potwierdz_rownolegly,
-        project_id=body.project_id, user_id=k.user_id,
+        project_id=body.project_id, user_id=k.user_id, preset=preset,
     )
     if body.project_id is None:
         polecenie = {
@@ -347,7 +361,7 @@ async def create_run(
         sciezka = await projekty.sciezka_projektu(s, k.tenant_id, body.project_id)
         polecenie = {
             "type": "run_workflow", "run_id": run.id, "workflow": body.workflow,
-            "sciezka": sciezka,
+            "sciezka": sciezka, "preset": preset,
         }
         if body.ticket is not None:
             polecenie["ticket"] = body.ticket.model_dump(exclude_none=True)
@@ -418,6 +432,7 @@ async def ingest_event(
         wyslane_output=body.wyslane_output, text_full_len=body.text_full_len,
         attempt=body.attempt, tokens_in=body.tokens_in, tokens_out=body.tokens_out,
         num_turns=body.num_turns, session_id=body.session_id,
+        model=body.model, tool_calls=body.tool_calls, bez_agenta=body.bez_agenta,
         kroki_weryfikujace=body.kroki_weryfikujace, dane=body.dane(),
     )
     if nowe:
@@ -455,6 +470,28 @@ async def get_run(
         ) for k in wiersze_krokow],
         pokrycie=None if pokrycie is None else PokrycieRunu(**pokrycie),
     )
+
+
+@app.get("/api/runs/{run_id}/zuzycie", response_model=SumaZuzycia,
+         responses=odpowiedzi_bledow(401, 404, 422))
+async def zuzycie_runu(
+    run_id: str,
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    return await zuzycie.zuzycie_runu(s, k, run_id)
+
+
+@app.get("/api/zuzycie", response_model=ZuzycieZespolu,
+         responses=odpowiedzi_bledow(401, 403, 422))
+async def zuzycie_zespolu(
+    project_id: str | None = Query(default=None),
+    od: datetime | None = Query(default=None),      # poczatek okresu, wlacznie
+    do: datetime | None = Query(default=None),      # koniec okresu, wylacznie
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    return await zuzycie.zuzycie_zespolu(s, k, project_id, od, do)
 
 
 @app.get("/api/runs/{run_id}/graf", response_model=list[KrokGrafu],
@@ -1079,14 +1116,28 @@ async def importuj_workflow(
 async def uruchom_workflow(
     name: str,
     project: str = Query(max_length=36),
+    preset: Preset | None = Query(default=None),
     k: Kontekst = Depends(kontekst_sesji),
     s: AsyncSession = Depends(get_session),
 ) -> Any:
     dostep.wymagaj(k, Uprawnienie.uruchamianie)   # przed zapytaniem: obserwator nie budzi runnera
     run_id = await workflowy_api.uruchom_workflow(
         s, k.tenant_id, project, name, bus.connected_runner_ids(), bus.zapytaj,
-        bus.send_to_runner, user_id=k.user_id)
+        bus.send_to_runner, user_id=k.user_id, preset=preset or Preset.standardowy)
     return RunUtworzony(run_id=run_id)
+
+
+@app.get("/api/workflows/{name}/presets", response_model=PodsumowaniePresetow,
+         responses=odpowiedzi_bledow(401, 403, 404, 409, 422))
+async def podsumowanie_presetow(
+    name: str,
+    project: str = Query(max_length=36),
+    k: Kontekst = Depends(kontekst_sesji),
+    s: AsyncSession = Depends(get_session),
+) -> Any:
+    dostep.wymagaj(k, Uprawnienie.podglad)
+    return await workflowy_api.podsumowanie_presetow(
+        s, k.tenant_id, project, name, bus.connected_runner_ids(), bus.zapytaj)
 
 
 @app.get("/api/runs/{run_id}/artifacts/{p:path}", response_model=Artefakt,

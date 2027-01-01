@@ -32,6 +32,7 @@ class PowodPominiecia(StrEnum):
     pusty_foreach = "pusty_foreach"
     brak_wejscia = "brak_wejscia"
     zaleznosc_nieudana = "zaleznosc_nieudana"
+    wylaczony_presetem = "wylaczony_presetem"    # HAR-248
 
 
 @dataclass(frozen=True)
