@@ -43,7 +43,7 @@ from cockpit.services.errors import BrakDostepu, NieZnaleziono
 from cockpit.services.workflow import Preset
 from cockpit.settings import settings
 
-from . import bus, konta, powiadomienia, runnery, ustawienia, zespol
+from . import auth, bus, konta, powiadomienia, runnery, ustawienia, zespol
 from .bledy import zarejestruj_obsluge_bledow
 from .schematy import (
     Artefakt,
@@ -116,6 +116,21 @@ from .zaleznosci import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+class _BezKoduGoogle(logging.Filter):
+    """Kod i state z powrotu od dostawcy nie trafiaja do logu dostepu (HAR-216)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # args uvicorna: (klient, metoda, sciezka z zapytaniem, wersja HTTP, status)
+        a = record.args
+        if isinstance(a, tuple) and len(a) == 5 and f"{auth.PREFIKS}/callback?" in str(a[2]):
+            record.args = (*a[:2], str(a[2]).split("?")[0], *a[3:])
+        return True
+
+
+# na loggerze, nie na handlerze: konfiguracja logow uvicorna podmienia handlery
+logging.getLogger("uvicorn.access").addFilter(_BezKoduGoogle())
 
 
 async def sprawdz_runnery_offline(teraz: datetime | None = None) -> list[str]:
@@ -1207,6 +1222,7 @@ def zamontuj_front(aplikacja: FastAPI, katalog: Path) -> bool:
 
 
 app.include_router(konta.router)
+app.include_router(auth.router)
 app.include_router(ustawienia.router)
 app.include_router(runnery.router)
 app.include_router(zespol.router)

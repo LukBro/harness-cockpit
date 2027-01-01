@@ -1,5 +1,5 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
-import type { NowyTokenRunnera, PocztaTestowaWyslana, TokenRunnera, TokenRunneraWydany, UstawieniaPoczty } from "./api";
+import type { NowyTokenRunnera, PocztaTestowaWyslana, TokenRunnera, TokenRunneraWydany, UstawieniaGoogle, UstawieniaPoczty } from "./api";
 import { fetchZSesja } from "./Konto";
 import { detail, SekcjaZespolu } from "./Zespol";
 import { SekcjaPowiadomien } from "./UstawieniaPowiadomien";
@@ -72,6 +72,68 @@ function SekcjaPoczty({ rola }: { rola: string }) {
         <p role="alert" style={stylBlad}>
           {blad}
         </p>
+      )}
+    </section>
+  );
+}
+
+// Tylko do odczytu: konfiguracja to zmienne srodowiskowe kokpitu, sekretu front nigdy nie dostaje.
+function SekcjaGoogle() {
+  const [google, setGoogle] = useState<UstawieniaGoogle | null>(null);
+  const [bladPobrania, setBladPobrania] = useState(false);
+  const [kopia, setKopia] = useState<string | null>(null);
+
+  useEffect(() => {
+    let anulowano = false;
+    fetchZSesja("/api/ustawienia/google")
+      .then(async (r) => {
+        if (!r.ok) throw new Error(String(r.status));
+        const g: UstawieniaGoogle = await r.json();
+        if (!anulowano) setGoogle(g);
+      })
+      .catch(() => {
+        if (!anulowano) setBladPobrania(true);
+      });
+    return () => {
+      anulowano = true;
+    };
+  }, []);
+
+  async function kopiuj(adres: string) {
+    try {
+      // poza https i localhost navigator.clipboard nie istnieje: tez trafia do catch
+      await navigator.clipboard.writeText(adres);
+      setKopia("Skopiowano.");
+    } catch {
+      setKopia("Nie można skopiować automatycznie. Zaznacz adres i skopiuj go ręcznie.");
+    }
+  }
+
+  return (
+    <section aria-label="Google">
+      <h2 style={{ fontSize: 16 }}>Logowanie przez Google</h2>
+      {google === null && !bladPobrania && <p style={stylSzary}>Ładowanie…</p>}
+      {bladPobrania && (
+        <p role="alert" style={stylBlad}>
+          Nie udało się pobrać ustawień logowania Google.
+        </p>
+      )}
+      {google !== null && (
+        <>
+          <p style={stylSzary}>{google.skonfigurowana ? "Logowanie przez Google włączone." : "Logowanie przez Google nieskonfigurowane."}</p>
+          <p>Identyfikator aplikacji: {google.identyfikator ? <code style={{ overflowWrap: "anywhere" }}>{google.identyfikator}</code> : "nie ustawiono"}</p>
+          <p>Sekret: {google.sekret_ustawiony ? "ustawiony" : "nie ustawiono"}</p>
+          <p>
+            Adres zwrotny: <code style={{ overflowWrap: "anywhere" }}>{google.adres_zwrotny}</code>{" "}
+            <button type="button" onClick={() => void kopiuj(google.adres_zwrotny)}>
+              Kopiuj adres zwrotny
+            </button>
+          </p>
+          {kopia && <p role="status">{kopia}</p>}
+          <p style={stylSzary}>
+            Konfigurację ustawiają zmienne środowiskowe kokpitu <code>COCKPIT_GOOGLE_CLIENT_ID</code> i <code>COCKPIT_GOOGLE_CLIENT_SECRET</code>.
+          </p>
+        </>
       )}
     </section>
   );
@@ -237,6 +299,7 @@ export function Ustawienia({ rola, email, moznaPorzucic }: { rola: string; email
   return (
     <div style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto" }}>
       <SekcjaPoczty rola={rola} />
+      <SekcjaGoogle />
       <SekcjaPowiadomien />
       <SekcjaRunnerow rola={rola} />
       <SekcjaZespolu rola={rola} email={email} moznaPorzucic={moznaPorzucic} />

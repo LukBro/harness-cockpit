@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 
 from cockpit.services.errors import (
     BladDziedziny,
+    BladLogowaniaGoogle,
     BladPoczty,
     BledyWalidacjiWorkflow,
     BlednyPlikLekcji,
@@ -59,6 +60,7 @@ KODY_BLEDOW: Mapping[type[BladDziedziny], int] = {
     RunnerOffline: 409,
     WymagaPotwierdzenia: 409,
     BladPoczty: 502,   # HAR-91: serwer poczty to zalezny system, nie blad wejscia
+    BladLogowaniaGoogle: 502,   # HAR-216: trasy zamieniaja go na przekierowanie, to tylko zapas
 }
 
 

@@ -670,10 +670,19 @@ class Profil(BaseModel):
     zespol_id: str   # karta odsyła go w nagłówku X-Cockpit-Zespol przy zapisie
     rola: str   # wartość RolaWZespole; samo wyliczenie jest poza api/ (check_layers)
     csrf: str
+    ma_haslo: bool   # false: konto z Google, ktore moze dodac haslo bez podawania starego
 
 
 class KonfiguracjaKonta(BaseModel):
     reset_hasla: bool   # czy kokpit moze wyslac link resetu (poczta i adres publiczny)
+    google: bool   # czy instancja ma skonfigurowana aplikacje OAuth (HAR-216)
+
+
+class UstawieniaGoogle(BaseModel):
+    skonfigurowana: bool
+    identyfikator: str | None
+    sekret_ustawiony: bool   # wartosc sekretu nigdy nie opuszcza kokpitu
+    adres_zwrotny: str
 
 
 class ResetPrzyjety(BaseModel):

@@ -1271,7 +1271,7 @@ async def test_konfiguracja_podaje_ze_reset_jest_wlaczony_gdy_jest_poczta_i_adre
         odp = await klient.get("/api/konto/konfiguracja")
 
     assert odp.status_code == 200
-    assert odp.json() == {"reset_hasla": True}
+    assert odp.json() == {"reset_hasla": True, "google": False}
 
 
 @pytest.mark.parametrize(("pole", "wartosc", "komunikat"), BRAKI_KONFIGURACJI)
@@ -1283,4 +1283,4 @@ async def test_konfiguracja_podaje_ze_reset_jest_wylaczony_bez_poczty_albo_adres
         odp = await klient.get("/api/konto/konfiguracja")
 
     assert odp.status_code == 200
-    assert odp.json() == {"reset_hasla": False}
+    assert odp.json() == {"reset_hasla": False, "google": False}
