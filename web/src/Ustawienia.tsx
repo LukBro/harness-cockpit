@@ -1,7 +1,8 @@
 import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
-import type { NowyTokenRunnera, PocztaTestowaWyslana, TokenRunnera, TokenRunneraWydany, UstawieniaPoczty } from "./api";
+import type { NowyTokenRunnera, PocztaTestowaWyslana, RunnerZespolu, TokenRunnera, TokenRunneraWydany, UstawieniaPoczty } from "./api";
 import { fetchZSesja } from "./Konto";
-import { detail, SekcjaZespolu } from "./Zespol";
+import { cn, Przycisk } from "./ui/Przycisk";
+import { AKCJE_POZYCJI, detail, FORMULARZ, KARTA, Naglowek, POLE, POZYCJA_LISTY, SEKCJA, SekcjaZespolu, stylGrozny } from "./Zespol";
 import { SekcjaPowiadomien } from "./UstawieniaPowiadomien";
 
 const KOMUNIKAT_SIEC = "Brak połączenia z kokpitem.";
@@ -48,31 +49,33 @@ function SekcjaPoczty({ rola }: { rola: string }) {
 
   const moze = rola === "owner" || rola === "admin";
   return (
-    <section aria-label="Poczta">
-      <h2 style={{ fontSize: 16 }}>Poczta</h2>
-      {poczta === null && !bladPobrania && <p style={stylSzary}>Ładowanie…</p>}
-      {bladPobrania && (
-        <p role="alert" style={stylBlad}>
-          Nie udało się pobrać ustawień poczty.
-        </p>
-      )}
-      {poczta !== null && (
-        <p style={stylSzary}>
-          {poczta.skonfigurowana ? "Poczta skonfigurowana." : "Poczta nieskonfigurowana."}
-          {poczta.powod ? ` ${poczta.powod}` : ""}
-        </p>
-      )}
-      {moze && (
-        <button type="button" onClick={() => void wyslijTest()} disabled={zajety}>
-          Wyślij wiadomość testową
-        </button>
-      )}
-      {wynik && <p role="status">{wynik}</p>}
-      {blad && (
-        <p role="alert" style={stylBlad}>
-          {blad}
-        </p>
-      )}
+    <section aria-label="Poczta" className={SEKCJA}>
+      <Naglowek tytul="Poczta" zdanie="Potrzebna do resetu hasła i zaproszeń." />
+      <div className={KARTA}>
+        {poczta === null && !bladPobrania && <p style={stylSzary}>Ładowanie…</p>}
+        {bladPobrania && (
+          <p role="alert" style={stylBlad}>
+            Nie udało się pobrać ustawień poczty.
+          </p>
+        )}
+        {poczta !== null && (
+          <p style={stylSzary}>
+            {poczta.skonfigurowana ? "Poczta skonfigurowana." : "Poczta nieskonfigurowana."}
+            {poczta.powod ? ` ${poczta.powod}` : ""}
+          </p>
+        )}
+        {moze && (
+          <button type="button" onClick={() => void wyslijTest()} disabled={zajety}>
+            Wyślij wiadomość testową
+          </button>
+        )}
+        {wynik && <p role="status">{wynik}</p>}
+        {blad && (
+          <p role="alert" style={stylBlad}>
+            {blad}
+          </p>
+        )}
+      </div>
     </section>
   );
 }
@@ -166,80 +169,221 @@ function SekcjaRunnerow({ rola }: { rola: string }) {
 
   const moze = rola !== "viewer";
   return (
-    <section aria-label="Tokeny runnerów">
-      <h2 style={{ fontSize: 16 }}>Runnery</h2>
-      {moze && (
-        <form onSubmit={wygeneruj}>
-          <label>
-            Nazwa <input value={nazwa} onChange={(e) => setNazwa(e.target.value)} required maxLength={200} />
-          </label>{" "}
-          <label>
-            Ważny do <input type="date" value={waznyDo} max="9999-12-31" onChange={(e) => setWaznyDo(e.target.value)} />
-          </label>{" "}
-          <button type="submit" disabled={zajety}>
-            Wygeneruj token
-          </button>
-        </form>
-      )}
-      {token && (
-        <div>
-          <p>Zapisz token teraz: po zamknięciu nie zobaczysz go ponownie.</p>
-          <label>
-            Token <input readOnly value={token} size={50} />
-          </label>{" "}
-          <button type="button" onClick={() => void kopiuj(token)}>
-            Kopiuj
-          </button>{" "}
-          <button type="button" onClick={() => setToken(null)}>
-            Zamknij
-          </button>
-          {kopia && <p role="status">{kopia}</p>}
-          <p style={stylSzary}>Uruchom runnera poleceniem:</p>
-          <code style={{ overflowWrap: "anywhere" }}>
-            {`COCKPIT_RUNNER_TOKEN=${token} COCKPIT_URL=${window.location.origin} cockpit-runner`}
-          </code>
-        </div>
-      )}
-      {blad && (
-        <p role="alert" style={stylBlad}>
-          {blad}
-        </p>
-      )}
-      {tokeny === null && !bladPobrania && <p style={stylSzary}>Ładowanie…</p>}
-      {bladPobrania && (
-        <p role="alert" style={stylBlad}>
-          Nie udało się pobrać listy tokenów.
-        </p>
-      )}
-      {tokeny?.length === 0 && <p style={stylSzary}>Brak tokenów runnerów.</p>}
-      <ul>
-        {tokeny?.map((t) => (
-          <li key={t.runner_id}>
-            <strong>{t.nazwa}</strong> <code>{t.token_prefiks ?? "—"}</code> <span>{stanTokenu(t)}</span>
-            <span style={stylSzary}>
-              {" "}
-              · ostatnie użycie: {t.token_uzyty_at ? data(t.token_uzyty_at) : "nigdy"} · ważny do:{" "}
-              {t.token_wazny_do ? data(t.token_wazny_do) : "bezterminowo"}
-            </span>{" "}
-            {moze && !t.odwolany_at && (
-              <button type="button" onClick={() => odwolaj(t)} disabled={zajety}>
-                Odwołaj
+    <section aria-label="Tokeny runnerów" className={SEKCJA}>
+      <Naglowek tytul="Tokeny runnerów" zdanie="Token łączy runnera z zespołem. Pokazujemy go raz." />
+      <div className={KARTA}>
+        {moze && (
+          <form onSubmit={wygeneruj} className={FORMULARZ}>
+            <label className={POLE}>
+              Nazwa <input value={nazwa} onChange={(e) => setNazwa(e.target.value)} required maxLength={200} />
+            </label>
+            <label className={POLE}>
+              Ważny do <input type="date" value={waznyDo} max="9999-12-31" onChange={(e) => setWaznyDo(e.target.value)} />
+            </label>
+            <Przycisk type="submit" disabled={zajety}>
+              Wygeneruj token
+            </Przycisk>
+          </form>
+        )}
+        {token && (
+          <div>
+            <p>Zapisz token teraz: po zamknięciu nie zobaczysz go ponownie.</p>
+            <div className={FORMULARZ}>
+              <label className={`${POLE} md:flex-1`}>
+                Token <input className="min-w-0 md:flex-1" readOnly value={token} />
+              </label>
+              <button type="button" onClick={() => void kopiuj(token)}>
+                Kopiuj
               </button>
-            )}
-          </li>
-        ))}
-      </ul>
+              <button type="button" onClick={() => setToken(null)}>
+                Zamknij
+              </button>
+            </div>
+            {kopia && <p role="status">{kopia}</p>}
+            <p style={stylSzary}>Uruchom runnera poleceniem:</p>
+            <code style={{ overflowWrap: "anywhere" }}>
+              {`COCKPIT_RUNNER_TOKEN=${token} COCKPIT_URL=${window.location.origin} cockpit-runner`}
+            </code>
+          </div>
+        )}
+        {blad && (
+          <p role="alert" style={stylBlad}>
+            {blad}
+          </p>
+        )}
+        {tokeny === null && !bladPobrania && <p style={stylSzary}>Ładowanie…</p>}
+        {bladPobrania && (
+          <p role="alert" style={stylBlad}>
+            Nie udało się pobrać listy tokenów.
+          </p>
+        )}
+        {tokeny?.length === 0 && <p style={stylSzary}>Brak tokenów runnerów.</p>}
+        <ul className="m-0 list-none p-0">
+          {tokeny?.map((t) => (
+            <li key={t.runner_id} className={POZYCJA_LISTY}>
+              <div className="min-w-0 [overflow-wrap:anywhere]">
+                <strong>{t.nazwa}</strong> <code>{t.token_prefiks ?? "—"}</code> <span>{stanTokenu(t)}</span>
+                <span style={stylSzary}>
+                  {" "}
+                  · ostatnie użycie: {t.token_uzyty_at ? data(t.token_uzyty_at) : "nigdy"} · ważny do:{" "}
+                  {t.token_wazny_do ? data(t.token_wazny_do) : "bezterminowo"}
+                </span>
+              </div>
+              {moze && !t.odwolany_at && (
+                <div className={AKCJE_POZYCJI}>
+                  <button type="button" onClick={() => odwolaj(t)} disabled={zajety} style={stylGrozny}>
+                    Odwołaj
+                  </button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
     </section>
   );
 }
 
-export function Ustawienia({ rola, email, moznaPorzucic }: { rola: string; email: string; moznaPorzucic: () => boolean }) {
+const ODSWIEZANIE_RUNNEROW_MS = 5000;
+
+// null = brak daty albo nieczytelna. Minimum 1 min: swiezo rozlaczony runner i rozjazd zegarow.
+function odKiedy(iso: string | null): string | null {
+  const ms = iso === null ? NaN : new Date(iso).getTime();
+  if (Number.isNaN(ms)) return null;
+  const minuty = Math.max(1, Math.floor((Date.now() - ms) / 60_000));
+  if (minuty < 60) return `${minuty} min`;
+  if (minuty < 24 * 60) return `${Math.floor(minuty / 60)} godz.`;
+  const dni = Math.floor(minuty / (24 * 60));
+  return dni === 1 ? "1 dnia" : `${dni} dni`;
+}
+
+const NAZWY_AUTH: Record<string, string> = { subscription: "subskrypcja", api_key: "klucz API" };
+
+function stanRunnera(r: RunnerZespolu): string {
+  if (r.online) return "online";
+  const od = odKiedy(r.last_seen_at);
+  return od ? `offline od ${od}` : "offline";
+}
+
+// Stan i wersja runnerow zespolu; odswiezane tylko przy otwartej zakladce.
+function SekcjaKartRunnerow({ aktywna }: { aktywna: boolean }) {
+  const [runnery, setRunnery] = useState<RunnerZespolu[] | null>(null);
+  const [bladPobrania, setBladPobrania] = useState(false);
+
+  useEffect(() => {
+    if (!aktywna) return;
+    let anulowano = false;
+    const pobierz = () =>
+      fetchZSesja("/api/runners")
+        .then(async (r) => {
+          const lista: unknown = r.ok ? await r.json() : null;
+          if (!Array.isArray(lista)) throw new Error(String(r.status));
+          if (anulowano) return;
+          setRunnery(lista as RunnerZespolu[]);
+          setBladPobrania(false);
+        })
+        .catch(() => {
+          if (!anulowano) setBladPobrania(true);
+        });
+    void pobierz();
+    const timer = setInterval(() => void pobierz(), ODSWIEZANIE_RUNNEROW_MS);
+    return () => {
+      anulowano = true;
+      clearInterval(timer);
+    };
+  }, [aktywna]);
+
   return (
-    <div style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto" }}>
-      <SekcjaPoczty rola={rola} />
-      <SekcjaPowiadomien />
-      <SekcjaRunnerow rola={rola} />
-      <SekcjaZespolu rola={rola} email={email} moznaPorzucic={moznaPorzucic} />
+    <section aria-label="Runnery" className={SEKCJA}>
+      <Naglowek tytul="Runnery" zdanie="Wykonanie dzieje się na Twojej maszynie. Platforma nie przechowuje żadnego klucza modelu." />
+      {runnery === null && !bladPobrania && <p style={stylSzary}>Ładowanie…</p>}
+      {bladPobrania && (
+        <p role="alert" style={stylBlad}>
+          {runnery === null
+            ? "Nie udało się pobrać listy runnerów. Ponawiam co kilka sekund."
+            : "Nie udało się odświeżyć listy runnerów. Ponawiam; pokazana lista może być nieaktualna."}
+        </p>
+      )}
+      {runnery?.length === 0 && <p style={stylSzary}>Brak runnerów. Wygeneruj token w zakładce Tokeny i uruchom cockpit-runner.</p>}
+      {runnery?.map((r) => (
+        <div key={r.id} className={KARTA}>
+          <div className="mb-2.5 flex flex-wrap items-center gap-2.5">
+            <span aria-hidden="true" className={cn("inline-block size-2 rounded-full", r.online ? "bg-ok" : "bg-never")} />
+            <strong className={cn("text-[14px]", !r.online && "text-muted")}>{r.name}</strong>
+            <span className="font-mono text-[12px] text-muted">
+              {r.version ? `v${r.version}` : "wersja nieznana"} · {stanRunnera(r)}
+            </span>
+          </div>
+          {!r.online && (
+            <p className="mt-0 mb-2.5 text-muted">
+              Projekty tego runnera są w trybie tylko do odczytu — edycja skilli i uruchamianie wymagają połączenia.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {r.backends.length === 0 && <span style={stylSzary}>Brak backendów.</span>}
+            {r.backends.map((b) => (
+              <span
+                key={b.nazwa}
+                className={cn("rounded-chip px-2 py-1 text-[12px]", b.auth === "subscription" ? "bg-ok-bg text-ok" : "bg-control-bg text-muted")}
+              >
+                {b.nazwa} — {NAZWY_AUTH[b.auth] ?? b.auth}
+              </span>
+            ))}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+const ZAKLADKI = ["Instancja", "Zespół", "Tokeny", "Runnery"] as const;
+type Zakladka = (typeof ZAKLADKI)[number];
+
+export function Ustawienia({ rola, email, moznaPorzucic }: { rola: string; email: string; moznaPorzucic: () => boolean }) {
+  const [wybrana, setWybrana] = useState<Zakladka>("Instancja");
+  // Panele zostaja zamontowane: token jednorazowy, link i niezapisany formularz przezywaja przelaczenie.
+  const panel = (z: Zakladka) => ({ role: "tabpanel", id: `panel-${z}`, "aria-labelledby": `zakladka-${z}`, hidden: wybrana !== z });
+  return (
+    <div>
+      {/* Ujemne marginesy znosza padding tresci: pasek pod belka na cala szerokosc. Pod alertem zostaje odstep. */}
+      <div
+        role="tablist"
+        aria-label="Sekcje ustawień"
+        className="-mx-4 -mt-4 mb-6 flex gap-2 border-0 border-b border-solid border-line bg-panel px-2 md:-mx-7 md:-mt-7 md:gap-4 md:px-5 [[role=alert]~*_&]:mt-0"
+      >
+        {ZAKLADKI.map((z) => (
+          <button
+            key={z}
+            type="button"
+            role="tab"
+            id={`zakladka-${z}`}
+            aria-controls={`panel-${z}`}
+            aria-selected={wybrana === z}
+            onClick={() => setWybrana(z)}
+            className={cn(
+              "min-h-11 cursor-pointer border-0 border-b-2 border-solid bg-transparent px-2 font-sans text-[14px]",
+              wybrana === z ? "border-accent font-medium text-ink" : "border-transparent text-muted",
+            )}
+          >
+            {z}
+          </button>
+        ))}
+      </div>
+      <div className="max-w-[980px]">
+        <div {...panel("Instancja")}>
+          <SekcjaPoczty rola={rola} />
+          <SekcjaPowiadomien email={email} />
+        </div>
+        <div {...panel("Zespół")}>
+          <SekcjaZespolu rola={rola} email={email} moznaPorzucic={moznaPorzucic} />
+        </div>
+        <div {...panel("Tokeny")}>
+          <SekcjaRunnerow rola={rola} />
+        </div>
+        <div {...panel("Runnery")}>
+          <SekcjaKartRunnerow aktywna={wybrana === "Runnery"} />
+        </div>
+      </div>
     </div>
   );
 }

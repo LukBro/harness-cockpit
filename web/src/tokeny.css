@@ -21,6 +21,7 @@
   --on-accent: #FFFFFF;
   --link-hover: #1A408F;
   --ok: #126A3E;
+  --ok-bg: #E4F3EA;
   --fail: #A5201A;
   --wait: #8A5300;
   --skipped: #8A919B;
@@ -31,8 +32,10 @@
   --info-bg: #E7EEFB;
   --info-line: #C2D3F2;
   --control-line: #DDE2E8;
+  --fail-line: #E8C4C2;
   --control-bg: #F1F3F6;
   --disabled-bg: #EEF0F3;
+  --table-head: #FAFBFC;
 
   /* Kolory dotychczasowych widokow spoza listy tokenow BRO-77. */
   --attention: #8A5A00;
@@ -41,6 +44,8 @@
   --offline-bg: #EEF1F4;
   --online: #1B7F3B;
   --code-bg: #F4F5F7;
+  /* SVG w data URI nie czyta zmiennych CSS, stad kolor wpisany (= --muted). */
+  --strzalka: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%2358616D' stroke-width='1.8'/%3E%3C/svg%3E");
 }
 
 @media (prefers-color-scheme: dark) {
@@ -56,6 +61,7 @@
     --on-accent: #0B0E12;
     --link-hover: #A8C4FF;
     --ok: #5CC98B;
+    --ok-bg: #16301F;
     --fail: #FF8A80;
     --wait: #E0B35A;
     --never: #4A525D;
@@ -65,14 +71,17 @@
     --info-bg: #16233F;
     --info-line: #2E4670;
     --control-line: #3A424D;
+    --fail-line: #6B3330;
     --control-bg: #222830;
     --disabled-bg: #222830;
+    --table-head: #1F242C;
     --attention: #E0B35A;
     --attention-bg: #332A14;
     --line-strong: #3A424D;
     --offline-bg: #222830;
     --online: #5CC98B;
     --code-bg: #1F242C;
+    --strzalka: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23A0A8B4' stroke-width='1.8'/%3E%3C/svg%3E");
   }
 }
 
@@ -91,6 +100,7 @@
   --color-accent: var(--accent);
   --color-on-accent: var(--on-accent);
   --color-ok: var(--ok);
+  --color-ok-bg: var(--ok-bg);
   --color-fail: var(--fail);
   --color-wait: var(--wait);
   --color-skipped: var(--skipped);
@@ -103,6 +113,7 @@
   --color-control-line: var(--control-line);
   --color-control-bg: var(--control-bg);
   --color-disabled-bg: var(--disabled-bg);
+  --color-table-head: var(--table-head);
   --font-sans: "IBM Plex Sans", system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, monospace;
   --radius-card: 10px;
@@ -123,6 +134,86 @@
   a:hover {
     color: var(--link-hover);
   }
+
+  /* Wspolny styl pol i przyciskow (HAR-321). Warstwa base: utility Tailwinda i style inline wygrywaja.
+     Przyciski z wlasna klasa maja juz swoj wyglad, panel .konto zostaje przy swoim. */
+  input:where(:not([type="checkbox"], [type="radio"], .konto *)),
+  select,
+  textarea {
+    box-sizing: border-box;
+    border: 1px solid var(--control-line);
+    border-radius: 6px;
+    padding: 8px 12px;
+    background-color: var(--panel);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+  }
+  button:where(:not([class], .konto *)) {
+    box-sizing: border-box;
+    border: 1px solid var(--control-line);
+    border-radius: 6px;
+    padding: 8px 14px;
+    background-color: var(--panel);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  button:where(:not([class], .konto *)):disabled {
+    background-color: var(--disabled-bg);
+    color: var(--skipped);
+    cursor: default;
+  }
+  input:where([type="checkbox"], [type="radio"]):where(:not(.konto *)) {
+    accent-color: var(--accent);
+  }
+  fieldset {
+    min-width: 0;
+    margin: 0 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 8px 12px;
+  }
+  :is(input, select, textarea):where(:not([type="checkbox"], [type="radio"], .konto *)):disabled {
+    background-color: var(--disabled-bg);
+    color: var(--skipped);
+  }
+  :where(input, select, textarea, button):where(:not(.konto *)):focus-visible {
+    outline: 2px solid var(--accent);
+  }
+  table {
+    border-collapse: collapse;
+  }
+  tr {
+    border-bottom: 1px solid var(--line);
+  }
+  /* Bez odstepu z lewej: pierwsza kolumna zostaje w linii z naglowkiem widoku. */
+  th,
+  td {
+    padding: 8px 12px 8px 0;
+  }
+  /* Telefon: pola na pelna szerokosc, cele dotyku co najmniej 44 px. */
+  @media (width < 48rem) {
+    #root :is(input:not([type="checkbox"], [type="radio"]), select, textarea, button):where(:not(.konto *)) {
+      box-sizing: border-box;
+      min-height: 44px;
+    }
+    #root :is(input:not([type="checkbox"], [type="radio"]), select, textarea):where(:not(.konto *)) {
+      width: 100%;
+    }
+  }
+}
+
+/* Wspolna strzalka list. Poza warstwami, zeby `px-*` na selekcie nie wsunelo tekstu pod ikone. */
+#root select:not([multiple], [size]:not([size="1"])) {
+  appearance: none;
+  background-image: var(--strzalka);
+  background-repeat: no-repeat;
+  background-position: right 14px center;
+  background-size: 12px 8px;
+  padding-right: 36px;
 }
 
 #root input,

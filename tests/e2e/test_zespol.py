@@ -5,6 +5,7 @@ import asyncio
 import re
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -122,6 +123,21 @@ def _przelacz_na(page, nazwa: str) -> None:
     _aktywny_w_przelaczniku(page, nazwa)
 
 
+def _otworz_zakladke(page, nazwa: str) -> None:
+    """Zakladka w juz otwartych Ustawieniach (HAR-321)."""
+    zakladka = page.get_by_role("tablist", name="Sekcje ustawień", exact=True).get_by_role(
+        "tab", name=nazwa, exact=True)
+    zakladka.click(timeout=LIMIT_MS)
+    expect(zakladka).to_have_attribute("aria-selected", "true", timeout=LIMIT_MS)
+
+
+def _otworz_zespol(page):
+    """Ustawienia → zakladka Zespół; zwraca sekcje zespolu."""
+    page.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
+    _otworz_zakladke(page, "Zespół")
+    return page.get_by_role("region", name="Zespół", exact=True)
+
+
 def _widac_dane_zespolu(page, dane: dict[str, str]) -> None:
     belka = page.get_by_test_id("belka-gorna")
     expect(belka.locator("option", has_text=dane["projekt"])).to_have_count(1, timeout=LIMIT_MS)
@@ -172,9 +188,7 @@ def test_opuszczenie_zespolu_w_starej_karcie_nie_zabiera_czlonkostwa_w_zespole_z
     zespol_a, zespol_b = _dwa_zespoly(czysta_baza, email)
     page.goto(adres_kokpitu)
     _aktywny_w_przelaczniku(page, NAZWA_A)
-    page.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
-    opusc = page.get_by_role("region", name="Zespół", exact=True).get_by_role(
-        "button", name="Opuść zespół", exact=True)
+    opusc = _otworz_zespol(page).get_by_role("button", name="Opuść zespół", exact=True)
     expect(opusc).to_be_visible(timeout=LIMIT_MS)
     _druga_karta_przelacza_na(page, adres_kokpitu, NAZWA_B)
 
@@ -265,8 +279,7 @@ def test_usunieta_i_wylogowana_osoba_loguje_sie_z_linku_i_przyjmuje_nowe_zaprosz
         gosc.close()
 
         wlasciciel.goto(adres_kokpitu)
-        wlasciciel.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
-        sekcja = wlasciciel.get_by_role("region", name="Zespół", exact=True)
+        sekcja = _otworz_zespol(wlasciciel)
         wiersz = sekcja.get_by_role("row").filter(has_text=email)
         wlasciciel.once("dialog", lambda okno: okno.accept())
         wiersz.get_by_role("button", name="Usuń", exact=True).click(timeout=LIMIT_MS)
@@ -304,8 +317,7 @@ def test_zaproszona_osoba_dolacza_z_linku_a_po_usunieciu_wraca_do_swojego_zespol
     haslo = f"haslo-{uuid.uuid4().hex}"
     wlasny = "Warsztat"
     wlasciciel.goto(adres_kokpitu)
-    wlasciciel.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
-    sekcja = wlasciciel.get_by_role("region", name="Zespół", exact=True)
+    sekcja = _otworz_zespol(wlasciciel)
     formularz = sekcja.get_by_role("form", name="Zaproś do zespołu", exact=True)
 
     formularz.get_by_label("E-mail").fill(email, timeout=LIMIT_MS)
@@ -346,7 +358,7 @@ def test_zaproszona_osoba_dolacza_z_linku_a_po_usunieciu_wraca_do_swojego_zespol
         assert _w_bazie(czysta_baza, przyjete) is not None
 
         wlasciciel.goto(adres_kokpitu)
-        wlasciciel.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
+        _otworz_zespol(wlasciciel)
         wiersz = sekcja.get_by_role("row").filter(has_text=email)
         wlasciciel.once("dialog", lambda okno: okno.accept())
         wiersz.get_by_role("button", name="Usuń", exact=True).click(timeout=LIMIT_MS)
@@ -362,6 +374,79 @@ def test_zaproszona_osoba_dolacza_z_linku_a_po_usunieciu_wraca_do_swojego_zespol
         assert _rola(czysta_baza, email, zespoly.pop()) == RolaWZespole.owner
     finally:
         kontekst.close()
+
+
+# ------------------------------------------- co widac na liscie zaproszen i czlonkow (HAR-321)
+
+
+def test_zaproszenie_na_liscie_oczekujacych_mowi_kiedy_wygasa_w_dniach_kalendarzowych(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela
+):
+    page = zalogowana_strona
+    (zespol,) = _zespoly_sesji(czysta_baza, dane_wlasciciela[0])
+    # zegar przegladarki stoi na 8:00, zeby wynik nie zalezal od godziny uruchomienia
+    teraz = datetime.combine(date.today(), time(8)).astimezone()
+
+    def termin(za_dni: int, godzina: int) -> datetime:
+        return datetime.combine(teraz.date() + timedelta(days=za_dni), time(godzina)).astimezone()
+
+    przypadki = {
+        "po-terminie@example.com": (termin(0, 7), "wygasło"),
+        "dzis@example.com": (termin(0, 23), "wygasa dzisiaj"),
+        "jutro@example.com": (termin(1, 1), "wygasa jutro"),    # mniej niz doba od "teraz"
+        "pozniej@example.com": (termin(3, 1), "wygasa za 3 dni"),
+    }
+
+    async def zasiej(maker):
+        async with maker() as s:
+            s.add_all([
+                Zaproszenie(tenant_id=zespol, email=email, rola=RolaWZespole.member,
+                            token_skrot=uuid.uuid4().hex, wygasa_at=wygasa_at)
+                for email, (wygasa_at, _) in przypadki.items()
+            ])
+            await s.commit()
+
+    _w_bazie(czysta_baza, zasiej)
+    page.clock.set_fixed_time(teraz)
+    page.goto(adres_kokpitu)
+
+    lista = _otworz_zespol(page).get_by_role("list", name="Oczekujące zaproszenia", exact=True)
+
+    for email, (_, napis) in przypadki.items():
+        expect(lista.get_by_role("listitem").filter(has_text=email)).to_contain_text(
+            napis, use_inner_text=True, timeout=LIMIT_MS)
+
+
+@pytest.mark.parametrize("szerokosc", [1360, 390])
+@pytest.mark.parametrize("rola", [RolaWZespole.owner, RolaWZespole.member])
+def test_dopisek_to_ty_widac_tylko_przy_wlasnym_wierszu_na_liscie_czlonkow(
+    zalogowana_strona, adres_kokpitu, czysta_baza, dane_wlasciciela, rola, szerokosc
+):
+    page = zalogowana_strona
+    email, _ = dane_wlasciciela
+    (zespol,) = _zespoly_sesji(czysta_baza, email)
+    druga_osoba, _ = _osoba_w_zespole(czysta_baza, zespol)
+
+    async def ustaw_role(maker):
+        async with maker() as s:
+            (await s.execute(select(Membership).where(
+                Membership.tenant_id == zespol,
+                Membership.user_id == await _uzytkownik(s, email)))).scalar_one().rola = rola
+            await s.commit()
+
+    _w_bazie(czysta_baza, ustaw_role)
+    page.set_viewport_size({"width": szerokosc, "height": 900})
+    page.goto(f"{adres_kokpitu}/ustawienia")    # na 390 px nie ma przycisku "Ustawienia"
+    _otworz_zakladke(page, "Zespół")
+    sekcja = page.get_by_role("region", name="Zespół", exact=True)
+    wlasny = sekcja.get_by_role("row").filter(has_text=email)
+    cudzy = sekcja.get_by_role("row").filter(has_text=druga_osoba)
+    expect(wlasny).to_be_visible(timeout=LIMIT_MS)
+    expect(cudzy).to_be_visible(timeout=LIMIT_MS)
+
+    # inner_text pomija napisy ukryte dla tej szerokosci
+    assert wlasny.inner_text().count("to Ty") == 1, wlasny.inner_text()
+    assert "to Ty" not in cudzy.inner_text()
 
 
 # ------------------------------------------- stara karta po zmianie osoby w drugiej karcie (HAR-292)
@@ -410,9 +495,7 @@ def test_opuszczenie_zespolu_w_karcie_poprzedniej_osoby_nie_usuwa_czlonkostwa_os
     email, _ = dane_wlasciciela
     (zespol,) = _zespoly_sesji(czysta_baza, email)
     druga_osoba, haslo = _osoba_w_zespole(czysta_baza, zespol)
-    page.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
-    opusc = page.get_by_role("region", name="Zespół", exact=True).get_by_role(
-        "button", name="Opuść zespół", exact=True)
+    opusc = _otworz_zespol(page).get_by_role("button", name="Opuść zespół", exact=True)
     expect(opusc).to_be_visible(timeout=LIMIT_MS)
     _wstrzymaj_odpytywanie(page)
     _druga_karta_loguje(page, adres_kokpitu, druga_osoba, haslo)
@@ -436,8 +519,7 @@ def test_zapis_udaje_sie_po_jednym_ponowieniu_gdy_ta_sama_osoba_otworzyla_kokpit
     email, _ = dane_wlasciciela
     (zespol,) = _zespoly_sesji(czysta_baza, email)
     adresat = f"gosc-{uuid.uuid4().hex[:10]}@example.com"
-    page.get_by_role("button", name="Ustawienia", exact=True).click(timeout=LIMIT_MS)
-    sekcja = page.get_by_role("region", name="Zespół", exact=True)
+    sekcja = _otworz_zespol(page)
     formularz = sekcja.get_by_role("form", name="Zaproś do zespołu", exact=True)
     formularz.get_by_label("E-mail").fill(adresat, timeout=LIMIT_MS)
     druga = page.context.new_page()

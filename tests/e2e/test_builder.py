@@ -33,6 +33,7 @@ from test_zespol import (
     _aktywny_w_przelaczniku,
     _druga_karta_przelacza_na,
     _dwa_zespoly,
+    _otworz_zespol,
     _przelacz_na,
     _przelacznik,
     _rola,
@@ -589,8 +590,7 @@ def test_odmowa_porzucenia_zmian_wstrzymuje_akcje_w_zespole_i_zostawia_zmiane(
     page = builder.page
     _otworz_pare(builder, "pierwszy")
     _ustaw_fanout(page, "plan", 3)
-    page.get_by_role("button", name="Ustawienia", exact=True).click()
-    sekcja = page.get_by_role("region", name="Zespół", exact=True)
+    sekcja = _otworz_zespol(page)
     pytania: list[str] = []
     zadania: list[str] = []
 
