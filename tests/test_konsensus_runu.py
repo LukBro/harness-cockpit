@@ -254,6 +254,91 @@ async def test_pokazana_jest_tylko_ostatnia_proba_kroku_bez_danych_z_poprzedniej
     assert (dane["status"], dane["zgodne"]) == ("zdany", 1)
 
 
+async def _warianty_o_stanach(swiat, run_id, stany) -> None:
+    """`stany` to (werdykt, zdarzenie konca) kolejnych wariantow a1, a2, ..."""
+    for nr, (werdykt, koniec) in enumerate(stany, 1):
+        await _wariant(swiat, run_id, f"a{nr}", werdykt, koniec)
+
+
+ZDANY_A = ("APPROVE", "step_finished")
+NIEUDANY_A = ("APPROVE", "step_failed")
+ZDANY_R = ("REJECT", "step_finished")
+NIEUDANY_R = ("REJECT", "step_failed")
+
+
+@pytest.mark.parametrize(("stany", "status", "zgodne", "odstaje"), [
+    pytest.param([ZDANY_A, ZDANY_A, NIEUDANY_R], "zdany", 2, [False, False, True],
+                 id="nieudany-z-innym-werdyktem-odstaje"),
+    pytest.param([ZDANY_A, ZDANY_A, NIEUDANY_R, NIEUDANY_R, NIEUDANY_R], "zdany", 2,
+                 [False, False, True, True, True], id="liczniejsi-nieudani-nie-przeglosuja-zdanych"),
+    pytest.param([ZDANY_A, ZDANY_A, NIEUDANY_A], "zdany", 2, [False, False, False],
+                 id="nieudany-z-tym-samym-werdyktem-nie-liczy-sie-do-zgodnych"),
+    pytest.param([ZDANY_A, ZDANY_R, NIEUDANY_R], "zdany", 1, [None, None, None],
+                 id="remis-zdanych-nieudany-go-nie-rozstrzyga"),
+    pytest.param([NIEUDANY_A, NIEUDANY_R, NIEUDANY_R], "nieudany", None, [None, None, None],
+                 id="bez-zdanego-wariantu-nie-ma-zgodnosci"),
+])
+async def test_zgodnosc_liczy_sie_z_werdyktow_zdanych_wariantow_a_odstaje_kazdy_wobec_niej(
+    swiat, katalog_runow, stany, status, zgodne, odstaje,
+):
+    run_id = await _run(swiat, katalog_runow, WORKFLOW.replace("fanout: 3", f"fanout: {len(stany)}"))
+    await _warianty_o_stanach(swiat, run_id, stany)
+
+    dane = await _konsensus(swiat, run_id)
+
+    assert (dane["status"], dane["zgodne"]) == (status, zgodne)
+    assert _po_agencie(dane, "odstaje") == {f"a{nr}": o for nr, o in enumerate(odstaje, 1)}
+
+
+@pytest.mark.parametrize(("workflow", "status"), [
+    pytest.param(WORKFLOW, "zdany", id="z-consensus"),
+    pytest.param(WORKFLOW.replace(", consensus: 2", ""), "nieudany", id="sam-fanout"),
+])
+async def test_krok_z_czescia_wariantow_nieudanych_zdaje_tylko_gdy_ma_consensus(
+    swiat, katalog_runow, workflow, status,
+):
+    run_id = await _run(swiat, katalog_runow, workflow)
+    await _warianty_o_stanach(swiat, run_id, [ZDANY_A, ZDANY_A, NIEUDANY_R])
+
+    assert (await _konsensus(swiat, run_id))["status"] == status
+
+
+async def test_zwykly_krok_z_jednym_agentem_ktory_biegl_nie_ma_konsensusu(swiat, katalog_runow):
+    run_id = await _run(swiat, katalog_runow)
+    await _ok(swiat, run_id, "step_started", "scal", step_id="scal", attempt=1)
+    await _ok(swiat, run_id, "step_finished", "scal", step_id="scal", attempt=1)
+    async with swiat.maker() as s:
+        agenci = (await s.execute(select(StepRun.agent_id).where(
+            StepRun.run_id == run_id, StepRun.step_id == "scal"))).scalars().all()
+    assert agenci == ["scal"]
+
+    _odmowa_nieznany(await _pobierz(swiat, run_id, "scal"))
+
+
+async def test_warianty_sa_ulozone_po_numerze_wiec_drugi_stoi_przed_dziesiatym(
+    swiat, katalog_runow,
+):
+    run_id = await _run(swiat, katalog_runow, WORKFLOW.replace("fanout: 3", "fanout: 10"))
+    for nr in range(10, 0, -1):
+        await _wariant(swiat, run_id, f"a{nr}", "APPROVE")
+
+    dane = await _konsensus(swiat, run_id)
+
+    assert [w["agent_id"] for w in dane["warianty"]] == [f"a{nr}" for nr in range(1, 11)]
+
+
+async def test_krok_foreach_ma_tyle_wariantow_ile_pozycji_listy_a_nie_domyslny_fanout(
+    swiat, katalog_runow,
+):
+    workflow = 'name: w\nsteps:\n  recenzja: {skill: recenzent, foreach: "plan.json#zadania"}\n'
+    run_id = await _run(swiat, katalog_runow, workflow)
+    await _warianty_o_stanach(swiat, run_id, [ZDANY_A, ZDANY_A])
+
+    dane = await _konsensus(swiat, run_id)
+
+    assert (dane["k"], dane["n"]) == (None, 2)
+
+
 @pytest.mark.parametrize("workflow", [None, "steps: [\n"], ids=["brak-pliku", "zepsuty-yaml"])
 async def test_nieodczytana_definicja_runu_daje_puste_k_i_n_ale_warianty_zostaja(
     swiat, katalog_runow, workflow,

@@ -64,13 +64,12 @@ from cockpit.services.kroki_systemowe import (
     SYSTEM_CHECK,
     opis_kroku,
 )
-from cockpit.services.invariants import Rola, profil_roli
+from cockpit.services.invariants import profil_roli
 from cockpit.services.projekt import Projekt, wczytaj_projekt
 from cockpit.services.skills import Rejestr, materializuj, rozstrzygnij_rejestr
 from cockpit.services.workflow import Krok, Problem, Workflow, ma_bledy, wczytaj_workflow
 from cockpit.services.workflow_walidacja import waliduj_workflow
 from runner.agent import (
-    PREFIKS_PODKATALOGU_WARIANTU,
     ProfilBackendu,
     SpecKroku,
     etykieta_pliku,
@@ -601,8 +600,6 @@ def _zapisz_elementy(
 
 # limity pol `context_manifest` obok manifestu (HAR-215); MUSZA byc zgodne z `EventIn` w kokpicie
 LIMITY_POL_WARIANTU = {"model": 200, "backend": 64, "artefakt": 500}
-# profil raz na role (jedyne zrodlo: `profil_roli`), zeby pola manifestu nie byly nowa granica kroku
-PROFILE_ROL = {rola: profil_roli(rola) for rola in Rola}
 
 
 def _sciezka_artefaktu_wariantu(
@@ -732,19 +729,18 @@ async def _wariant(
 
     # model, backend i sciezka pierwszego artefaktu wzgledem katalogu runu (HAR-215); brak modelu
     # tieru rzucil juz `polecenie_agenta`
-    rola = PROFILE_ROL[skill.role]
-    pola = {"model": profil.modele[rola.tier], "backend": profil.backend}
+    pola = {"model": profil.modele[profil_roli(skill.role).tier], "backend": profil.backend}
     if skill.produces:
-        if rola.zapis:      # `spec.wyjscia` ma juz podkatalog wariantu, wzgledem worktree
-            artefakt = str(Path(p.worktree.sciezka.name) / spec.wyjscia[0])
-        elif wariant:
-            artefakt = str(
-                Path(krok.id) / f"{PREFIKS_PODKATALOGU_WARIANTU}{agent_id}" / skill.produces[0])
+        sciezka_artefaktu = _sciezka_artefaktu_wariantu(
+            p, krok, skill, agent_id, skill.produces[0], jeden=not wariant)
+        try:
+            wzgledna = sciezka_artefaktu.relative_to(p.worktree.katalog_runu)
+        except ValueError:
+            # poza katalogiem runu (nazwa bezwzgledna przy jednym agencie albo root zapisany
+            # inaczej niz w checkpoincie): bez pola, UI pokaze „brak danych”
+            pass
         else:
-            artefakt = str(Path(krok.id) / skill.produces[0])
-        # nazwa bezwzgledna wychodzi poza katalog runu: bez pola, powod porazki poda `krok.py`
-        if artefakt[:1] != "/":
-            pola["artefakt"] = artefakt
+            pola["artefakt"] = str(wzgledna)
     # poza limitem kokpit odrzucilby pole 422, a runner ponawialby z bufora bez konca
     for nazwa in pola:
         limit = LIMITY_POL_WARIANTU[nazwa]

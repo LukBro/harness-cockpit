@@ -33,11 +33,14 @@ def _status(stany: set[StepStatus], krok: Krok | None) -> str | None:
     return "zdany" if krok.consensus is not None else "nieudany"
 
 
-def _oznacz_odstajace(warianty: list[dict]) -> int | None:
-    """Ustawia `odstaje` i zwraca liczebnosc najwiekszej grupy; bez werdyktow None.
+def _oznacz_odstajace(warianty: list[dict], zdane: set[str]) -> int | None:
+    """Ustawia `odstaje` i zwraca liczebnosc najwiekszej grupy glosow; bez glosow None.
 
+    Glosuja tylko warianty z `zdane` (wiersz `finished`), ale wzgledem ich grupy oznaczany jest
+    kazdy wariant ze znanym werdyktem, takze nieudany.
     Przy remisie najwiekszych grup nikt nie jest oznaczony ani jako zgodny, ani jako odstajacy."""
-    grupy = Counter(w["werdykt"].casefold() for w in warianty if w["werdykt"] is not None)
+    grupy = Counter(w["werdykt"].casefold() for w in warianty
+                    if w["werdykt"] is not None and w["agent_id"] in zdane)
     if not grupy:
         return None
     zgodne = max(grupy.values())
@@ -94,7 +97,9 @@ async def konsensus_kroku(
     if krok is not None and krok.consensus is None and set(warianty) == {step_id}:
         raise NieZnaleziono("krok nie ma wariantów w tym runie")
     wynik = {"step_id": step_id, "k": None, "n": None, "status": _status(stany, krok),
-             "zgodne": _oznacz_odstajace(lista), "warianty": lista}
+             "zgodne": _oznacz_odstajace(
+                 lista, {w.agent_id for w in wiersze if w.status == StepStatus.finished}),
+             "warianty": lista}
     if krok is not None:
         wynik["k"] = krok.consensus
         # `foreach` ma tyle wariantow, ile pozycji listy, a nie `fanout`

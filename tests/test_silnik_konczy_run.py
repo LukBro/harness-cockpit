@@ -113,7 +113,10 @@ WSTRZYKNIETE = {
     "id_wariantu": ("fanout", "wznowienie_fanout"),
     "podkatalog_wariantu": ("fanout", "wznowienie_fanout"),
     "sciezka_wyjscia_wariantu": ("fanout", "wznowienie_fanout"),
-    "profil_roli": ("fanout", "wznowienie_fanout"),
+    # HAR-215: `_wariant` bierze z niej tier i zapis dla kazdego kroku ze skillem (`run`,
+    # `wznowienie`). Scenariusze fanout zostaja, ale padaja jeszcze przed wariantami; pokrycie
+    # wariantow daje `test_blad_profilu_roli_w_kazdym_wariancie_...`
+    "profil_roli": ("run", "wznowienie", "fanout", "wznowienie_fanout"),
     "_artefakty_kroku": ("run", "wznowienie"),
     "_produkuje_notatke": ("run", "wznowienie"),
     "_pola_pomiaru": ("run", "wznowienie"),
@@ -300,6 +303,15 @@ _PLIK_Z_JSON = (
 )
 # (granica, funkcja wejsciowa) -> uzasadnienie
 NIEWSTRZYKIWALNE = {
+    # HAR-215: sciezka artefaktu w `context_manifest`. `ValueError` powstaje, gdy root runow przy
+    # wznowieniu jest zapisany inaczej niz sciezka worktree w checkpoincie; kod lapie go i pomija
+    # pole `artefakt`, wiec wyjatek z tego wywolania nie konczy runu porazka. Na prawdziwym silniku:
+    # tests/test_konsensus_manifest_runnera.py::test_po_wznowieniu_sciezka_artefaktu_jest_zgloszona_
+    # tylko_gdy_lezy_w_katalogu_runu
+    **{("sciezka_artefaktu.relative_to", tryb): (
+        "`ValueError` lapany na miejscu, krok dobiega konca bez pola `artefakt` (test_konsensus_"
+        "manifest_runnera: test_po_wznowieniu_sciezka_artefaktu_jest_zgloszona_tylko_gdy_lezy_w_"
+        "katalogu_runu)") for tryb in WEJSCIA},
     ("_zrodlo_foreach", "wykonaj_run"): _FOREACH_ZRODLO,
     ("_zrodlo_foreach", "wznow_run"): _FOREACH_ZRODLO,
     ("sciezka.read_bytes", "wykonaj_run"): _FOREACH_ZRODLO,
@@ -871,11 +883,19 @@ LICZBA_PORAZEK: dict[tuple[str, str], int] = {
     # `analiza` i `przeglad`, po dwa warianty, kazdy ze swoim `step_failed`
     ("_zbierz_warianty", "fanout"): 4,
     ("_zbierz_warianty", "wznowienie_fanout"): 4,
-    ("profil_roli", "fanout"): 4,
-    ("profil_roli", "wznowienie_fanout"): 4,
-    # tylko `analiza` (rola z zapisem) liczy sciezke wyjscia wariantu w worktree
-    ("sciezka_wyjscia_wariantu", "fanout"): 2,
-    ("sciezka_wyjscia_wariantu", "wznowienie_fanout"): 2,
+    # HAR-215: `_wariant` wola `profil_roli` dla kazdego kroku ze skillem, wiec pada juz pierwszy
+    # (`autor`, po wznowieniu `rec`) i warianty nie startuja; pokrycie wariantow daje test
+    # `test_blad_profilu_roli_w_kazdym_wariancie_...` nizej
+    ("profil_roli", "fanout"): 1,
+    ("profil_roli", "wznowienie_fanout"): 1,
+    # `analiza` (dwa warianty) pada w `_wyjscia_agenta`, `przeglad` (dwa warianty, rola bez zapisu)
+    # w `_sciezka_artefaktu_wariantu`, ktora waliduje nazwe takze dla roli bez zapisu
+    ("sciezka_wyjscia_wariantu", "fanout"): 4,
+    ("sciezka_wyjscia_wariantu", "wznowienie_fanout"): 4,
+    # oba warianty `przeglad` (rola bez zapisu) w `_sciezka_artefaktu_wariantu`; `synteza`, ktora
+    # pytala o podkatalog dla swoich wejsc, jest wtedy pominieta
+    ("podkatalog_wariantu", "fanout"): 2,
+    ("podkatalog_wariantu", "wznowienie_fanout"): 2,
 }
 
 
@@ -907,6 +927,24 @@ async def test_wyjatek_z_granicy_silnika_konczy_run_porazka_kroku_i_run_finished
                  if z["kind"] in ("step_finished", "step_failed")}
         assert starty - konce == set(), "wiersz kroku z `step_started` bez zdarzenia konca"
     assert zdarzenia[-1]["run_id"] == RUN_ID
+
+
+async def test_blad_profilu_roli_w_kazdym_wariancie_pierwszego_kroku_zamyka_wszystkie_warianty(
+    tmp_path, monkeypatch
+):
+    s = swiat(tmp_path, [K("recenzja", extra=", fanout: 3")])
+    rz = Rzucacz(OSError, "profil_roli")
+    _naloz(monkeypatch, "profil_roli", rz)
+
+    zdarzenia = await _wykonaj(s, Szpieg())
+
+    starty = [z["agent_id"] for z in zdarzenia if z["kind"] == "step_started"]
+    porazki = [z for z in zdarzenia if z["kind"] == "step_failed"]
+    assert sorted(starty) == ["a1", "a2", "a3"]
+    assert sorted(z["agent_id"] for z in porazki) == ["a1", "a2", "a3"]
+    assert all(rz.znacznik in z["text"] for z in porazki)
+    assert rodzaje(zdarzenia).count("run_finished") == 1
+    assert zdarzenia[-1]["kind"] == "run_finished"
 
 
 async def test_krok_bez_wyjatku_granic_konczy_sie_bez_porazki_kontrast_dla_wstrzykniec(tmp_path):

@@ -99,6 +99,10 @@ export function PrzebiegKrokow({
 
   function karta(stepId: string) {
     const stan = stanKroku(kroki, stepId);
+    // jak API konsensusu: liczy sie tylko najwyzsza proba, sam `skipped` to 404
+    const wiersze = kroki.filter((k) => k.step_id === stepId);
+    const proba = Math.max(...wiersze.map((k) => k.attempt));
+    const maKonsensus = wiersze.some((k) => k.attempt === proba && k.status !== "skipped");
     return (
       <div key={stepId} data-krok={stepId} style={{ border: "1px solid var(--line-strong)", borderRadius: 6, padding: 8, minWidth: 0 }}>
         <b>{stepId}</b>
@@ -115,7 +119,7 @@ export function PrzebiegKrokow({
             {typ || "subagent"} · {agent}
           </button>
         ))}
-        {stan !== undefined && graf?.find((k) => k.id === stepId)?.consensus != null && (
+        {maKonsensus && graf?.find((k) => k.id === stepId)?.consensus != null && (
           <button
             type="button"
             aria-pressed={konsensus === stepId}

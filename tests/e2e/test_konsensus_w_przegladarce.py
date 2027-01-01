@@ -230,6 +230,7 @@ def test_klikniecie_sciezki_pokazuje_tresc_pliku_werdyktu_tego_wariantu(
 
 def _run_z_wariantami(
     adres, token, katalog_runow, warianty: list[dict], *, run_id=None, proba=1, koniec=True,
+    workflow=WORKFLOW,
 ) -> str:
     """Run z krokiem recenzji; kazdy wariant to `backend`, `model`, `werdykt` (brak = None).
 
@@ -237,7 +238,7 @@ def _run_z_wariantami(
     if run_id is None:
         run_id = _run("running")
         (katalog_runow / run_id).mkdir()
-        (katalog_runow / run_id / "workflow.yaml").write_text(WORKFLOW, encoding="utf-8")
+        (katalog_runow / run_id / "workflow.yaml").write_text(workflow, encoding="utf-8")
     for agent_id, w in zip(AGENCI, warianty):
         wspolne = {"agent_id": agent_id, "attempt": proba}
         _zdarzenie(adres, token, run_id, KROK, "step_started", **wspolne)
@@ -309,6 +310,54 @@ def test_jeden_backend_przy_roznych_modelach_to_nadal_ramka_pozornego_konsensusu
     _otworz_konsensus(page, adres_kokpitu, run_id)
 
     expect(page.locator(RAMKA)).to_have_count(1, timeout=LIMIT_MS)
+
+
+def test_krok_pominiety_mimo_consensus_nie_ma_przycisku_konsensus(
+    runner_z_katalogiem, zalogowana_strona, adres_kokpitu, token_runnera, katalog_runow,
+):
+    page = zalogowana_strona
+    run_id = _run_z_wariantami(
+        adres_kokpitu, token_runnera, katalog_runow, [_w()] * 3,
+        workflow=WORKFLOW + "  pominieta: {skill: recenzent, fanout: 3, consensus: 2}\n")
+    _zdarzenie(adres_kokpitu, token_runnera, run_id, "pominieta", "step_skipped",
+               agent_id="pominieta", attempt=1)
+
+    page.goto(f"{adres_kokpitu}/?run={run_id}")
+
+    # przycisk przy biegnacym kroku dowodzi, ze graf (a z nim `consensus`) juz sie zaladowal
+    expect(page.locator(f"[data-krok='{KROK}']").get_by_role(
+        "button", name="Konsensus", exact=True)).to_be_visible(timeout=LIMIT_MS)
+    pominieta = page.locator("[data-krok='pominieta']")
+    expect(pominieta).to_contain_text("pominięty", timeout=LIMIT_MS)
+    expect(pominieta.get_by_role("button", name="Konsensus", exact=True)).to_have_count(0)
+
+
+def test_krok_pominiety_w_nowej_probie_traci_przycisk_konsensus_po_nieudanych_wariantach(
+    runner_z_katalogiem, zalogowana_strona, adres_kokpitu, token_runnera, katalog_runow,
+):
+    page = zalogowana_strona
+    run_id = _run_z_wariantami(
+        adres_kokpitu, token_runnera, katalog_runow, [_w()] * 3, koniec=False,
+        workflow=WORKFLOW + "  inna: {skill: recenzent, fanout: 3, consensus: 2}\n")
+    for agent_id in AGENCI:
+        _zdarzenie(adres_kokpitu, token_runnera, run_id, KROK, "step_failed",
+                   agent_id=agent_id, attempt=1)
+    _zdarzenie(adres_kokpitu, token_runnera, run_id, KROK, "step_skipped",
+               agent_id=KROK, attempt=2)
+    _zdarzenie(adres_kokpitu, token_runnera, run_id, "inna", "step_started",
+               agent_id="a1", attempt=1)
+    odp = page.context.request.get(
+        f"{adres_kokpitu}/api/runs/{run_id}/konsensus/{KROK}", timeout=LIMIT_MS)
+    assert odp.status == 404, odp.text()
+
+    page.goto(f"{adres_kokpitu}/?run={run_id}")
+
+    # przycisk przy innym kroku dowodzi, ze graf (a z nim `consensus`) juz sie zaladowal
+    expect(page.locator("[data-krok='inna']").get_by_role(
+        "button", name="Konsensus", exact=True)).to_be_visible(timeout=LIMIT_MS)
+    pominiety = page.locator(f"[data-krok='{KROK}']")
+    expect(pominiety).to_contain_text("nieudany", timeout=LIMIT_MS)
+    expect(pominiety.get_by_role("button", name="Konsensus", exact=True)).to_have_count(0)
 
 
 def test_karta_wariantu_bez_modelu_pokazuje_brak_danych(

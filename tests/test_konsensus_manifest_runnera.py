@@ -7,14 +7,17 @@ Prawdziwy silnik; obieg sciezki idzie przez prawdziwa trase artefaktow i operacj
 # ruff: noqa: F811  (fixtures `swiat` i `katalog_runow` uzywane jako argumenty testow)
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from cockpit.services.invariants import Tier
+from runner import silnik
 from runner.agent import ProfilBackendu
 from test_artefakty_api import _utworz_run, katalog_runow
 from test_fanout import AtrapaWariantow
 from test_projekty_zmiana import swiat
-from test_silnik_runu import K, Szpieg, jedno, rodzaje, uruchom
+from test_silnik_runu import RUN_ID, K, Szpieg, jedno, rodzaje, uruchom
 from test_silnik_runu import swiat as swiat_silnika
 
 FIXTURY_Z_INNYCH_TESTOW = (swiat, katalog_runow)
@@ -91,6 +94,42 @@ async def test_sciezka_artefaktu_wariantu_jest_wzgledna_wobec_katalogu_runu(
     manifesty = _manifesty(await uruchom(s, Szpieg()))
 
     assert manifesty["a2" if fanout > 1 else "recenzja"]["artefakt"] == oczekiwane
+
+
+@pytest.mark.parametrize("przez_dowiazanie", [
+    pytest.param(False, id="ten-sam-katalog-runow"),
+    pytest.param(True, id="katalog-runow-przez-dowiazanie"),
+])
+async def test_po_wznowieniu_sciezka_artefaktu_jest_zgloszona_tylko_gdy_lezy_w_katalogu_runu(
+    tmp_path, przez_dowiazanie,
+):
+    # rola z zapisem: artefakt lezy w worktree ze sciezki zapisanej przy starcie runu
+    s = swiat_silnika(
+        tmp_path, [K("recenzja", extra=", approval: true")],
+        opcje_skilli={"recenzja": {"role": "author", "produces": ["verdict.md"]}})
+    assert (await uruchom(s, Szpieg()))[-1]["kind"] == "step_waiting"
+    root = s.root
+    if przez_dowiazanie:
+        root = tmp_path / "runy_przez_dowiazanie"
+        root.symlink_to(s.root, target_is_directory=True)
+    zdarzenia: list[dict] = []
+
+    async def zapisz(zdarzenie: dict) -> None:
+        zdarzenia.append(zdarzenie)
+
+    await asyncio.wait_for(
+        silnik.wznow_run(
+            RUN_ID, "recenzja", "approve", zapisz, Szpieg(),
+            profil=s.profil, dom=s.dom, root=root),
+        60)
+
+    zdarzenie = jedno(zdarzenia, "context_manifest", "recenzja")
+    assert zdarzenie.get("artefakt") == (None if przez_dowiazanie else "worktree/verdict.md")
+    assert ("artefakt" in zdarzenie) is not przez_dowiazanie
+    assert zdarzenie["model"] == "m-judgment"
+    jedno(zdarzenia, "step_finished", "recenzja")
+    assert "step_failed" not in rodzaje(zdarzenia)
+    assert zdarzenia[-1]["kind"] == "run_finished"
 
 
 async def test_przy_kilku_artefaktach_sciezka_wskazuje_pierwszy(tmp_path):
