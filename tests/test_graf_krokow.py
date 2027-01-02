@@ -169,6 +169,62 @@ def test_krok_za_zakonczonym_krokiem_startuje_mimo_ze_dalszy_przodek_wciaz_trwa(
     )
 
 
+# --- pominięte zatwierdzenie i czekanie na autora (HAR-319, HAR-328) ---------
+
+
+def _z_zatwierdzeniem(workflow: Workflow, id_kroku: str) -> Workflow:
+    return workflow.model_copy(update={"kroki": [
+        k.model_copy(update={"approval": True}) if k.id == id_kroku else k
+        for k in workflow.kroki]})
+
+
+def test_zatwierdzenie_pominiete_we_wczesniejszym_planie_zatrzymuje_wszystko_za_nim(tmp_path):
+    workflow, rejestr = swiat(
+        tmp_path, [("p", []), ("c", ["p"]), ("d", ["c"]), ("e", ["d"]), ("obok", ["p"])])
+
+    wynik = nastepne(
+        _z_zatwierdzeniem(workflow, "c"), rejestr, (), {"p": ZAKONCZONY, "c": POMINIETY})
+
+    assert wynik.do_startu == ["obok"]
+    assert wynik.powody == {"d": BRAK_WEJSCIA, "e": BRAK_WEJSCIA}
+
+
+def test_pominiete_zatwierdzenie_zatrzymuje_krok_wymieniony_w_pliku_przed_nim(tmp_path):
+    workflow, rejestr = swiat(tmp_path, [("d", ["c"]), ("c", [], {"needs": ["gpu"]})])
+
+    wynik = nastepne(_z_zatwierdzeniem(workflow, "c"), rejestr, (), {})
+
+    assert wynik.do_startu == []
+    assert wynik.powody == {"d": BRAK_WEJSCIA, "c": BRAK_CAP}
+
+
+# a (daje plan.md) -> r (pominięty) -> t -> s (czyta plan.md)
+ZA_POMINIETYM = [
+    ("a", [], {"produces": ["plan.md"]}),
+    ("r", ["a"], {"produces": ["plan.md"]}),
+    ("t", ["r"]),
+    ("s", ["t"], {"consumes": ["plan.md"]}),
+]
+
+
+@pytest.mark.parametrize(("autor", "do_startu"), [
+    (OCZEKUJE, ["a"]), (W_TOKU, []), (ZAKONCZONY, ["s"])],
+    ids=["jeszcze_nie_ruszyl", "w_toku", "zakonczony"])
+def test_konsument_czeka_na_autora_takze_za_pominietym_i_zakonczonym_krokiem(
+    tmp_path, autor, do_startu,
+):
+    stany = {"a": autor, "r": POMINIETY, "t": ZAKONCZONY}
+
+    assert plan(tmp_path, ZA_POMINIETYM, stany) == Plan(
+        do_startu=do_startu, do_pominiecia={}, powody={})
+
+
+def test_konsument_nie_czeka_na_autora_spoza_swoich_przodkow(tmp_path):
+    kroki = [("q", [], {"produces": ["plan.md"]}), ("s", [], {"consumes": ["plan.md"]})]
+
+    assert plan(tmp_path, kroki, {"q": W_TOKU}).do_startu == ["s"]
+
+
 # --- zależność nieudana --------------------------------------------------
 
 
