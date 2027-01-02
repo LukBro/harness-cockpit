@@ -139,3 +139,51 @@ def test_cli_scal_wypisuje_sklejone_wyniki_a_brak_shardu_to_kod_2(tmp_path):
 def test_sklejenie_z_zerowa_liczba_shardow_to_blad(sh, tmp_path):
     with pytest.raises(sh.BladNarzedzia, match="liczba shardow musi byc co najmniej 1"):
         sh.scal(_zapisz(tmp_path / "w", {}), 0)
+
+
+MUTANT = "cockpit.services.runs.x_a__mutmut_1"
+
+
+def _wyniki_z_przydzialem(tmp_path: Path, przydzial: bytes):
+    (tmp_path / "p.json").write_bytes(przydzial)
+    (tmp_path / "r.txt").write_text(RAPORT, encoding="utf-8")
+    return _uruchom("wyniki", "--przydzial", str(tmp_path / "p.json"), "--raport", str(tmp_path / "r.txt"))
+
+
+@pytest.mark.parametrize(
+    "przydzial",
+    [
+        b'{"shard": 5}',
+        b'{"shard": [["a"]]}',
+        # klucz to prawdziwy mutant z raportu: bez kontroli typu slownik udaje liste i jest zielono
+        f'{{"shard": {{"{MUTANT}": 0}}}}'.encode(),
+        b"[]",
+        b"[" * 100_000 + b"]" * 100_000,
+    ],
+    ids=["liczba", "lista_w_liscie", "slownik", "nie_obiekt", "zbyt_glebokie_zagniezdzenie"],
+)
+def test_przydzial_o_zlym_ksztalcie_to_czytelny_blad_i_kod_2(tmp_path, przydzial):
+    wynik = _wyniki_z_przydzialem(tmp_path, przydzial)
+
+    assert wynik.returncode == 2, wynik.stderr[-2000:]
+    assert wynik.stderr.startswith("blad: "), wynik.stderr[-2000:]
+    assert "zly przydzial mutantow" in wynik.stderr
+
+
+def test_przydzial_spoza_utf8_to_czytelny_blad_i_kod_2(tmp_path):
+    wynik = _wyniki_z_przydzialem(tmp_path, b"\xff\xfe")
+
+    assert wynik.returncode == 2, wynik.stderr[-2000:]
+    assert wynik.stderr.startswith("blad: "), wynik.stderr[-2000:]
+    assert "nie da sie odczytac pliku" in wynik.stderr
+
+
+def test_wynik_shardu_spoza_utf8_przy_sklejaniu_to_czytelny_blad_i_kod_2(tmp_path):
+    katalog = _zapisz(tmp_path / "w", {})
+    (katalog / "shard-0.txt").write_bytes(b"\xff\xfe")
+
+    wynik = _uruchom("scal", "--liczba", "1", "--katalog", str(katalog))
+
+    assert wynik.returncode == 2, wynik.stderr[-2000:]
+    assert wynik.stderr.startswith("blad: "), wynik.stderr[-2000:]
+    assert "shard-0.txt" in wynik.stderr

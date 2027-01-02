@@ -233,6 +233,7 @@ async def test_runner_nie_moze_podac_zrodla_kosztu_spoza_measured_i_unavailable(
 @pytest.mark.parametrize("pole", [
     pytest.param({"model": "m" * 101}, id="model-101-znakow"),
     pytest.param({"model": ""}, id="model-pusty"),
+    pytest.param({"model": "mo\x00del"}, id="model-ze-znakiem-nul"),
     pytest.param({"tool_calls": -1}, id="narzedzia-ujemne"),
     pytest.param({"tool_calls": 2_147_483_648}, id="narzedzia-ponad-int4"),
 ])
@@ -573,6 +574,24 @@ async def test_agregaty_zespolu_widzi_tylko_wlasciciel(zespoly, kto):
     assert "cost_usd" not in odp.text
 
 
+@pytest.mark.parametrize("project_id", ["pro\x00jekt", "p" * 37], ids=["znak_nul", "37_znakow"])
+async def test_agregaty_dla_niemozliwego_identyfikatora_projektu_sa_odrzucone_jako_zle_dane(
+    zespoly, project_id
+):
+    klient = await zespoly.klient(zespoly.owner)
+
+    odp = await klient.get("/api/zuzycie", params={"project_id": project_id})
+
+    assert odp.status_code == 422, odp.text
+    assert "project_id" in odp.text
+
+
+async def test_identyfikator_projektu_o_36_znakach_jest_przyjety(zespoly):
+    odp = await _agregaty(zespoly, project_id="p" * 36)
+
+    assert odp == {"suma": NIC, "modele": [], "najdrozsze": []}
+
+
 def _bez_szacunku(suma: dict) -> tuple:
     return suma["stan"], suma["tokens_in"], suma["tokens_out"], suma["cost_usd"]
 
@@ -807,7 +826,18 @@ async def test_agent_bez_wyniku_koncowego_nie_ma_zmierzonego_modelu_ani_narzedzi
     assert (wynik.pomiar.model, wynik.pomiar.tool_calls) == (None, None)
 
 
-async def test_nazwa_modelu_dluzsza_niz_kolumna_jest_odrzucona_przez_runnera_przed_wyslaniem():
+async def test_agent_podajacy_nazwe_modelu_ze_znakiem_nul_konczy_krok_sukcesem_bez_modelu(
+    katalog, katalog_runu  # noqa: F811
+):
+    wynik, _ = await uruchom_krok(
+        spec(), atrapa(_init("mo\x00del"), result()), katalog, katalog_runu)
+
+    assert wynik.status == "zakonczony", wynik.powod
+    assert (wynik.pomiar.model, wynik.pomiar.tool_calls) == (None, 0)
+
+
+@pytest.mark.parametrize("model", ["m" * 101, "mo\x00del"], ids=["101_znakow", "znak_nul"])
+async def test_nazwa_modelu_nie_do_zapisania_jest_odrzucona_przez_runnera_przed_wyslaniem(model):
     wyslane: list = []
 
     def kokpit(request: httpx.Request) -> httpx.Response:
@@ -819,7 +849,7 @@ async def test_nazwa_modelu_dluzsza_niz_kolumna_jest_odrzucona_przez_runnera_prz
     async with httpx.AsyncClient(transport=transport) as client:
         with pytest.raises(NiewaznePoleZdarzenia, match="model"):
             await asyncio.wait_for(runner.send_event(
-                client, run_id="r", step_id="s", kind="step_finished", model="m" * 101), LIMIT_S)
+                client, run_id="r", step_id="s", kind="step_finished", model=model), LIMIT_S)
 
     assert wyslane == []
     assert list(runner._bufor.niepotwierdzone()) == []

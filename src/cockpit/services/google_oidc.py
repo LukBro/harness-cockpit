@@ -60,6 +60,12 @@ async def _json(klient: httpx.AsyncClient, metoda: str, url: str, **kw) -> dict:
     # InvalidURL nie dziedziczy z HTTPError; ValueError i RecursionError to zepsuty JSON
     except (httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError) as blad:
         raise BladLogowaniaGoogle("dostawca") from blad
+    # port spoza zakresu: na petli asyncio laczenie rzuca OverflowError w grupie (uvloop: ConnectError);
+    # bez `except*`, zeby obca i mieszana grupa wyszla jako ten sam obiekt
+    except ExceptionGroup as grupa:
+        if grupa.split(OverflowError)[1] is not None:
+            raise
+        raise BladLogowaniaGoogle("dostawca") from grupa
     if not isinstance(dane, dict):
         raise BladLogowaniaGoogle("dostawca")
     return dane
