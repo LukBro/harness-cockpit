@@ -14,23 +14,29 @@ import os
 import smtplib
 import sqlite3
 import threading
+import time
 import uuid
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select, text, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from cockpit.api import app as app_mod
 from cockpit.api import bus
 from cockpit.db import session as db_session
-from cockpit.db.models import Base, Membership, RolaWZespole, Run, Runner, RunStatus, Tenant
+from cockpit.db.models import (
+    Base, Membership, Powiadomienie, RolaWZespole, Run, Runner, RunStatus, Tenant,
+)
 from cockpit.services import poczta
 from cockpit.services import runs as uslugi
-from cockpit.services.errors import NieZnaleziono
+from cockpit.services.errors import BladPoczty, NieZnaleziono
+from cockpit.services.sesje import na_utc
 from cockpit.settings import settings
 from sesja_testowa import zaloguj_klienta, zaloz_czlonka, zaloz_runnera, zaloz_wlasciciela
 from test_poczta import atrapa_smtp, poczta_skonfigurowana
@@ -516,12 +522,21 @@ async def test_powiadomienie_z_czasu_bez_skonfigurowanej_poczty_nie_wychodzi_po_
     assert (await _moje(klient))["nieprzeczytane"] == 1
 
 
+def _wpisy_w_dzienniku(caplog) -> list[tuple[str, str]]:
+    return [(r.levelname, r.getMessage()) for r in caplog.records
+            if r.name == "cockpit.services.powiadomienia"]
+
+
 async def test_nieudana_wysylka_jest_ponawiana_w_nastepnym_przebiegu(
-    swiat, poczta_skonfigurowana, atrapa_smtp,
+    swiat, poczta_skonfigurowana, atrapa_smtp, caplog,
 ):
     await _na_bramce(swiat, await swiat.klient(swiat.wlasciciel))
     atrapa_smtp.rzuc["wysylka"] = smtplib.SMTPException("chwilowa awaria")
     assert await _poczta(swiat) == 0
+    assert _wpisy_w_dzienniku(caplog) == [
+        ("WARNING", "powiadomienie nie wyslane: serwer poczty odrzucił wysyłkę listu")]
+    (wpis,) = [r for r in caplog.records if r.name == "cockpit.services.powiadomienia"]
+    assert isinstance(wpis.args[0], BladPoczty)
     async with swiat.maker() as s:
         assert (await s.execute(text("SELECT wyslane_at FROM powiadomienie"))).scalar_one() is None
     del atrapa_smtp.rzuc["wysylka"]
@@ -611,6 +626,9 @@ async def test_adresat_usuniety_z_zespolu_przed_wysylka_nie_dostaje_listu(
     assert await _poczta(swiat) == 1
 
     assert _adresaci(atrapa_smtp) == ["a@example.com"]
+    async with swiat.maker() as s:      # list usunietego jest zamkniety, nie czeka w kolejce
+        assert (await s.execute(select(Powiadomienie.pominiete_at).where(
+            Powiadomienie.user_id == swiat.czlonek.id))).scalar_one() is not None
 
 
 @pytest.mark.baza
@@ -696,8 +714,14 @@ async def test_dzialajacy_kokpit_wysyla_list_w_niecala_minute_od_bramki(
     ({**NOC, "od": "12:00", "do": "14:00"}, _o(14, 0), 1),     # 15:00
     ({**NOC, "od": "12:00", "do": "14:00"}, _o(9, 0), 1),      # 10:00
     ({**NOC, "strefa": "Asia/Tokyo"}, _o(14, 0), 0),           # 23:00 w Tokio, 15:00 w Warszawie
+    ({**NOC, "od": "12:00", "do": "12:00"}, _o(11, 0), 1),     # pusty zakres to brak ciszy
+    ({**NOC, "od": "12:00", "do": "14:00"}, _o(11, 0), 0),     # rowno 12:00: cisza juz trwa
+    ({**NOC, "od": "12:00", "do": "14:00"}, _o(13, 0), 1),     # rowno 14:00: cisza juz sie skonczyla
+    (NOC, _o(21, 0), 0),                                       # rowno 22:00
+    (NOC, _o(6, 0), 1),                                        # rowno 07:00
 ], ids=["przed_noca", "wieczorem", "po_polnocy", "nad_ranem", "rano",
-        "w_przerwie", "po_przerwie", "przed_przerwa", "noc_w_tokio"])
+        "w_przerwie", "po_przerwie", "przed_przerwa", "noc_w_tokio", "pusty_zakres",
+        "poczatek_przerwy", "koniec_przerwy", "poczatek_nocy", "koniec_nocy"])
 async def test_w_ciszy_nocnej_liczonej_w_strefie_uzytkownika_list_nie_wychodzi(
     swiat, poczta_skonfigurowana, atrapa_smtp, cisza, chwila, wyslane,
 ):
@@ -799,9 +823,10 @@ async def test_zapis_ustawien_po_utracie_czlonkostwa_jest_bledem_a_nie_potwierdz
         await s.commit()
 
     async with swiat.maker() as s:
-        with pytest.raises(NieZnaleziono):
+        with pytest.raises(NieZnaleziono) as blad:
             await powiadomienia.zapisz_ustawienia(
                 s, swiat.tenant, swiat.czlonek.id, {**DOMYSLNE, "email": False})
+    assert str(blad.value) == "czlonkostwo nieznane"
 
 
 ZNIKLA_STREFA = {**DOMYSLNE, "cisza": {**NOC, "strefa": "Mars/Olympus"}}
@@ -828,7 +853,7 @@ async def test_nieznana_juz_zapisana_strefa_nie_blokuje_odczytu_ani_poprawienia_
 
 
 async def test_nieznana_strefa_jednego_odbiorcy_nie_zatrzymuje_listu_do_drugiego(
-    swiat, poczta_skonfigurowana, atrapa_smtp,
+    swiat, poczta_skonfigurowana, atrapa_smtp, caplog,
 ):
     await _na_bramce(swiat, await swiat.klient(swiat.wlasciciel), ticket="T-1")
     await _na_bramce(swiat, await swiat.klient(swiat.czlonek), ticket="T-2")
@@ -837,6 +862,9 @@ async def test_nieznana_strefa_jednego_odbiorcy_nie_zatrzymuje_listu_do_drugiego
     await _poczta(swiat)
 
     assert "czlonek@example.com" in _adresaci(atrapa_smtp)
+    assert _wpisy_w_dzienniku(caplog) == [("ERROR", "powiadomienie nie wyslane: blad odbiorcy")]
+    (wpis,) = [r for r in caplog.records if r.name == "cockpit.services.powiadomienia"]
+    assert wpis.exc_info is not None      # slad bledu zostaje w dzienniku
 
 
 async def _klient_w_drugim_zespole(swiat) -> AsyncClient:
@@ -934,3 +962,264 @@ async def test_obserwator_czyta_i_oznacza_swoje_powiadomienie_i_zmienia_swoje_us
     assert (await klient.post(f"/api/powiadomienia/{p['id']}/przeczytane")).status_code == 204
     await _ustaw(klient, email=False)
     assert (await _moje(klient))["nieprzeczytane"] == 0
+
+
+# =============================================================================================
+# 6. Lista i tresc listu co do znaku (HAR-339)
+# =============================================================================================
+
+
+def _chwila(godzina: int) -> datetime:
+    return datetime(2026, 1, 15, godzina, tzinfo=timezone.utc)
+
+
+async def _wpisz_pola(swiat, run_id: str, **pola) -> None:
+    async with swiat.maker() as s:
+        await s.execute(update(Powiadomienie).where(Powiadomienie.run_id == run_id).values(**pola))
+        await s.commit()
+
+
+async def _pole(swiat, kolumna):
+    async with swiat.maker() as s:
+        return (await s.execute(select(kolumna))).scalar_one()
+
+
+def _akapit(swiat, run_id: str, ticket: str | None) -> str:
+    opis = f"Run czeka na decyzję: workflow {WORKFLOW}" + (f", ticket {ticket}" if ticket else "")
+    return f"{opis}\n{ADRES}/?zespol={swiat.tenant}&run={run_id}&step_id={BRAMKA}"
+
+
+async def test_przy_pelnej_liscie_nieprzeczytane_nie_znika_za_nowszym_przeczytanym(
+    swiat, monkeypatch,
+):
+    from cockpit.services import powiadomienia
+
+    monkeypatch.setattr(powiadomienia, "LIMIT_LISTY", 1)
+    klient = await swiat.klient(swiat.wlasciciel)
+    nieprzeczytany = await _na_bramce(swiat, klient, ticket="T-1")
+    przeczytany = await _na_bramce(swiat, klient, ticket="T-2")
+    await _wpisz_pola(swiat, nieprzeczytany, utworzone_at=_chwila(1))
+    await _wpisz_pola(swiat, przeczytany, utworzone_at=_chwila(2), przeczytane_at=_chwila(3))
+
+    assert [p["run_id"] for p in (await _moje(klient))["powiadomienia"]] == [nieprzeczytany]
+
+
+@pytest.mark.parametrize("nowszy", [0, 1], ids=["nowszy_zapisany_wczesniej", "nowszy_zapisany_pozniej"])
+async def test_przy_pelnej_liscie_zostaje_najnowsze_powiadomienie(swiat, monkeypatch, nowszy):
+    from cockpit.services import powiadomienia
+
+    monkeypatch.setattr(powiadomienia, "LIMIT_LISTY", 1)
+    klient = await swiat.klient(swiat.wlasciciel)
+    runy = [await _na_bramce(swiat, klient, ticket=t) for t in ("T-1", "T-2")]
+    await _wpisz_pola(swiat, runy[nowszy], utworzone_at=_chwila(2))
+    await _wpisz_pola(swiat, runy[1 - nowszy], utworzone_at=_chwila(1))
+
+    assert [p["run_id"] for p in (await _moje(klient))["powiadomienia"]] == [runy[nowszy]]
+
+
+async def test_powiadomienie_wskazujace_run_innego_zespolu_nie_jest_pokazane_ani_wyslane(
+    swiat, poczta_skonfigurowana, atrapa_smtp,
+):
+    cudzy_run = await _start(await swiat.klient(swiat.wlasciciel_b))
+    async with swiat.maker() as s:
+        s.add(Powiadomienie(tenant_id=swiat.tenant, user_id=swiat.wlasciciel.id,
+                            run_id=cudzy_run, rodzaj="approval"))
+        await s.commit()
+
+    assert (await _moje(await swiat.klient(swiat.wlasciciel)))["powiadomienia"] == []
+    assert await _poczta(swiat) == 0
+    assert atrapa_smtp.wiadomosci == []
+
+
+async def test_list_o_runie_bez_ticketu_ma_dokladnie_ten_temat_i_tresc(
+    swiat, poczta_skonfigurowana, atrapa_smtp,
+):
+    klient = await swiat.klient(swiat.wlasciciel)
+    run_id = await _na_bramce(swiat, klient)
+    await _start(klient, ticket="T-INNY")       # drugi run zespolu, bez powiadomienia
+    async with swiat.maker() as s:
+        await s.execute(update(Run).where(Run.id == run_id).values(ticket_id=None))
+        await s.commit()
+
+    assert await _poczta(swiat) == 1
+
+    (list_,) = atrapa_smtp.wiadomosci
+    assert str(list_["Subject"]) == f"Harness Cockpit: run czeka na decyzję: {WORKFLOW}"
+    assert list_.get_content() == f"Zespół: Browarek\n\n{_akapit(swiat, run_id, None)}\n"
+
+
+@pytest.mark.parametrize("starszy", [0, 1], ids=["starszy_zapisany_wczesniej", "starszy_zapisany_pozniej"])
+async def test_zbiorczy_list_wymienia_runy_od_najstarszego(
+    swiat, poczta_skonfigurowana, atrapa_smtp, starszy,
+):
+    klient = await swiat.klient(swiat.wlasciciel)
+    tickety = ("T-1", "T-2")
+    runy = [await _na_bramce(swiat, klient, ticket=t) for t in tickety]
+    await _wpisz_pola(swiat, runy[starszy], utworzone_at=_chwila(1))
+    await _wpisz_pola(swiat, runy[1 - starszy], utworzone_at=_chwila(2))
+
+    assert await _poczta(swiat) == 1
+
+    (list_,) = atrapa_smtp.wiadomosci
+    akapity = [_akapit(swiat, runy[i], tickety[i]) for i in (starszy, 1 - starszy)]
+    assert str(list_["Subject"]) == "Harness Cockpit: powiadomienia o runach (2)"
+    assert list_.get_content() == "\n\n".join(["Zespół: Browarek", *akapity]) + "\n"
+
+
+async def test_kolejny_list_nie_powtarza_juz_wyslanego_powiadomienia(
+    swiat, poczta_skonfigurowana, atrapa_smtp,
+):
+    klient = await swiat.klient(swiat.wlasciciel)
+    await _na_bramce(swiat, klient, ticket="T-1")
+    assert await _poczta(swiat) == 1
+    await _na_bramce(swiat, klient, ticket="T-2")
+
+    assert await _poczta(swiat) == 1
+
+    drugi = _calosc(atrapa_smtp.wiadomosci[1])
+    assert "T-2" in drugi and "T-1" not in drugi
+
+
+async def test_przebieg_wysylki_liczy_listy_do_wszystkich_odbiorcow(
+    swiat, poczta_skonfigurowana, atrapa_smtp,
+):
+    await _na_bramce(swiat, await swiat.klient(swiat.wlasciciel), ticket="T-1")
+    await _na_bramce(swiat, await swiat.klient(swiat.czlonek), ticket="T-2")
+
+    assert await _poczta(swiat) == 2
+
+
+async def test_ponowne_oznaczenie_nie_zmienia_chwili_pierwszego_przeczytania(swiat):
+    klient = await swiat.klient(swiat.wlasciciel)
+    run_id = await _na_bramce(swiat, klient)
+    await _wpisz_pola(swiat, run_id, przeczytane_at=_chwila(1))
+    ident = await _pole(swiat, Powiadomienie.id)
+
+    assert (await klient.post(f"/api/powiadomienia/{ident}/przeczytane")).status_code == 204
+
+    assert na_utc(await _pole(swiat, Powiadomienie.przeczytane_at)) == _chwila(1)
+
+
+async def test_oznaczenie_nieznanego_powiadomienia_mowi_ze_jest_nieznane(swiat):
+    from cockpit.services import powiadomienia
+
+    async with swiat.maker() as s:
+        with pytest.raises(NieZnaleziono) as blad:
+            await powiadomienia.oznacz_przeczytane(
+                s, swiat.tenant, swiat.wlasciciel.id, str(uuid.uuid4()))
+
+    assert str(blad.value) == "powiadomienie nieznane"
+
+
+async def test_zmiana_odczytanych_ustawien_domyslnych_nie_zmienia_domyslnych_dla_innych(
+    swiat, monkeypatch,
+):
+    from cockpit.services import powiadomienia
+
+    monkeypatch.setattr(powiadomienia, "DOMYSLNE", deepcopy(DOMYSLNE))
+
+    async with swiat.maker() as s:
+        moje = await powiadomienia.ustawienia(s, swiat.tenant, swiat.wlasciciel.id)
+    moje["zdarzenia"]["approval"] = False
+
+    assert powiadomienia.DOMYSLNE == DOMYSLNE
+
+
+# =============================================================================================
+# 7. Czas zapisu niezalezny od strefy serwera (HAR-339)
+# =============================================================================================
+
+
+@pytest.fixture
+def serwer_w_strefie_innej_niz_utc():
+    # wlasny MonkeyPatch: tzset musi pojsc po przywroceniu zmiennej
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("TZ", "JST-9")
+        time.tzset()
+        yield
+    time.tzset()
+
+
+def _przed_chwila(zapisane: datetime) -> bool:
+    return abs(datetime.now(timezone.utc) - na_utc(zapisane)) < timedelta(minutes=1)
+
+
+async def test_chwila_pominiecia_listu_jest_zapisana_w_utc(
+    swiat, serwer_w_strefie_innej_niz_utc, monkeypatch,
+):
+    monkeypatch.setattr(settings, "smtp_host", None)
+
+    await _na_bramce(swiat, await swiat.klient(swiat.wlasciciel))
+
+    assert _przed_chwila(await _pole(swiat, Powiadomienie.pominiete_at))
+
+
+async def test_chwila_przeczytania_jest_zapisana_w_utc(swiat, serwer_w_strefie_innej_niz_utc):
+    klient = await swiat.klient(swiat.wlasciciel)
+    await _na_bramce(swiat, klient)
+    ident = await _pole(swiat, Powiadomienie.id)
+
+    assert (await klient.post(f"/api/powiadomienia/{ident}/przeczytane")).status_code == 204
+
+    assert _przed_chwila(await _pole(swiat, Powiadomienie.przeczytane_at))
+
+
+async def test_chwila_wyslania_listu_jest_zapisana_w_utc(
+    swiat, serwer_w_strefie_innej_niz_utc, poczta_skonfigurowana, atrapa_smtp,
+):
+    await _na_bramce(swiat, await swiat.klient(swiat.wlasciciel))
+
+    assert await _poczta(swiat) == 1
+
+    assert _przed_chwila(await _pole(swiat, Powiadomienie.wyslane_at))
+
+
+# =============================================================================================
+# 8. Zapytania, ktorych skutek widac tylko na PostgreSQL (HAR-339) - sprawdzane bez serwera
+# =============================================================================================
+
+
+def _jak_dla_postgresql(zapytanie) -> str:
+    return str(zapytanie.compile(dialect=postgresql.dialect()))
+
+
+async def test_powtorzone_powiadomienie_o_tym_samym_runie_i_rodzaju_jest_pomijane_a_nie_jest_bledem():
+    from cockpit.services import powiadomienia
+
+    zapytania = []
+
+    class SesjaPostgresql:
+        def get_bind(self):
+            return SimpleNamespace(dialect=postgresql.dialect())
+
+        async def execute(self, zapytanie):
+            zapytania.append(zapytanie)
+            return SimpleNamespace(one_or_none=lambda: (None,))    # czlonek bez wlasnych ustawien
+
+    await powiadomienia.dodaj(SesjaPostgresql(), tenant_id="zespol", user_id="czlowiek",
+                              run_id="run", status=RunStatus.waiting)
+
+    _, wstawienie = zapytania
+    assert _jak_dla_postgresql(wstawienie).endswith("ON CONFLICT (run_id, rodzaj) DO NOTHING")
+
+
+async def test_wysylka_blokuje_tylko_powiadomienia_i_omija_zajete_przez_rownolegly_przebieg(
+    swiat, poczta_skonfigurowana, atrapa_smtp, monkeypatch,
+):
+    from cockpit.services import powiadomienia
+
+    await _na_bramce(swiat, await swiat.klient(swiat.wlasciciel))
+    zapytania = []
+    async with swiat.maker() as s:
+        wykonaj = s.execute
+
+        async def zapamietaj(zapytanie, *a, **k):
+            zapytania.append(zapytanie)
+            return await wykonaj(zapytanie, *a, **k)
+
+        monkeypatch.setattr(s, "execute", zapamietaj)
+        assert await asyncio.wait_for(powiadomienia.wyslij_oczekujace(s), timeout=10) == 1
+
+    blokady = [sql[sql.index("FOR UPDATE"):] for sql in map(_jak_dla_postgresql, zapytania)
+               if "FOR UPDATE" in sql]
+    assert blokady == ["FOR UPDATE OF powiadomienie SKIP LOCKED"]
