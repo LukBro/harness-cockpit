@@ -1001,6 +1001,13 @@ async def _obsluz_porazke(
     on_fail = krok.on_fail
     if on_fail is None:
         return powod, []
+    # naruszenie reviewer_readonly nie jest do ponowienia: worktree nie jest czyszczony, wiec nowa
+    # migawka "przed" przyjelaby zapis recenzenta za stan wyjsciowy. Znacznik bywa tylko przy
+    # wariancie (wynik zbiorczy `_konsensus` go nie niesie)
+    if wynik is not None and (
+        wynik.naruszenie_readonly or [w for _, w in wynik.warianty if w.naruszenie_readonly]
+    ):
+        return powod, []
     # cel mogl zostac pominiety (np. brak capability) i nigdy nie wystartowac, a krok nieudany
     # i tak ruszyl (pominiety przodek liczy sie jak gotowy); bez startu celu nie ma do czego
     # wracac ani numeru raportu, wiec to porazka bez ponowienia i bez raportu

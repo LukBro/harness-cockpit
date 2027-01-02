@@ -1198,6 +1198,54 @@ async def test_recenzent_ktorego_sprawdzenie_zapisow_urwal_brak_pamieci_oblewa_r
 
 
 @dataclass
+class AtrapaZapisujacaTylkoWPierwszejProbie(AtrapaRecenzentow):
+    async def __call__(self, spec, *argumenty, **opcje):
+        if spec.agent_id in self.pisze and any(a == spec.agent_id for _, a, _ in self.wywolania):
+            self.pisze = {}
+        return await super().__call__(spec, *argumenty, **opcje)
+
+
+async def test_zapis_recenzenta_nie_jest_zmywany_ponowieniem_kroku_autora(tmp_path, baza):
+    s = swiat(
+        tmp_path,
+        [K("pisanie"),
+         K("analiza", ("pisanie",),
+           extra=", fanout: 3, consensus: 2, on_fail: {retry: pisanie, max: 1}")],
+        opcje_skilli={"pisanie": {"produces": ["plan.md"]},
+                      "analiza": {"role": "reviewer", "produces": ["recenzja.md"]}})
+    dodaj_werdykt(s, "analiza", Z_ODMOWA)
+    agent = AtrapaZapisujacaTylkoWPierwszejProbie(
+        {}, teksty={a: APPROVE for a in ("a1", "a2", "a3")}, pisze={"a3": ZAPIS_A3})
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert (s.root / baza.run_id / "worktree" / ZAPIS_A3).is_file()
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert {z["attempt"] for z in zdarzenia_kroku(zdarzenia, "step_started")} == {1}
+    assert zdarzenia[-1]["kind"] == "run_finished"
+    assert "kroki_z_konsensusem" not in zdarzenia[-1]
+
+
+async def test_zapis_jedynego_recenzenta_nie_jest_zmywany_ponowieniem_kroku_autora(tmp_path, baza):
+    s = swiat(
+        tmp_path,
+        [K("pisanie"),
+         K("analiza", ("pisanie",), extra=", on_fail: {retry: pisanie, max: 1}")],
+        opcje_skilli={"pisanie": {"produces": ["plan.md"]},
+                      "analiza": {"role": "reviewer", "produces": ["recenzja.md"]}})
+    # bez fanoutu agent_id to id kroku
+    agent = AtrapaZapisujacaTylkoWPierwszejProbie({}, pisze={"analiza": ZAPIS_A3})
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert (s.root / baza.run_id / "worktree" / ZAPIS_A3).is_file()
+    assert "reviewer_readonly" in teksty_porazek(zdarzenia)["analiza"]
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert {z["attempt"] for z in zdarzenia if z["kind"] == "step_started"} == {1}
+    assert zdarzenia[-1]["kind"] == "run_finished"
+
+
+@dataclass
 class AtrapaNiezgodnaWDrugiejProbie(AtrapaZWerdyktami):
     async def __call__(self, spec, *argumenty, **opcje):
         if any((k, a) == (spec.step_id, spec.agent_id) for k, a, _ in self.wywolania):

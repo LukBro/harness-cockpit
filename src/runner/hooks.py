@@ -246,7 +246,7 @@ class CzytnikHookow:
                 continue
             try:
                 payload = json.loads(segment.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+            except (ValueError, RecursionError):
                 self._nieparsowalna(bajt)
                 continue
             if not isinstance(payload, dict):
@@ -254,7 +254,7 @@ class CzytnikHookow:
                 continue
             try:
                 zdarzenie = normalize(payload).to_dict()
-            except (AttributeError, TypeError, ValueError):
+            except (AttributeError, TypeError, ValueError, RecursionError):
                 self._nieparsowalna(bajt)
                 continue
             # WHY: tozsamosc kroku ze sciezki pliku, nigdy z payloadu
