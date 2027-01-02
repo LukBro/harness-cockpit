@@ -138,7 +138,7 @@ def test_po_wylogowaniu_i_bez_serwera_zadne_dane_kokpitu_nie_sa_dostepne_z_pamie
         "/api/" in r.url and r.request.method == "GET" and r.status == 200) else None)
     page.get_by_label("E-mail").fill(email)
     page.get_by_label("Hasło", exact=True).fill(haslo)
-    page.get_by_role("button", name="Zaloguj", exact=True).click()
+    page.get_by_role("button", name="Zaloguj się", exact=True).click()
     expect(page.get_by_role("button", name="Uruchom", exact=True)).to_be_visible()
 
     # jawny odczyt pod kontrola SW: lista nie zalezy od tego, co akurat pobral widok
@@ -148,6 +148,7 @@ def test_po_wylogowaniu_i_bez_serwera_zadne_dane_kokpitu_nie_sa_dostepne_z_pamie
     assert statusy == [200, 200, 200]
     assert set(dane) <= odczytane
 
+    page.get_by_test_id("wejscie-w-konto").click()
     page.get_by_role("button", name="Wyloguj", exact=True).click()
     expect(page.get_by_role("heading", name="Logowanie")).to_be_visible()
     zatrzymaj_kokpit()

@@ -271,9 +271,9 @@ def test_formularz_tokenu_i_odwolanie_widzi_tylko_rola_z_prawem_podlaczania(
     assert _baza(f"SELECT rola FROM membership {gdzie}", zmiana) == [(rola,)]
 
     page.goto(adres_kokpitu)
-    page.get_by_label("E-mail").fill(email)
+    page.get_by_label("Adres e-mail", exact=True).fill(email)
     page.get_by_label("Hasło", exact=True).fill(haslo)
-    page.get_by_role("button", name="Zaloguj", exact=True).click()
+    page.get_by_role("button", name="Zaloguj się", exact=True).click()
     sekcja = _sekcja(page)
 
     wiersz = _wiersz(sekcja, token)

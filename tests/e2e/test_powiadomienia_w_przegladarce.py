@@ -124,9 +124,9 @@ def test_link_z_listu_otwarty_bez_sesji_prowadzi_po_zalogowaniu_do_kroku(
     page.set_viewport_size({"width": 1280, "height": 400})
     page.goto(f"{adres_kokpitu}/?run={run_id}&step_id={BRAMKA}")
 
-    page.get_by_label("E-mail").fill(email)
+    page.get_by_label("Adres e-mail", exact=True).fill(email)
     page.get_by_label("Hasło", exact=True).fill(haslo)
-    page.get_by_role("button", name="Zaloguj", exact=True).click()
+    page.get_by_role("button", name="Zaloguj się", exact=True).click()
 
     expect(page.locator(f"[data-krok='{BRAMKA}']")).to_be_in_viewport(timeout=LIMIT_MS)
     expect(page).to_have_url(re.compile(rf"run={run_id}&step_id={BRAMKA}"))
@@ -226,9 +226,9 @@ def test_link_z_zespolem_przezywa_logowanie_na_konto_ktore_zaczyna_w_innym_zespo
     page.set_viewport_size({"width": 1280, "height": 400})
     page.goto(_link(adres_kokpitu, a, run_id))
 
-    page.get_by_label("E-mail").fill(email)
+    page.get_by_label("Adres e-mail", exact=True).fill(email)
     page.get_by_label("Hasło", exact=True).fill(haslo)
-    page.get_by_role("button", name="Zaloguj", exact=True).click()
+    page.get_by_role("button", name="Zaloguj się", exact=True).click()
 
     _przelacz_i_zobacz_krok(page, adres_kokpitu, czysta_baza, email, a, b, run_id)
 

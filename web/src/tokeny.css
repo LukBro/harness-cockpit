@@ -136,8 +136,8 @@
   }
 
   /* Wspolny styl pol i przyciskow (HAR-321). Warstwa base: utility Tailwinda i style inline wygrywaja.
-     Przyciski z wlasna klasa maja juz swoj wyglad, panel .konto zostaje przy swoim. */
-  input:where(:not([type="checkbox"], [type="radio"], .konto *)),
+     Przyciski z wlasna klasa maja juz swoj wyglad. */
+  input:where(:not([type="checkbox"], [type="radio"])),
   select,
   textarea {
     box-sizing: border-box;
@@ -151,7 +151,7 @@
     /* etykieta bywa polgruba, tekst w polu nie */
     font-weight: 400;
   }
-  button:where(:not([class], .konto *)) {
+  button:where(:not([class])) {
     box-sizing: border-box;
     border: 1px solid var(--control-line);
     border-radius: 6px;
@@ -163,12 +163,12 @@
     font-weight: 500;
     cursor: pointer;
   }
-  button:where(:not([class], .konto *)):disabled {
+  button:where(:not([class])):disabled {
     background-color: var(--disabled-bg);
     color: var(--skipped);
     cursor: default;
   }
-  input:where([type="checkbox"], [type="radio"]):where(:not(.konto *)) {
+  input:where([type="checkbox"], [type="radio"]) {
     accent-color: var(--accent);
   }
   fieldset {
@@ -178,11 +178,11 @@
     border-radius: 6px;
     padding: 8px 12px;
   }
-  :is(input, select, textarea):where(:not([type="checkbox"], [type="radio"], .konto *)):disabled {
+  :is(input, select, textarea):where(:not([type="checkbox"], [type="radio"])):disabled {
     background-color: var(--disabled-bg);
     color: var(--skipped);
   }
-  :where(input, select, textarea, button):where(:not(.konto *)):focus-visible {
+  :where(input, select, textarea, button):focus-visible {
     outline: 2px solid var(--accent);
   }
   table {
@@ -198,18 +198,18 @@
   }
   /* Telefon: pola na pelna szerokosc, cele dotyku co najmniej 44 px. */
   @media (width < 48rem) {
-    #root :is(input:not([type="checkbox"], [type="radio"]), select, textarea, button):where(:not(.konto *)) {
+    #root :is(input:not([type="checkbox"], [type="radio"]), select, textarea, button) {
       box-sizing: border-box;
       min-height: 44px;
     }
-    #root :is(input:not([type="checkbox"], [type="radio"]), select, textarea):where(:not(.konto *)) {
+    #root :is(input:not([type="checkbox"], [type="radio"]), select, textarea) {
       width: 100%;
       min-height: 46px;
       border-color: var(--line-strong);
       border-radius: 8px;
       font-size: 16px;
     }
-    #root button:where(:not([class], .konto *)) {
+    #root button:where(:not([class])) {
       border-radius: 8px;
       font-size: 14px;
     }
@@ -237,16 +237,4 @@
   #root table {
     overflow-wrap: normal;
   }
-}
-
-/* Panel konta na ciemnym pasku: szary i czerwony z jasnego motywu bylyby nieczytelne. */
-.konto {
-  --muted: var(--nav-text);
-  --fail: #FF8A80;
-  color: var(--nav-text);
-}
-
-.konto button {
-  max-width: 100%;
-  margin-top: 4px;
 }

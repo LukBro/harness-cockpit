@@ -709,6 +709,29 @@ def test_po_zmianie_zespolu_w_drugiej_karcie_niezapisana_zmiana_zostaje_az_czlow
     assert plik.read_bytes() == przed
 
 
+def test_w_widoku_konta_widac_ze_zespol_zmieniono_w_drugiej_karcie_i_mozna_przeladowac(
+    builder, czysta_baza, dane_wlasciciela
+):
+    _para(builder, "pierwszy")
+    email, haslo = dane_wlasciciela
+    _dwa_zespoly_i_otwarta_para(builder, czysta_baza, email)
+    page = builder.page
+    _zmien_niezapisana_i_poczekaj(page)
+    _zamroz_runnery(builder)
+    _druga_karta_przelacza_na(page, builder.adres, NAZWA_B)
+
+    page.get_by_test_id("wejscie-w-konto").click()
+    page.get_by_label("Obecne hasło").fill(haslo)
+    page.get_by_label("Nowe hasło").fill(haslo + "-nowe")
+    with page.expect_response(
+        lambda o: o.url.endswith("/api/konto/haslo") and o.status == 409, timeout=LIMIT_MS * 2
+    ):
+        page.get_by_role("button", name="Zmień hasło", exact=True).click()
+
+    expect(_komunikat_o_zmianie_zespolu(page)).to_be_visible(timeout=LIMIT_MS)
+    expect(page.get_by_role("button", name=re.compile("Przeładuj"))).to_be_visible()
+
+
 def test_po_zmianie_zespolu_w_drugiej_karcie_bez_niezapisanych_zmian_strona_przeladowuje_sie_sama(
     builder, czysta_baza, dane_wlasciciela
 ):
@@ -769,7 +792,7 @@ def test_zamkniety_strumien_runu_po_zmianie_zespolu_w_drugiej_karcie_nie_gubi_ni
     page.wait_for_timeout(4000)   # domyslne ponowienie EventSource to ok. 3 s
     assert strumienie == [], "strumien laczy sie w kolko"
     expect(page.get_by_test_id("wezel-plan")).to_contain_text("×3")
-    expect(page.get_by_role("button", name="Zaloguj", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="Zaloguj się", exact=True)).to_have_count(0)
     assert plik.read_bytes() == przed
 
 
@@ -831,6 +854,29 @@ def test_klawisz_usuwania_w_innej_sekcji_i_powrot_nie_gubia_kroku_ani_zmiany(bui
     page.get_by_test_id("wezel-plan").click()
     page.keyboard.press("Backspace")
     expect(_wezel(page, "plan")).to_have_count(0, timeout=LIMIT_MS)
+
+
+def test_klawisze_usuwania_w_widoku_konta_nie_usuwaja_kroku_z_ukrytego_buildera(builder):
+    plik = _para(builder, "pierwszy")
+    page = builder.page
+    _otworz_pare(builder, "pierwszy")
+    _ustaw_fanout(page, "plan", 3)
+    page.get_by_test_id("wezel-plan").click()   # fokus poza polem panelu
+    zaznaczony = re.compile(r"\bselected\b")
+    expect(_wezel(page, "plan")).to_have_class(zaznaczony)
+
+    page.get_by_test_id("wejscie-w-konto").click()
+    expect(page.get_by_role("heading", name="Konto", exact=True)).to_be_visible(timeout=LIMIT_MS)
+    for klawisz in ("Delete", "Backspace"):
+        page.keyboard.press(klawisz)
+        page.wait_for_timeout(300)
+    _przejdz(page, "Builder")
+
+    expect(_wezel(page, "plan")).to_have_class(zaznaczony, timeout=LIMIT_MS)
+    _zapisz(page)
+    kroki = _kroki_z_pliku(plik)
+    assert set(kroki) == {"zbierz", "plan"}
+    assert kroki["plan"]["fanout"] == 3
 
 
 def test_nieczytelna_pozycja_kroku_zostaje_w_pliku_dopoki_czlowiek_nie_przesunie_wezla(builder):
