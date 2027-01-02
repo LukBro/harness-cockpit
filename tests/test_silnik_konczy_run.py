@@ -172,6 +172,8 @@ CZYSTE = {
         "dane.get", "wiersze_foreach.pop", "wiersze_foreach.setdefault",
         "len", "range", "sorted", "zip", "sciezki.append", "zebrane.append",
         "json.dumps(manifest.jako_listy(), ensure_ascii=False).encode",
+        # naruszenie reviewer_readonly (HAR-320): flagi wynikow w pamieci i staly szablon z id kroku
+        "any", "TEKST_NARUSZENIA.format",
     ),
     **_grupa(
         "konstruktor albo wyjatek dziedziny z samych pol, bez walidacji i bez I/O",

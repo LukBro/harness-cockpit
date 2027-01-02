@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import select, update
 
 from cockpit.api import bus
-from cockpit.db.models import Event, Run, StepRun, StepStatus
+from cockpit.db.models import Event, Run, RunStatus, StepRun, StepStatus
 from test_artefakty_api import _artefakt_na_dysku, _utworz_run, katalog_runow
 from test_ingest_context_manifest import wpis
 from test_projekty_zmiana import swiat
@@ -441,3 +441,100 @@ async def test_graf_runu_mowi_ktory_krok_ma_konsensus(swiat, katalog_runow):
 
     assert odp.status_code == 200, odp.text
     assert {k["id"]: k["consensus"] for k in odp.json()} == {KROK: 2, "scal": None}
+
+
+# --- HAR-320: wynik runu z krokiem o spelnionym konsensusie ---------------------------------------
+
+MIESZANE = [ZDANY_A, ZDANY_A, NIEUDANY_R]
+
+
+async def _zakoncz(swiat, run_id, **pola) -> Run:
+    await _ok(swiat, run_id, "run_finished", "run", step_id="run", **pola)
+    async with swiat.maker() as s:
+        return (await s.execute(select(Run).where(Run.id == run_id))).scalar_one()
+
+
+async def test_krok_ze_spelnionym_konsensusem_nie_oblewa_runu_mimo_nieudanego_wariantu(
+    swiat, katalog_runow,
+):
+    run_id = await _run(swiat, katalog_runow)
+    await _warianty_o_stanach(swiat, run_id, MIESZANE)
+
+    run = await _zakoncz(swiat, run_id, kroki_z_konsensusem=[KROK])
+
+    assert run.status == RunStatus.to_accept
+
+
+@pytest.mark.parametrize("pola", [
+    pytest.param({}, id="starszy-runner-bez-listy"),
+    pytest.param({"kroki_z_konsensusem": ["scal"]}, id="lista-z-innym-krokiem"),
+])
+async def test_nieudany_wariant_oblewa_run_gdy_runner_nie_zglosil_konsensusu_kroku(
+    swiat, katalog_runow, pola,
+):
+    run_id = await _run(swiat, katalog_runow)
+    await _warianty_o_stanach(swiat, run_id, MIESZANE)
+
+    assert (await _zakoncz(swiat, run_id, **pola)).status == RunStatus.failed
+
+
+async def test_zgloszony_konsensus_bez_zadnego_zdanego_wariantu_w_tym_kroku_nie_zdaje_runu(
+    swiat, katalog_runow,
+):
+    run_id = await _run(swiat, katalog_runow)
+    await _warianty_o_stanach(swiat, run_id, [NIEUDANY_R] * 3)
+    await _ok(swiat, run_id, "step_finished", "scal", step_id="scal", attempt=1)   # inny krok
+
+    assert (await _zakoncz(swiat, run_id, kroki_z_konsensusem=[KROK])).status == RunStatus.failed
+
+
+async def test_zdany_wariant_z_wczesniejszej_proby_nie_jest_dowodem_spelnionego_konsensusu(
+    swiat, katalog_runow,
+):
+    run_id = await _run(swiat, katalog_runow)
+    await _warianty_o_stanach(swiat, run_id, MIESZANE)
+    for agent_id in ("a1", "a2", "a3"):
+        await _wariant(swiat, run_id, agent_id, "REJECT", "step_failed", attempt=2)
+
+    assert (await _zakoncz(swiat, run_id, kroki_z_konsensusem=[KROK])).status == RunStatus.failed
+
+
+async def test_inny_nieudany_krok_oblewa_run_a_powod_nie_wymienia_kroku_ze_zdanym_konsensusem(
+    swiat, katalog_runow,
+):
+    run_id = await _run(swiat, katalog_runow)
+    await _warianty_o_stanach(swiat, run_id, MIESZANE)
+    await _ok(swiat, run_id, "step_failed", "scal", step_id="scal", attempt=1, text="padl")
+
+    run = await _zakoncz(swiat, run_id, kroki_z_konsensusem=[KROK])
+
+    assert run.status == RunStatus.failed
+    assert "scal" in run.reason
+    assert KROK not in run.reason
+
+
+async def test_porazka_zgloszona_przez_silnik_oblewa_run_mimo_konsensusu_kroku_o_nazwie_walidacja(
+    swiat, katalog_runow,
+):
+    run_id = await _run(swiat, katalog_runow)
+    await _ok(swiat, run_id, "step_finished", "a1", step_id="walidacja", attempt=1)
+    # pseudokrok silnika: ten sam step_id, bez agenta
+    await _ok(swiat, run_id, "step_failed", "", step_id="walidacja", bez_agenta=True,
+              text="reviewer_readonly")
+
+    run = await _zakoncz(swiat, run_id, kroki_z_konsensusem=["walidacja"])
+
+    assert run.status == RunStatus.failed
+
+
+@pytest.mark.parametrize("rodzaj", ["step_finished", "step_failed", "output"])
+async def test_lista_krokow_z_konsensusem_poza_koncem_runu_jest_odrzucona_bez_zapisu(
+    swiat, katalog_runow, rodzaj,
+):
+    run_id = await _run(swiat, katalog_runow)
+
+    odp = await _wyslij(swiat, run_id, rodzaj, "a1", kroki_z_konsensusem=[KROK])
+
+    assert odp.status_code == 422, odp.text
+    assert "run_finished" in odp.text
+    assert await _dane_zdarzen(swiat) == []

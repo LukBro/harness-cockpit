@@ -1224,6 +1224,51 @@ def test_gleboko_zagniezdzony_json_jest_pominiety_a_linia_po_nim_czytana(tmp_pat
     )
 
 
+def test_linia_ze_zbyt_dluga_liczba_jest_pominieta_a_linia_po_niej_czytana(tmp_path, capsys):
+    plik, czytnik = _krok(tmp_path)
+    pierwsza = _linia(_payload("SessionStart", sesja="s"))
+    # recznie: json.dumps tez odmawia liczby ponad limit 4300 cyfr
+    dluga = b'{"session_id": "s", "hook_event_name": "Stop", "n": ' + b"9" * 5000 + b"}\n"
+    _dopisz(plik, pierwsza + dluga + _linia(_payload("Stop", agent_id="po-dlugiej")))
+
+    zdarzenia = czytnik.odczytaj_nowe()
+
+    assert [(z["event"], z.get("agent_id")) for z in zdarzenia] == [
+        ("SessionStart", None),
+        ("Stop", "po-dlugiej"),
+    ]
+    assert capsys.readouterr().err.strip() == (
+        f"hooki: pominieta nieparsowalna linia kroku {KROK_A} (bajt {len(pierwsza)})"
+    )
+
+
+def test_linia_ze_zbyt_gleboko_zagniezdzonym_agentem_jest_pominieta_a_linia_po_niej_czytana(
+    tmp_path, capsys
+):
+    plik, czytnik = _krok(tmp_path)
+    pierwsza = _linia(_payload("SessionStart", sesja="s"))
+    # parser JSON ma linie przeczytac, a przekroczyc limit rekurencji dopiero normalizacja zdarzenia.
+    # Do 3.11 parser dzieli limit 1000 z ramkami Pythona; od 3.12 ma osobny, a na 3.13 `asdict`
+    # zuzywa jedna ramke na poziom, wiec 900 tam nie wystarcza
+    poziomy = 900 if sys.version_info < (3, 12) else 5000
+    gleboka = (
+        b'{"session_id": "s", "hook_event_name": "Stop", "agent_id": '
+        + b"[" * poziomy + b"]" * poziomy + b"}\n"
+    )
+    assert json.loads(gleboka)["hook_event_name"] == "Stop"
+    _dopisz(plik, pierwsza + gleboka + _linia(_payload("Stop", agent_id="po-glebokiej")))
+
+    zdarzenia = czytnik.odczytaj_nowe()
+
+    assert [(z["event"], z.get("agent_id")) for z in zdarzenia] == [
+        ("SessionStart", None),
+        ("Stop", "po-glebokiej"),
+    ]
+    assert capsys.readouterr().err.strip() == (
+        f"hooki: pominieta nieparsowalna linia kroku {KROK_A} (bajt {len(pierwsza)})"
+    )
+
+
 async def test_zatrzymanie_nie_liczy_linii_z_samych_bialych_znakow_jako_nieprzeczytanych(
     tmp_path, capsys
 ):

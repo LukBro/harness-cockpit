@@ -113,13 +113,20 @@ def ostatnie_proby(wiersze: Sequence[StepRun]) -> dict[tuple[str, str], StepRun]
 
 async def nieudane_kroki(
     s: AsyncSession, run: Run, wiersze: Sequence[StepRun] | None = None,
+    z_konsensusem: Sequence[str] | None = None,
 ) -> list[str]:
     """Posortowane `step_id` krokow, ktorych ostatnia proba (ktoregos agenta) jest `failed`.
 
-    `wiersze`: juz przeczytane `kroki_runu` tego runu; bez nich funkcja czyta je sama."""
+    `wiersze`: juz przeczytane `kroki_runu` tego runu; bez nich funkcja czyta je sama.
+    `z_konsensusem`: kroki ze spelnionym `consensus` wg runnera (HAR-320); wypadaja z listy tylko,
+    gdy maja wsrod ostatnich prob wiersz `finished` (evidence_required).
+    Porazka wiersza z pustym `agent_id` (pseudokrok silnika) nigdy nie wypada z listy."""
     ostatnie = ostatnie_proby(await kroki_runu(s, run) if wiersze is None else wiersze)
+    zdane = {k for (k, _), w in ostatnie.items() if w.status == StepStatus.finished}
+    wybaczone = zdane.intersection(z_konsensusem or ())
     return sorted({
-        krok for (krok, _), w in ostatnie.items() if w.status == StepStatus.failed
+        krok for (krok, agent), w in ostatnie.items()
+        if w.status == StepStatus.failed and (not agent or krok not in wybaczone)
     })
 
 

@@ -132,6 +132,7 @@ KROK_WALIDACJI = "walidacja"   # krok bledu i ostrzezen walidatora przed startem
 KROK_TICKETU = "ticket"        # krok zdarzenia `ticket_ostrzezenie` (HAR-117)
 TEKST_CZEKANIA = "czeka na decyzję człowieka (approval)"
 TEKST_PRZERWANIA = "przerwany przy śmierci runnera — nie wznawiamy"
+TEKST_NARUSZENIA = "krok {} naruszył niezmiennik reviewer_readonly albo nie dało się tego sprawdzić"
 DECYZJE = ("approve", "reject")
 LINIE_OGONA = 20   # ostatnie linie `output` kroku nieudanego w raporcie porazki (HAR-109)
 KATALOG_ARTEFAKTOW = KATALOG_RUNU / "artifacts"   # decyzje czlowieka jako wejscia krokow
@@ -678,17 +679,28 @@ async def _konsensus(
     p: Przygotowany, krok: Krok, skill: Any, warianty: tuple[tuple[str, WynikKroku], ...],
     *, jeden: bool = False,
 ) -> WynikKroku:
-    """Wynik kroku z `consensus` (HAR-95): glosuja zdane warianty z werdyktem w artefakcie.
+    """Wynik kroku z `consensus` (HAR-95): glosuja zdane warianty; glos to werdykt z kontraktu
+    skilla, a bez `verdict` pierwsza linia artefaktu (HAR-320).
 
     Zdany: artefakty zwyciezcy sa kopiowane do `KATALOG_ARTEFAKTOW/<nazwa>` (takze dla roli bez
     zapisu); podkatalogi wariantow zostaja. Niespelniony: krok nieudany z opisem, a zdane warianty
-    dostaja `step_failed` (kazdy wiersz (krok, agent) musi sie zakonczyc)."""
+    dostaja `step_failed` (kazdy wiersz (krok, agent) musi sie zakonczyc). Naruszenie
+    reviewer_readonly u dowolnego wariantu czyni krok niespelnionym: niezmiennik przed progiem."""
     assert krok.consensus is not None
     sciezki = {
         a: tuple(_sciezka_artefaktu_wariantu(p, krok, skill, a, n, jeden) for n in skill.produces)
         for a, _ in warianty}
-    r = rozstrzygnij(
-        {a: WynikWariantu(w.status, sciezki[a]) for a, w in warianty}, krok.consensus)
+    glosy = {
+        a: WynikWariantu(
+            status=w.status, artefakty=sciezki[a],
+            werdykt=None if skill.verdict is None else (w.werdykt or ""))
+        for a, w in warianty}
+    r = rozstrzygnij(glosy, krok.consensus)
+    if naruszyl := next(((a, w) for a, w in warianty if w.naruszenie_readonly), None):
+        a, w = naruszyl
+        # nazwa niezmiennika w opisie: `powod` wariantu po padzie to tylko np. kod wyjscia
+        r = replace(r, zdany=False, zwyciezca=None, opis=(
+            f"niezmiennik reviewer_readonly naruszony albo niesprawdzony, wariant {a}: {w.powod}"))
     if jeden:   # artefakty leza juz pod zwykla nazwa: bez kopii i bez wierszy wariantow
         if r.zwyciezca is None:
             # agent ruszyl: jego pomiar zostaje przy kroku (HAR-248)
@@ -910,7 +922,7 @@ async def _zapisz(p: Przygotowany, cp: Checkpoint) -> BladCheckpointu | None:
 
 def _checkpoint(
     run_id: str, nazwa: str, p: Przygotowany, stany: Mapping[str, StanKroku],
-    startowane: Mapping[str, int], czeka: Oczekiwanie | None,
+    startowane: Mapping[str, int], czeka: Oczekiwanie | None, naruszenie_readonly: str | None,
 ) -> Checkpoint:
     return Checkpoint(
         run_id=run_id, repozytorium=str(p.repozytorium), workflow=nazwa,
@@ -921,6 +933,7 @@ def _checkpoint(
         },
         waiting_on=czeka,
         preset=p.preset,
+        naruszenie_readonly=naruszenie_readonly,
     )
 
 
@@ -1089,14 +1102,17 @@ async def wykonaj_run(
 async def _wykonaj_plan(
     run_id: str, nazwa: str, p: Przygotowany, stany: dict[str, StanKroku],
     startowane: dict[str, int], zatwierdzone: frozenset[str], profil: ProfilBackendu,
-    uruchom_agenta: UruchomAgenta, emit: Emit,
+    uruchom_agenta: UruchomAgenta, emit: Emit, naruszenie_readonly: str | None = None,
 ) -> None:
     """Petla planu wspolna dla `wykonaj_run` i `wznow_run`: rusza od podanych stanow krokow.
 
     `zatwierdzone` to kroki z bramka, ktorych decyzja juz zapadla: nie zatrzymuja sie drugi
     raz, a ich agent dostaje artefakt decyzji wsrod wejsc. `startowane` to licznik startow
     per krok (numer proby). Ponowienie kroku z `on_fail` cofa kroki sciezki do `OCZEKUJE`, a te
-    z bramka wracaja do bramek: nowa decyzja czlowieka (HAR-109)."""
+    z bramka wracaja do bramek: nowa decyzja czlowieka (HAR-109).
+
+    `naruszenie_readonly` to id kroku, ktory zlamal reviewer_readonly. Dotyczy calego runu i nic
+    go nie zeruje: od tej chwili zadne `on_fail` nie ponawia, a run konczy sie porazka (HAR-320)."""
     capabilities = p.projekt.capabilities
     w_toku: dict[asyncio.Task, tuple[str, float | None]] = {}     # None: krok nie ruszyl
     ostatni = "run"
@@ -1180,8 +1196,9 @@ async def _wykonaj_plan(
                     if oczekiwanie is None:
                         oczekiwanie = Oczekiwanie(
                             id_kroku, datetime.now(timezone.utc).isoformat())
-                        blad_zapisu = await _zapisz(
-                            p, _checkpoint(run_id, nazwa, p, stany, startowane, oczekiwanie))
+                        blad_zapisu = await _zapisz(p, _checkpoint(
+                            run_id, nazwa, p, stany, startowane, oczekiwanie,
+                            naruszenie_readonly=naruszenie_readonly))
                     continue
                 startowane[id_kroku] = startowane.get(id_kroku, 0) + 1
                 ogony[id_kroku] = deque(maxlen=LINIE_OGONA)
@@ -1227,11 +1244,19 @@ async def _wykonaj_plan(
                 else:
                     udany, powod, pomiar = wynik.status == "zakonczony", wynik.powod, wynik.pomiar
                     dodatkowe = _dodatkowe_wyniku(p, id_kroku, wynik, udany)
+                    # przy wariancie tez: wynik zbiorczy `_konsensus` znacznika nie niesie
+                    if naruszenie_readonly is None and any(
+                        w.naruszenie_readonly for w in (wynik, *(w for _, w in wynik.warianty))
+                    ):
+                        naruszenie_readonly = id_kroku
                 czas_ms = None if start is None else int((time.monotonic() - start) * 1000)
                 stany[id_kroku] = StanKroku.ZAKONCZONY if udany else StanKroku.NIEUDANY
                 ostatni = id_kroku
                 powtarzane: list[str] = []
-                if not udany:
+                # po naruszeniu reviewer_readonly nic nie jest ponawiane, takze cudzym `on_fail`:
+                # worktree nie jest czyszczony, wiec nowa migawka "przed" przyjelaby zapis
+                # recenzenta za stan wyjsciowy
+                if not udany and naruszenie_readonly is None:
                     # porazka kroku z `on_fail`: ponowienie albo wyczerpanie (przed propagacja
                     # porazki do potomkow w `nastepne`); bez `on_fail` powod zostaje jak byl
                     powod, powtarzane = await _obsluz_porazke(
@@ -1291,8 +1316,9 @@ async def _wykonaj_plan(
     if oczekiwanie is not None:
         if blad_zapisu is None:
             # zapis nr 2: stany krokow poszly dalej od pierwszego zapisu
-            blad_zapisu = await _zapisz(
-                p, _checkpoint(run_id, nazwa, p, stany, startowane, oczekiwanie))
+            blad_zapisu = await _zapisz(p, _checkpoint(
+                run_id, nazwa, p, stany, startowane, oczekiwanie,
+                naruszenie_readonly=naruszenie_readonly))
         if blad_zapisu is None:
             # run czeka na czlowieka: `step_waiting` jest ostatnim zdarzeniem, bez `run_finished`
             await _pauza_testowa()
@@ -1306,9 +1332,20 @@ async def _wykonaj_plan(
                 run_id, "step_failed", oczekiwanie.step_id, agent_id,
                 f"zapis checkpointu nieudany: {blad_zapisu}",
                 attempt=startowane.get(oczekiwanie.step_id, 0) + 1))
+    if naruszenie_readonly is not None:
+        # osobny pseudokrok: kolejna proba ani spelniony konsensus nie nadpisza tej porazki w kokpicie
+        await emit(_zdarzenie(
+            run_id, "step_failed", KROK_WALIDACJI, "",
+            TEKST_NARUSZENIA.format(naruszenie_readonly), bez_agenta=True))
+    # kroki ze spelnionym konsensusem (HAR-320): kokpit nie oblewa nimi runu za nieudany wariant.
+    # Ze `stany`, bo przezywaja wznowienie z checkpointu i cofniecie przez `on_fail`
+    z_konsensusem = [
+        k.id for k in p.workflow.kroki
+        if k.consensus is not None and stany[k.id] is StanKroku.ZAKONCZONY]
     await emit(_zdarzenie(
         run_id, "run_finished", ostatni, "", "", cost_usd=None, cost_source="unavailable",
-        kroki_weryfikujace=kroki_weryfikujace(p.workflow, p.rejestr)))
+        kroki_weryfikujace=kroki_weryfikujace(p.workflow, p.rejestr),
+        **({"kroki_z_konsensusem": z_konsensusem} if z_konsensusem else {})))
 
 
 def _zapisz_decyzje(
@@ -1451,7 +1488,7 @@ async def _porazka_wznowienia(
 async def _przyjmij_decyzje(
     run_id: str, step_id: str, decyzja: str, powod: str | None, dom: Path, root: Path | None,
     emit: Emit,
-) -> tuple[str, Przygotowany, dict[str, StanKroku], dict[str, int], list[str]] | None:
+) -> tuple[str, Przygotowany, dict[str, StanKroku], dict[str, int], list[str], str | None] | None:
     """Pod blokadą runu: odczyt checkpointu, decyzja i zapis checkpointu bez `waiting_on`.
 
     `None` gdy polecenie ignorowane albo run odrzucony (zdarzenia juz poszly); inaczej
@@ -1464,6 +1501,10 @@ async def _przyjmij_decyzje(
         return None
     if decyzja == "reject":
         await _zapis_do_konca(katalog, replace(cp, waiting_on=None))
+        if cp.naruszenie_readonly is not None:
+            await emit(_zdarzenie(
+                run_id, "step_failed", KROK_WALIDACJI, "",
+                TEKST_NARUSZENIA.format(cp.naruszenie_readonly), bez_agenta=True))
         await emit(_zdarzenie(
             run_id, "run_finished", step_id, "", powod or "",
             cost_usd=None, cost_source="unavailable"))
@@ -1477,8 +1518,10 @@ async def _przyjmij_decyzje(
     for id_kroku in przerwane:
         stany[id_kroku] = StanKroku.NIEUDANY
     await asyncio.to_thread(_zapisz_decyzje, p, run_id, step_id, decyzja, powod)
-    await _zapis_do_konca(katalog, _checkpoint(run_id, cp.workflow, p, stany, startowane, None))
-    return cp.workflow, p, stany, startowane, przerwane
+    await _zapis_do_konca(katalog, _checkpoint(
+        run_id, cp.workflow, p, stany, startowane, None,
+        naruszenie_readonly=cp.naruszenie_readonly))
+    return cp.workflow, p, stany, startowane, przerwane, cp.naruszenie_readonly
 
 
 async def wznow_run(
@@ -1506,7 +1549,7 @@ async def wznow_run(
         return
     if start is None:
         return
-    nazwa, p, stany, startowane, przerwane = start
+    nazwa, p, stany, startowane, przerwane, naruszenie_readonly = start
     krok_po_id = {k.id: k for k in p.workflow.kroki}
     # wiersze bramki otwarte przez `step_waiting` (numer proby sprzed startu kroku po decyzji)
     try:
@@ -1530,7 +1573,7 @@ async def wznow_run(
     try:
         await _wykonaj_plan(
             run_id, nazwa, p, stany, startowane, frozenset({step_id}), profil, uruchom_agenta,
-            emit)
+            emit, naruszenie_readonly=naruszenie_readonly)
     except BLEDY_GRANICY as e:
         await _porazka_wznowienia(
             emit, run_id, step_id, _tekst_bledu(e), agenci_bramki, proba_bramki)

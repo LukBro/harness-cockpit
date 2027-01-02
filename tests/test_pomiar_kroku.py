@@ -2155,7 +2155,8 @@ async def test_nieczytelny_plik_recenzenta_przy_sprawdzeniu_readonly_niesie_kod_
 
     assert wynik == WynikKroku(
         status="nieudany",
-        powod=f"nie można sprawdzić niezmiennika reviewer_readonly: {przyczyna.value}", kod_wyjscia=0,
+        powod=f"nie można sprawdzić niezmiennika reviewer_readonly: PermissionError: {przyczyna.value}",
+        kod_wyjscia=0,
         pomiar=POMIAR_PELNY)
 
 

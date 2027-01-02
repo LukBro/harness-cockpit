@@ -48,6 +48,7 @@ class Checkpoint:
     kroki: dict[str, StanKrokuCheckpointu]
     waiting_on: Oczekiwanie | None
     preset: str = Preset.standardowy.value    # brak klucza w starym pliku = standardowy (HAR-248)
+    naruszenie_readonly: str | None = None   # id kroku, ktory zlamal reviewer_readonly
 
 
 def zapisz_checkpoint(katalog_runu: Path, cp: Checkpoint) -> Path:
@@ -124,6 +125,9 @@ def wczytaj_checkpoint(katalog_runu: Path) -> Checkpoint:
     preset = dane.get("preset", Preset.standardowy.value)
     if preset not in list(Preset):
         raise BladCheckpointu(f"checkpoint: nieznany preset {preset!r}")
+    naruszenie = dane.get("naruszenie_readonly")
+    if naruszenie is not None:
+        naruszenie = _napis(naruszenie, "naruszenie_readonly")
     return Checkpoint(
         run_id=_napis(dane.get("run_id"), "run_id"),
         repozytorium=_napis(dane.get("repozytorium"), "repozytorium"),
@@ -133,4 +137,5 @@ def wczytaj_checkpoint(katalog_runu: Path) -> Checkpoint:
         kroki={i: _krok(i, w) for i, w in kroki.items()},
         waiting_on=_oczekiwanie(dane["waiting_on"]),
         preset=preset,
+        naruszenie_readonly=naruszenie,
     )

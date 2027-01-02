@@ -27,7 +27,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -47,6 +47,7 @@ from cockpit.services.walidacja import (
 from cockpit.services.kroki_systemowe import PLIK_LINII
 from runner.agent import SpecKroku, etykieta_pliku, podkatalog_wariantu
 from runner.atrapy_bramek import Sygnal
+from runner.bufor import BladBufora
 from runner.hooks import _MAKS_ID_AGENTA
 from runner.kotwice import KODOWANIE, PLIK_NOTATKI, sprawdz_kotwice, wczytaj_zmienione_linie, wyciagnij_kotwice
 from runner.straznik import (
@@ -152,6 +153,9 @@ class WynikKroku:
     sygnaly: tuple[Sygnal, ...] = ()
     # czas wariantu mierzony przez silnik (HAR-248); None dla kroku z jednym agentem
     czas_ms: int | None = None
+    # niezmiennik silnika: takiej porazki spelniony `consensus` nie moze zdjac z runu (HAR-320)
+    # poza porownaniem: znacznik dla silnika, nie tresc wyniku
+    naruszenie_readonly: bool = field(default=False, compare=False)
 
 
 @dataclass
@@ -604,6 +608,9 @@ async def wykonaj_krok(
     Rola bez zapisu z artefaktem w `wyjscia` oddaje go jako wynik agenta (stdout);
     runner zapisuje go w `katalog_runu/<step_id>/`, poza repozytorium (HAR-160).
 
+    Tylko-odczyt jest sprawdzany po kazdym zakonczeniu uruchomionego procesu: wczesniejsza
+    porazka zachowuje swoj powod, ale tez niesie `naruszenie_readonly` (HAR-320).
+
     Z `prompt` dziala tryb agenta (stream-json, pomiar kroku): kolejnosc oceny to linia
     niezrozumiala, wyczerpany budzet, kod wyjscia, brak `result`, blad zgloszony przez
     agenta, artefakty. Bez `prompt` wyjscie jest surowe i pomiar pusty.
@@ -627,7 +634,7 @@ async def wykonaj_krok(
     if tylko_odczyt:
         try:
             przed, od_zapisu = await asyncio.to_thread(_migawka_przed, katalog)
-        except OSError as blad:
+        except (OSError, UnicodeError) as blad:
             return _porazka(f"nie można wykonać migawki katalogu: {blad}", None)
 
     odczyt, zapis = os.pipe()
@@ -665,93 +672,125 @@ async def wykonaj_krok(
 
     wynik_agenta = bytearray() if artefakt_z_wyniku and not tryb_agenta else None
     stan = _StanStrumienia()
+    kod: int | None = None
+    wyjatek: Exception | None = None
+    blad_startu: str | None = None
     try:
-        blad_startu = await _status_startu(plik_statusu)
-        if blad_startu is not None:
-            return _porazka(f"nie można uruchomić polecenia: {blad_startu}", None)
-        if tryb_agenta:
-            await _czytaj_wyjscie_agenta(proc, spec, emit, stan)
-        else:
-            await _emituj_wyjscie(proc, spec, emit, wynik_agenta, LIMIT_ARTEFAKTU)
-        kod = await proc.wait()
-    finally:
-        await _czekaj_na_straznika(proc)
+        try:
+            blad_startu = await _status_startu(plik_statusu)
+            if blad_startu is None:
+                if tryb_agenta:
+                    await _czytaj_wyjscie_agenta(proc, spec, emit, stan)
+                else:
+                    await _emituj_wyjscie(proc, spec, emit, wynik_agenta, LIMIT_ARTEFAKTU)
+                kod = await proc.wait()
+        finally:
+            await _czekaj_na_straznika(proc)
+    except BladBufora:
+        raise
+    except Exception as blad:
+        wyjatek = blad      # rzucony dalej po sprawdzeniu tylko-odczytu
 
     pomiar = _pomiar_z_wyniku(stan.wynik)     # dla trybu surowego stan jest pusty
     if stan.wynik is not None:      # bez `result` model i narzedzia sa niezmierzone
         pomiar = replace(pomiar, model=stan.model, tool_calls=stan.narzedzia)
-    podtyp = stan.wynik.get("subtype") if stan.wynik is not None else None
-    if stan.blad_linii is not None:
-        return _porazka(stan.blad_linii, kod, pomiar)
-    if isinstance(podtyp, str) and podtyp in PODTYPY_BUDZETU:
-        return _porazka(f"budżet kroku wyczerpany ({podtyp})", kod, pomiar)
-
-    if kod != 0:
-        return _porazka(f"kod wyjścia {kod}", kod, pomiar)
-
-    if tryb_agenta:
-        if stan.wynik is None:
-            return _porazka(str(Naruszenie(
-                Niezmiennik.evidence_required, "brak zdarzenia result w wyjściu agenta"
-            )), kod)
-        if stan.wynik.get("is_error") is True or podtyp != "success":
-            return _porazka(f"agent zakończył się błędem: {podtyp}", kod, pomiar)
-        if artefakt_z_wyniku:
-            nazwa = spec.wyjscia[0]
-            tresc = stan.wynik.get("result")
-            tresc = tresc if isinstance(tresc, str) else ""
-            dane = tresc.encode(errors="replace")
-            if len(dane) > LIMIT_ARTEFAKTU:
-                return _porazka(f"wynik agenta przekracza {LIMIT_ARTEFAKTU} bajtów", kod, pomiar)
-            if not tresc.strip():
-                return _porazka(str(Naruszenie(
-                    Niezmiennik.evidence_required, f"pusty wynik agenta, brak artefaktu {nazwa}"
-                )), kod, pomiar)
-            try:
-                await asyncio.to_thread(_zapisz_atomowo, katalog_dowodu / nazwa, dane)
-            except OSError as blad:
-                return _porazka(f"nie można zapisać artefaktu {nazwa}: {blad}", kod, pomiar)
-
-    if wynik_agenta is not None:
-        nazwa = spec.wyjscia[0]
-        if len(wynik_agenta) > LIMIT_ARTEFAKTU:
-            return _porazka(f"wynik agenta przekracza {LIMIT_ARTEFAKTU} bajtów", kod)
-        tekst = wynik_agenta.decode(errors="replace")
-        if not tekst.strip():
-            return _porazka(str(Naruszenie(
-                Niezmiennik.evidence_required, f"pusty wynik agenta, brak artefaktu {nazwa}"
-            )), kod)
-        try:
-            await asyncio.to_thread(
-                _zapisz_atomowo, katalog_dowodu / nazwa, tekst.encode()
-            )
-        except OSError as blad:
-            return _porazka(f"nie można zapisać artefaktu {nazwa}: {blad}", kod)
-
-    for nazwa in spec.wyjscia:
-        # os.path.isfile zwraca False przy dowolnym OSError; Path.is_file przed
-        # Pythonem 3.14 przepuszcza np. EACCES. Niedostepny artefakt = brak dowodu.
-        if not os.path.isfile(katalog_dowodu / nazwa):
-            return _porazka(f"brak artefaktu {nazwa}", kod, pomiar)
-        try:
-            naruszenie = dowod_z_pliku(katalog_dowodu / nazwa)
-        except OSError as blad:
-            return _porazka(f"nie można odczytać artefaktu {nazwa}: {blad}", kod, pomiar)
-        if naruszenie is not None:
-            return _porazka(str(naruszenie), kod, pomiar)
-
+    # od razu po strazniku (agent juz nie pisze) i przed wyjsciami nizej: recenzent, ktory
+    # zapisal plik i padl, tez musi byc oznaczony
+    powod_readonly = None
     if przed is not None:
         try:
             naruszenie = await asyncio.to_thread(
                 sprawdz_tylko_odczyt, przed, katalog, WYJATKI_MIGAWKI,
                 _zapisy_silnika(od_zapisu, katalog),
             )
+        # fail-closed: niedokonczone sprawdzenie odmawia niezaleznie od przyczyny;
+        # CancelledError to BaseException, wiec przechodzi dalej
+        except Exception as blad:
+            powod_readonly = (
+                "nie można sprawdzić niezmiennika reviewer_readonly: "
+                f"{type(blad).__name__}: {blad}")
+        else:
+            if naruszenie is not None:
+                powod_readonly = str(naruszenie)
+    if wyjatek is not None and powod_readonly is None:
+        raise wyjatek
+
+    async def ocen_wyjscie() -> WynikKroku | None:
+        """Porazka z wyjscia procesu; None = brak. Znacznik naruszenia naklada wolajacy."""
+        if blad_startu is not None:
+            return _porazka(f"nie można uruchomić polecenia: {blad_startu}", None)
+        podtyp = stan.wynik.get("subtype") if stan.wynik is not None else None
+        if stan.blad_linii is not None:
+            return _porazka(stan.blad_linii, kod, pomiar)
+        if isinstance(podtyp, str) and podtyp in PODTYPY_BUDZETU:
+            return _porazka(f"budżet kroku wyczerpany ({podtyp})", kod, pomiar)
+
+        if kod != 0:
+            return _porazka(f"kod wyjścia {kod}", kod, pomiar)
+
+        if tryb_agenta:
+            if stan.wynik is None:
+                return _porazka(str(Naruszenie(
+                    Niezmiennik.evidence_required, "brak zdarzenia result w wyjściu agenta"
+                )), kod)
+            if stan.wynik.get("is_error") is True or podtyp != "success":
+                return _porazka(f"agent zakończył się błędem: {podtyp}", kod, pomiar)
+            if artefakt_z_wyniku:
+                nazwa = spec.wyjscia[0]
+                tresc = stan.wynik.get("result")
+                tresc = tresc if isinstance(tresc, str) else ""
+                dane = tresc.encode(errors="replace")
+                if len(dane) > LIMIT_ARTEFAKTU:
+                    return _porazka(f"wynik agenta przekracza {LIMIT_ARTEFAKTU} bajtów", kod, pomiar)
+                if not tresc.strip():
+                    return _porazka(str(Naruszenie(
+                        Niezmiennik.evidence_required, f"pusty wynik agenta, brak artefaktu {nazwa}"
+                    )), kod, pomiar)
+                try:
+                    await asyncio.to_thread(_zapisz_atomowo, katalog_dowodu / nazwa, dane)
+                except OSError as blad:
+                    return _porazka(f"nie można zapisać artefaktu {nazwa}: {blad}", kod, pomiar)
+
+        if wynik_agenta is not None:
+            nazwa = spec.wyjscia[0]
+            if len(wynik_agenta) > LIMIT_ARTEFAKTU:
+                return _porazka(f"wynik agenta przekracza {LIMIT_ARTEFAKTU} bajtów", kod)
+            tekst = wynik_agenta.decode(errors="replace")
+            if not tekst.strip():
+                return _porazka(str(Naruszenie(
+                    Niezmiennik.evidence_required, f"pusty wynik agenta, brak artefaktu {nazwa}"
+                )), kod)
+            try:
+                await asyncio.to_thread(
+                    _zapisz_atomowo, katalog_dowodu / nazwa, tekst.encode()
+                )
+            except OSError as blad:
+                return _porazka(f"nie można zapisać artefaktu {nazwa}: {blad}", kod)
+
+        return None
+
+    porazka = None if wyjatek is not None else await ocen_wyjscie()
+    # dowod w ciele `wykonaj_krok`, nie w `ocen_wyjscie` (pilnuje test_warstwy)
+    for nazwa in spec.wyjscia if wyjatek is None and porazka is None else ():
+        # os.path.isfile zwraca False przy dowolnym OSError; Path.is_file przed
+        # Pythonem 3.14 przepuszcza np. EACCES. Niedostepny artefakt = brak dowodu.
+        if not os.path.isfile(katalog_dowodu / nazwa):
+            porazka = _porazka(f"brak artefaktu {nazwa}", kod, pomiar)
+            break
+        try:
+            naruszenie = dowod_z_pliku(katalog_dowodu / nazwa)
         except OSError as blad:
-            return _porazka(
-                f"nie można sprawdzić niezmiennika reviewer_readonly: {blad}", kod, pomiar
-            )
+            porazka = _porazka(f"nie można odczytać artefaktu {nazwa}: {blad}", kod, pomiar)
+            break
         if naruszenie is not None:
-            return _porazka(str(naruszenie), kod, pomiar)
+            porazka = _porazka(str(naruszenie), kod, pomiar)
+            break
+    # jedyne miejsce znacznika: wczesniejsza porazka zachowuje powod, sukces staje sie porazka
+    if powod_readonly is not None:
+        return replace(
+            porazka or _porazka(powod_readonly, kod, pomiar), naruszenie_readonly=True)
+    if porazka is not None:
+        return porazka
 
     wartosc_werdyktu = None
     if werdykt is not None:

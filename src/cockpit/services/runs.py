@@ -340,6 +340,7 @@ async def run_runnera(s: AsyncSession, run_id: str, runner: Runner) -> Run:
 
 # Status runu wylicza kokpit ze stanow krokow i ze zdarzenia `run_finished` (HAR-78);
 # deklaracja runnera nie jest zrodlem prawdy. Zdarzenia kroku same nie koncza runu.
+# Lista `kroki_z_konsensusem` (HAR-320) zdejmuje porazke wariantu tylko z kroku z wierszem `finished`.
 _POLECENIA_RUNU = frozenset({"run_step", "run_workflow"})  # (HAR-80)
 _KONIEC_RUNU = "run_finished"
 # Rodzaje zdarzen zarezerwowane dla decyzji czlowieka; runner ich nie zapisuje
@@ -486,6 +487,7 @@ async def zapisz_zdarzenie(
     tool_calls: int | None = None,
     bez_agenta: bool = False,
     kroki_weryfikujace: Sequence[str] | None = None,
+    kroki_z_konsensusem: Sequence[str] | None = None,
 ) -> tuple[Event, bool]:
     """Zapisuje zdarzenie od runnera; zwraca `(zdarzenie, nowe)`.
 
@@ -511,6 +513,8 @@ async def zapisz_zdarzenie(
         )
     if kroki_weryfikujace and kind != _KONIEC_RUNU:
         raise NiespojneDane("kroki_weryfikujace wolno przeslac tylko w zdarzeniu run_finished")
+    if kroki_z_konsensusem and kind != _KONIEC_RUNU:
+        raise NiespojneDane("kroki_z_konsensusem wolno przeslac tylko w zdarzeniu run_finished")
     if dane and "manifest" in dane and kind != KIND_MANIFESTU:
         raise NiespojneDane("manifest wolno przeslac tylko w zdarzeniu context_manifest")
     if dane and dane.keys() & _POLA_MANIFESTU and kind != KIND_MANIFESTU:
@@ -568,6 +572,7 @@ async def zapisz_zdarzenie(
         await _zastosuj_zdarzenie(
             s, run, ev, status_przed, kind=kind, step_id=step_id, agent_id=agent_id,
             attempt=attempt, zapisany=zapisany, kroki_weryfikujace=kroki_weryfikujace,
+            kroki_z_konsensusem=kroki_z_konsensusem,
             pomiar=dict(
                 cost_usd=cost_usd, cost_source=cost_source, tokens_in=tokens_in,
                 tokens_out=tokens_out, num_turns=num_turns, session_id=session_id, model=model,
@@ -591,6 +596,7 @@ async def _zastosuj_zdarzenie(
     s: AsyncSession, run: Run, ev: Event, status_przed: RunStatus, *,
     kind: str, step_id: str, agent_id: str, attempt: int | None, zapisany: str,
     pomiar: dict, kroki_weryfikujace: Sequence[str] | None,
+    kroki_z_konsensusem: Sequence[str] | None,
 ) -> None:
     """Dodaje zdarzenie do sesji i przelicza krok, status, powod i pokrycie runu (bez commitu)."""
     # bez autoflush: zdarzenie i zmiany krokow ida do bazy w `commit`; zapytania widza
@@ -601,7 +607,9 @@ async def _zastosuj_zdarzenie(
             s, run, kind, step_id, agent_id, attempt, zapisany, **pomiar)
         # wiersze krokow czytamy raz na zakonczenie runu; te same ida do trzech regul (HAR-202)
         wiersze = await kroki_runu(s, run) if kind == _KONIEC_RUNU else []
-        nieudane = await nieudane_kroki(s, run, wiersze) if kind == _KONIEC_RUNU else []
+        nieudane = (
+            await nieudane_kroki(s, run, wiersze, kroki_z_konsensusem)
+            if kind == _KONIEC_RUNU else [])
         # `nastepny_status` czyta `bez_dowodu` tylko przy `run_finished` i braku nieudanych
         bez_dowodu = (
             kind == _KONIEC_RUNU and not nieudane and brak_dowodu_ukonczenia(wiersze)

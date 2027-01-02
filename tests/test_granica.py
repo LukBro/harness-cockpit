@@ -884,6 +884,10 @@ POLA_Z_LIMITEM = [
     pytest.param("verdict", "v" * 200, "v" * 201, id="verdict"),
     pytest.param("kroki_weryfikujace", ["k"] * 1000, ["k"] * 1001, id="kroki_weryfikujace_liczba"),
     pytest.param("kroki_weryfikujace", ["k" * 200], ["k" * 201], id="kroki_weryfikujace_element"),
+    pytest.param(
+        "kroki_z_konsensusem", ["k"] * 1000, ["k"] * 1001, id="kroki_z_konsensusem_liczba"),
+    pytest.param(
+        "kroki_z_konsensusem", ["k" * 200], ["k" * 201], id="kroki_z_konsensusem_element"),
     pytest.param("kotwice", ["a.py:1"] * 1000, ["a.py:1"] * 1001, id="kotwice_liczba"),
     pytest.param("kotwice", ["k" * 1000], ["k" * 1001], id="kotwice_element"),
     pytest.param("artefakty", ["a"] * 100, ["a"] * 101, id="artefakty_liczba"),

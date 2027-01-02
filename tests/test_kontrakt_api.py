@@ -854,6 +854,16 @@ def test_zdarzenie_od_runnera_ma_opcjonalne_pola_dowodowe_z_limitami(schemat):
         100, 1, 255)
 
 
+def test_lista_krokow_z_konsensusem_w_zdarzeniu_runnera_jest_opcjonalna_i_ma_limity(schemat):
+    zdarzenie = schemat["components"]["schemas"]["EventIn"]
+    assert "kroki_z_konsensusem" in zdarzenie["properties"]
+    assert "kroki_z_konsensusem" not in zdarzenie.get("required", [])
+    kroki = next(w for w in zdarzenie["properties"]["kroki_z_konsensusem"]["anyOf"]
+                 if w.get("type") == "array")
+    assert (kroki["maxItems"], kroki["items"]["minLength"], kroki["items"]["maxLength"]) == (
+        1000, 1, 200)
+
+
 def test_sciezka_zapisu_na_wejsciu_runnera_jest_opcjonalna_i_ma_od_1_do_500_znakow(schemat):
     zdarzenie = schemat["components"]["schemas"]["EventIn"]
     assert "sciezka" in zdarzenie["properties"]
