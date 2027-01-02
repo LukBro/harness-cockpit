@@ -1398,3 +1398,212 @@ async def test_awaria_zapisu_zdarzen_przerywa_krok_takze_gdy_recenzent_zapisal_p
             tmp_path, skrypt(ZAPISUJE_PLIK + "; print('linia', flush=True)"), emit=emit)
 
     assert (tmp_path / "repo" / "zapis.txt").is_file()
+
+
+# --- HAR-320 rework 3: ponowienie innego kroku nie zmywa zapisu recenzenta ------------------------
+
+
+@dataclass
+class AtrapaPetli(AtrapaZWerdyktami):
+    """Recenzent "R" zapisuje plik tylko w drugiej probie, s1 i s2 koncza sie bledem tylko
+    w pierwszej. `bramy[(krok, proba)]` wstrzymuje agenta PRZED jego migawka i procesem, az `emit`
+    zobaczy zdarzenie wskazane w `zwalnia`."""
+
+    zwalnia: dict = field(default_factory=dict)          # (kind, step_id) -> klucze bram
+    bramy: dict = field(default_factory=dict)            # (step_id, proba) -> asyncio.Event
+    zdarzenia: list = field(default_factory=list)
+
+    def proba(self, krok: str) -> int:
+        return sum(1 for k, _, _ in self.wywolania if k == krok)
+
+    async def emit(self, zdarzenie: dict) -> None:
+        self.zdarzenia.append(zdarzenie)
+        for klucz in self.zwalnia.get((zdarzenie["kind"], zdarzenie["step_id"]), ()):
+            self.bramy[klucz].set()
+
+    async def __call__(self, spec, *argumenty, **opcje):
+        proba = self.proba(spec.step_id) + 1
+        brama = self.bramy.get((spec.step_id, proba))
+        if brama is not None:
+            await asyncio.wait_for(brama.wait(), LIMIT_S / 2)
+        self.kody = {spec.agent_id: int(spec.step_id in ("s1", "s2") and proba == 1)}
+        self.pisze = {"R": ZAPIS_A3} if (spec.step_id, proba) == ("R", 2) else {}
+        return await super().__call__(spec, *argumenty, **opcje)
+
+
+def petla(atrapa=AtrapaPetli, *, bramy=(), zwalnia=None, **opcje):
+    return atrapa(
+        {}, bramy={klucz: asyncio.Event() for klucz in bramy}, zwalnia=zwalnia or {}, **opcje)
+
+
+PONOW_PISANIE = ", on_fail: {retry: pisanie, max: 1}"
+
+
+def swiat_petli(tmp_path, *, bramka: bool = False):
+    """pisanie -> R (reviewer) -> s1 i s2; z `bramka` dochodzi pisanie -> g, ktory czeka na
+    czlowieka i nie zalezy od R (potomka nieudanego R silnik pomija, wiec po wznowieniu
+    nie ruszylby)."""
+    kroki = [K("pisanie"), K("R", ("pisanie",)), K("s1", ("R",), extra=PONOW_PISANIE),
+             K("s2", ("R",), extra=PONOW_PISANIE)]
+    if bramka:
+        kroki.append(K("g", ("pisanie",), extra=", approval: true"))
+    opcje = {k.id: {"produces": [f"{k.id}.md"]} for k in kroki}
+    opcje["R"] = {"role": "reviewer", "produces": ["recenzja.md"]}
+    return swiat(tmp_path, kroki, opcje_skilli=opcje)
+
+
+async def uruchom_petle(s, agent, baza) -> list[dict]:
+    await uruchom(
+        s, agent, polecenie={**s.polecenie, "run_id": baza.run_id}, emit=agent.emit, limit=LIMIT_S)
+    return list(agent.zdarzenia)
+
+
+def porazki(zdarzenia: list[dict], krok: str) -> list[str]:
+    return [z["text"] for z in zdarzenia if z["kind"] == "step_failed" and z["step_id"] == krok]
+
+
+def naruszenie_widoczne(s, baza, zdarzenia: list[dict]) -> None:
+    """Warunek wstepny: recenzent naprawde zapisal plik i zostal za to oblany."""
+    assert (s.root / baza.run_id / "worktree" / ZAPIS_A3).is_file()
+    assert "reviewer_readonly" in porazki(zdarzenia, "R")[0]
+
+
+async def test_ponowienie_wywolane_innym_krokiem_nie_zmywa_zapisu_recenzenta(tmp_path, baza):
+    s = swiat_petli(tmp_path)
+    # s2 z pierwszej proby biegnie przez caly czas i pada dopiero po porazce recenzenta
+    agent = petla(bramy=[("s2", 1)], zwalnia={("step_failed", "R"): [("s2", 1)]})
+
+    zdarzenia = await uruchom_petle(s, agent, baza)
+    await wyslij_do_kokpitu(baza, zdarzenia)
+
+    naruszenie_widoczne(s, baza, zdarzenia)
+    assert porazki(zdarzenia, "s2")
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert [z["attempt"] for z in zdarzenia
+            if z["kind"] == "step_started" and z["step_id"] == "R"] == [1, 2]
+    assert zdarzenia[-1]["kind"] == "run_finished"
+
+
+# recenzent: zapisuje plik, daje o tym znac linia wyjscia i czeka (z limitem) na zwolnienie
+KOD_RECENZENTA_W_TOKU = r"""
+import json, sys, time
+from pathlib import Path
+
+Path(sys.argv[1]).write_text("zapis R\n")
+
+def linia(zdarzenie):
+    print(json.dumps(zdarzenie), flush=True)
+
+linia({"type": "assistant", "message": {"content": [{"type": "text", "text": "zapisane"}]}})
+koniec = time.monotonic() + float(sys.argv[3])
+while not Path(sys.argv[2]).exists() and time.monotonic() < koniec:
+    time.sleep(0.02)
+linia({"type": "result", "subtype": "success", "is_error": False, "result": "recenzja"})
+"""
+
+
+@dataclass
+class AtrapaNakladajacychSieProb(AtrapaPetli):
+    """Druga proba recenzenta zapisuje plik i trwa, az ruszy trzecia; trzecia czeka na jej
+    porazke. Gdy silnik trzeciej nie uruchomi, druga konczy sie po limicie."""
+
+    sygnal: Path | None = None
+
+    async def emit(self, zdarzenie: dict) -> None:
+        await super().emit(zdarzenie)
+        if (zdarzenie["kind"], zdarzenie["step_id"]) == ("output", "R") and self.proba("R") == 2:
+            self.bramy[("s2", 1)].set()
+
+    async def __call__(self, spec, polecenie, katalog, emit, *, katalog_runu=None, **opcje):
+        proba = self.proba(spec.step_id) + 1
+        if (spec.step_id, proba) == ("R", 2):
+            self.wywolania.append((spec.step_id, spec.agent_id, list(spec.wejscia)))
+            argv = [sys.executable, "-I", "-c", KOD_RECENZENTA_W_TOKU, ZAPIS_A3,
+                    str(self.sygnal), "10"]
+            return await wykonaj_krok(
+                spec, argv, katalog, emit, katalog_runu=katalog_runu, **opcje)
+        if (spec.step_id, proba) == ("R", 3):
+            self.sygnal.touch()
+        return await super().__call__(
+            spec, polecenie, katalog, emit, katalog_runu=katalog_runu, **opcje)
+
+
+def petla_nakladajacych_sie_prob(tmp_path):
+    """s1 cofa recenzenta do drugiej proby; s2 pada, gdy ta juz zapisala plik i jeszcze biegnie.
+    Zdarzenie porazki drugiej proby niesie numer ostatniego startu (3), wiec brama nie patrzy
+    na `attempt`."""
+    return petla(
+        AtrapaNakladajacychSieProb, bramy=[("s2", 1), ("R", 3)],
+        zwalnia={("step_failed", "R"): [("R", 3)]}, sygnal=tmp_path / "ruszyla_trzecia_proba")
+
+
+async def test_zapis_recenzenta_cofnietego_w_trakcie_pracy_nie_jest_zmywany_kolejna_proba(
+    tmp_path, baza,
+):
+    s = swiat_petli(tmp_path)
+    agent = petla_nakladajacych_sie_prob(tmp_path)
+
+    zdarzenia = await uruchom_petle(s, agent, baza)
+    await wyslij_do_kokpitu(baza, zdarzenia)
+
+    naruszenie_widoczne(s, baza, zdarzenia)
+    assert porazki(zdarzenia, "s2")
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert zdarzenia[-1]["kind"] == "run_finished"
+
+
+async def test_zapis_recenzenta_sprzed_bramki_oblewa_run_takze_po_wznowieniu_z_checkpointu(
+    tmp_path, baza,
+):
+    s = swiat_petli(tmp_path, bramka=True)
+    agent = petla_nakladajacych_sie_prob(tmp_path)
+    przed = await uruchom_petle(s, agent, baza)
+    naruszenie_widoczne(s, baza, przed)
+    assert (przed[-1]["kind"], przed[-1]["step_id"]) == ("step_waiting", "g")
+    checkpoint = json.loads((s.root / baza.run_id / "checkpoint.json").read_text())
+
+    po = await wznow(s, agent, baza.run_id, "g")
+    await wyslij_do_kokpitu(baza, przed + po)
+
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert po[-1]["kind"] == "run_finished"
+    # znacznik przezywa zatrzymanie na bramce na dysku, nie tylko w pamieci silnika
+    assert checkpoint.get("naruszenie_readonly") == "R"
+
+
+async def test_odrzucenie_bramki_po_zapisie_recenzenta_mowi_o_naruszeniu_przed_koncem_runu(
+    tmp_path, baza,
+):
+    s = swiat_petli(tmp_path, bramka=True)
+    agent = petla_nakladajacych_sie_prob(tmp_path)
+    przed = await uruchom_petle(s, agent, baza)
+    naruszenie_widoczne(s, baza, przed)
+    assert (przed[-1]["kind"], przed[-1]["step_id"]) == ("step_waiting", "g")
+
+    po = await wznow(s, agent, baza.run_id, "g", "reject")
+    await wyslij_do_kokpitu(baza, przed + po)
+
+    assert rodzaje(po) == ["step_failed", "run_finished"]
+    assert "reviewer_readonly" in po[0]["text"]
+    assert await status_runu(baza.run_id) == RunStatus.failed
+
+
+def checkpoint_na_dysku(tmp_path: Path, **pola) -> Path:
+    (tmp_path / "checkpoint.json").write_text(json.dumps({
+        "run_id": "r", "repozytorium": "repo", "workflow": "w", "base_commit": "abc",
+        "worktree": "wt", "kroki": {}, "waiting_on": None, **pola}))
+    return tmp_path
+
+
+def test_checkpoint_sprzed_znacznika_naruszenia_wczytuje_sie_bez_naruszenia(tmp_path):
+    from runner.checkpoint import wczytaj_checkpoint
+
+    assert wczytaj_checkpoint(checkpoint_na_dysku(tmp_path)).naruszenie_readonly is None
+
+
+@pytest.mark.parametrize("wartosc", [1, True, ["R"], {"R": 1}])
+def test_checkpoint_ze_znacznikiem_naruszenia_innym_niz_id_kroku_jest_odrzucony(tmp_path, wartosc):
+    from runner.checkpoint import BladCheckpointu, wczytaj_checkpoint
+
+    with pytest.raises(BladCheckpointu, match="naruszenie_readonly"):
+        wczytaj_checkpoint(checkpoint_na_dysku(tmp_path, naruszenie_readonly=wartosc))

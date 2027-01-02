@@ -728,6 +728,7 @@ def test_checkpoint_na_dysku_ma_dokladnie_klucze_z_kontraktu(tmp_path):
         "kroki": {"a": {"stan": "oczekuje", "proby": 0}, "c": {"stan": "zakonczony", "proby": 1}},
         "waiting_on": {"step_id": "a", "od": "2026-01-01T10:00:00+00:00"},
         "preset": "standardowy",
+        "naruszenie_readonly": None,
     }
 
 
