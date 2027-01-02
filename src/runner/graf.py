@@ -12,7 +12,7 @@ from enum import StrEnum
 
 from cockpit.services.skills import Rejestr
 from cockpit.services.workflow import Workflow
-from cockpit.services.workflow_walidacja import kaskada_pominiec
+from cockpit.services.workflow_walidacja import kaskada_pominiec, producenci_wejsc
 
 
 class StanKroku(StrEnum):
@@ -96,11 +96,16 @@ def nastepne(
 
     zatwierdzenia = {krok.id for krok in workflow.kroki if krok.approval}
     zamkniete = (StanKroku.ZAKONCZONY, StanKroku.POMINIETY)
+    producenci = producenci_wejsc(workflow, rejestr)
+    trwa = (StanKroku.OCZEKUJE, StanKroku.W_TOKU)
 
     def gotowy(id_kroku: str) -> bool:
         """`needs` zakonczone albo pominiete. Przez krok pominiety presetem patrzymy dalej na jego
         `needs`; za krokiem pominietym z innego powodu czekamy tylko na niezamkniete zatwierdzenia
-        wsrod jego przodkow (approval_required)."""
+        wsrod jego przodkow (approval_required). Zawsze czekamy na producentow wejsc kroku, takze
+        dalszych: inaczej czytalby plik, ktorego autor jeszcze nie zapisal (HAR-328)."""
+        if any(lokalne[p] in trwa for lista in producenci[id_kroku].values() for p in lista):
+            return False
         stos, widziane = list(needs[id_kroku]), set()
         while stos:
             n = stos.pop()
