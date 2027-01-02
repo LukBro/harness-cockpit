@@ -17,7 +17,9 @@ Nazwy testow w jezyku dziedziny, nie technologii (CLAUDE.md).
 # ruff: noqa: F811  (fixture `baza` uzywana jako argument testow)
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import shutil
 import sys
 from dataclasses import dataclass, field, replace
@@ -28,10 +30,13 @@ from sqlalchemy import select
 
 from cockpit.db import session as db_session
 from cockpit.db.models import Run, RunStatus
-from cockpit.services.invariants import profil_roli
+from cockpit.services import walidacja
+from cockpit.services.invariants import Rola, profil_roli
+from runner.bufor import BladBufora
 from runner.krok import wykonaj_krok
 from test_fanout import baza, wyslij_do_kokpitu, wznow
 from test_silnik_runu import K, _git, rodzaje, swiat, uruchom
+from test_wykonanie_kroku import spec as spec_kroku
 
 LIMIT_S = 60
 
@@ -497,7 +502,7 @@ def test_opis_zdanego_rozstrzygniecia_to_same_wiersze_wariantow_z_remisem_na_kon
 # Atrapa wariantu: artefakt ma w pierwszej linii werdykt zadany per agent_id, w trzeciej agent_id
 # (po tresci widac, czyj plik trafil do wyniku kroku). Tresc `bajty` zapisuje surowe bajty.
 KOD_WARIANTU = r"""
-import json, sys
+import json, os, sys
 from pathlib import Path
 
 p = json.loads(sys.argv[1])
@@ -509,11 +514,16 @@ for sciezka in p["zapisz"]:
     else:
         nazwa = Path(sciezka).name + "\n" if p["z_nazwa"] else ""
         Path(sciezka).write_text(p["werdykt"] + "\n\n" + agent + "\n" + nazwa)
-tekst = "wariant " + agent
+if p["pisze"]:
+    Path(p["pisze"]).write_text("zapis " + agent + "\n")
+if p["dowiazuje"]:
+    os.symlink(b"\xff", p["dowiazuje"])
+tekst = p["tekst"] or "wariant " + agent
 print(json.dumps({"type": "assistant", "message": {
     "content": [{"type": "text", "text": tekst}]}}), flush=True)
-print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
-                  "result": tekst}), flush=True)
+if not p["bez_result"]:
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                      "result": tekst}), flush=True)
 sys.exit(p["kod"])
 """
 
@@ -525,6 +535,10 @@ class AtrapaZWerdyktami:
     bajty: dict[str, list[int]] = field(default_factory=dict)  # per agent_id: surowa tresc artefaktu
     wywolania: list = field(default_factory=list)             # (step_id, agent_id, wejscia)
     z_nazwa: bool = False                                     # tresc kazdego pliku konczy sie jego nazwa
+    teksty: dict[str, str] = field(default_factory=dict)      # per agent_id: `result` agenta
+    pisze: dict[str, str] = field(default_factory=dict)       # per agent_id: plik zapisany w worktree
+    bez_result: set[str] = field(default_factory=set)         # agent_id bez zdarzenia `result`
+    dowiazuje: dict[str, str] = field(default_factory=dict)   # per agent_id: dowiazanie spoza UTF-8
 
     async def __call__(
         self, spec, polecenie, katalog, emit, *, katalog_runu=None, prompt=None, **dodatkowe
@@ -536,6 +550,10 @@ class AtrapaZWerdyktami:
             "kod": self.kody.get(spec.agent_id, 0),
             "bajty": self.bajty.get(spec.agent_id, []),
             "z_nazwa": self.z_nazwa,
+            "tekst": self.teksty.get(spec.agent_id, ""),
+            "pisze": self.pisze.get(spec.agent_id, ""),
+            "bez_result": spec.agent_id in self.bez_result,
+            "dowiazuje": self.dowiazuje.get(spec.agent_id, ""),
             "zapisz": list(spec.wyjscia) if profil_roli(spec.rola).zapis else [],
         }
         argv = [sys.executable, "-I", "-c", KOD_WARIANTU, json.dumps(opis)]
@@ -1072,3 +1090,263 @@ def test_pusty_werdykt_z_kontraktu_to_brak_glosu_mimo_zgodnych_pierwszych_linii(
 
     assert wynik.zdany is False
     assert "a1: brak werdyktu" in wynik.opis
+
+
+# --- HAR-320 rework: reviewer_readonly oblewa run takze przy spelnionym konsensusie ---------------
+
+
+@dataclass
+class AtrapaRecenzentow(AtrapaZWerdyktami):
+    """a3 rusza dopiero, gdy `wykonaj_krok` a1 i a2 wrocil, czyli po sprawdzeniu ich migawek."""
+
+    wyniki: dict = field(default_factory=dict)                 # agent_id -> WynikKroku
+    a1_i_a2_skonczone: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def __call__(self, spec, *argumenty, **opcje):
+        if spec.agent_id == "a3":
+            await asyncio.wait_for(self.a1_i_a2_skonczone.wait(), LIMIT_S / 2)
+        wynik = await super().__call__(spec, *argumenty, **opcje)
+        self.wyniki[spec.agent_id] = wynik
+        if {"a1", "a2"} <= self.wyniki.keys():
+            self.a1_i_a2_skonczone.set()
+        return wynik
+
+
+ZAPIS_A3 = "zapis_recenzenta.txt"
+
+
+def swiat_recenzentow(tmp_path, **opcje):
+    s = swiat_konsensusu(tmp_path, rola="reviewer")
+    dodaj_werdykt(s, "analiza", Z_ODMOWA)
+    agent = AtrapaRecenzentow({}, teksty={a: APPROVE for a in ("a1", "a2", "a3")}, **opcje)
+    return s, agent
+
+
+def statusy_wariantow(agent) -> dict[str, str]:
+    return {a: w.status for a, w in agent.wyniki.items()}
+
+
+A1_A2_ZDANE_A3_NIE = {"a1": "zakonczony", "a2": "zakonczony", "a3": "nieudany"}
+
+
+async def test_recenzent_ktory_zapisal_plik_oblewa_run_mimo_spelnionego_konsensusu(tmp_path, baza):
+    s, agent = swiat_recenzentow(tmp_path, pisze={"a3": ZAPIS_A3})
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert statusy_wariantow(agent) == A1_A2_ZDANE_A3_NIE
+    assert "reviewer_readonly" in agent.wyniki["a3"].powod
+    assert (s.root / baza.run_id / "worktree" / ZAPIS_A3).is_file()
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert "kroki_z_konsensusem" not in zdarzenia[-1]
+
+
+async def test_recenzent_ktory_zapisal_plik_i_zakonczyl_sie_bledem_oblewa_run(tmp_path, baza):
+    s, agent = swiat_recenzentow(tmp_path, pisze={"a3": ZAPIS_A3}, kody={"a3": 1})
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert statusy_wariantow(agent) == A1_A2_ZDANE_A3_NIE
+    assert (s.root / baza.run_id / "worktree" / ZAPIS_A3).is_file()
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert "kroki_z_konsensusem" not in zdarzenia[-1]
+
+
+async def test_recenzent_ktorego_zapisow_nie_da_sie_sprawdzic_oblewa_run(
+    tmp_path, baza, monkeypatch,
+):
+    s, agent = swiat_recenzentow(tmp_path)
+    prawdziwa = walidacja.migawka
+
+    def migawka_po(*argumenty, **opcje):
+        # `runner.krok` ma wlasna referencje do migawki "przed"; ta sluzy tylko sprawdzeniu "po"
+        if agent.a1_i_a2_skonczone.is_set():
+            raise OSError("dysk niedostepny")
+        return prawdziwa(*argumenty, **opcje)
+
+    monkeypatch.setattr(walidacja, "migawka", migawka_po)
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert statusy_wariantow(agent) == A1_A2_ZDANE_A3_NIE
+    assert "nie można sprawdzić niezmiennika reviewer_readonly" in agent.wyniki["a3"].powod
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert "kroki_z_konsensusem" not in zdarzenia[-1]
+
+
+async def test_recenzent_ktorego_sprawdzenie_zapisow_urwal_brak_pamieci_oblewa_run(
+    tmp_path, baza, monkeypatch,
+):
+    s, agent = swiat_recenzentow(tmp_path)
+    prawdziwa = walidacja.migawka
+
+    def migawka_po(*argumenty, **opcje):
+        # jak wyzej: tylko sprawdzenie "po" wariantu a3
+        if agent.a1_i_a2_skonczone.is_set():
+            raise MemoryError
+        return prawdziwa(*argumenty, **opcje)
+
+    monkeypatch.setattr(walidacja, "migawka", migawka_po)
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    # najpierw skutek w danych: wyjatek uciekajacy z kroku nie zostawia `agent.wyniki["a3"]`
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert "kroki_z_konsensusem" not in zdarzenia[-1]
+    assert statusy_wariantow(agent) == A1_A2_ZDANE_A3_NIE
+    assert "nie można sprawdzić niezmiennika reviewer_readonly" in agent.wyniki["a3"].powod
+
+
+@dataclass
+class AtrapaNiezgodnaWDrugiejProbie(AtrapaZWerdyktami):
+    async def __call__(self, spec, *argumenty, **opcje):
+        if any((k, a) == (spec.step_id, spec.agent_id) for k, a, _ in self.wywolania):
+            self.werdykty = {"a1": APPROVE, "a2": REJECT, "a3": REJECT}
+        return await super().__call__(spec, *argumenty, **opcje)
+
+
+async def test_konsensus_cofniety_przez_ponowienie_i_niespelniony_w_drugiej_probie_oblewa_run(
+    tmp_path, baza,
+):
+    s = swiat(
+        tmp_path,
+        [K("analiza", extra=", fanout: 3, consensus: 2"),
+         K("scal", ("analiza",), extra=", on_fail: {retry: analiza, max: 1}")],
+        opcje_skilli={"analiza": {"produces": ["plan.md"]}, "scal": {"produces": ["scal.md"]}})
+    dodaj_werdykt(s, "analiza", Z_ODMOWA)
+    agent = AtrapaNiezgodnaWDrugiejProbie(
+        {"a1": APPROVE, "a2": APPROVE, "a3": APPROVE}, kody={"scal": 1})
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert {(z["kind"], z["attempt"]) for z in zdarzenia
+            if z["step_id"] == "analiza" and z["kind"] in ("step_finished", "step_failed")
+            } >= {("step_finished", 1), ("step_failed", 2)}
+    assert zdarzenia[-1]["kind"] == "run_finished"
+    assert "kroki_z_konsensusem" not in zdarzenia[-1]
+    assert await status_runu(baza.run_id) == RunStatus.failed
+
+
+async def test_recenzent_ktory_zapisal_plik_i_nie_oddal_wyniku_oblewa_run(tmp_path, baza):
+    s, agent = swiat_recenzentow(tmp_path, pisze={"a3": ZAPIS_A3}, bez_result={"a3"})
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert statusy_wariantow(agent) == A1_A2_ZDANE_A3_NIE
+    assert "brak zdarzenia result" in agent.wyniki["a3"].powod
+    assert (s.root / baza.run_id / "worktree" / ZAPIS_A3).is_file()
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert "kroki_z_konsensusem" not in zdarzenia[-1]
+
+
+@dataclass
+class AtrapaZZerwanymOdczytemA3(AtrapaRecenzentow):
+    """Odbior pierwszej linii wyjscia a3 rzuca; agent zapisal plik przed jej wypisaniem."""
+
+    zerwane: list[str] = field(default_factory=list)
+
+    async def __call__(self, spec, polecenie, katalog, emit, **opcje):
+        async def emit_a3(zdarzenie: dict) -> None:
+            if zdarzenie["kind"] == "output":
+                self.zerwane.append(zdarzenie["text"])
+                raise RuntimeError("odbiorca zdarzen padl")
+            await emit(zdarzenie)
+
+        return await super().__call__(
+            spec, polecenie, katalog, emit_a3 if spec.agent_id == "a3" else emit, **opcje)
+
+
+async def test_recenzent_ktory_zapisal_plik_a_odczyt_jego_wyjscia_padl_oblewa_run(tmp_path, baza):
+    s = swiat_konsensusu(tmp_path, rola="reviewer")
+    dodaj_werdykt(s, "analiza", Z_ODMOWA)
+    agent = AtrapaZZerwanymOdczytemA3(
+        {}, teksty={a: APPROVE for a in ("a1", "a2", "a3")}, pisze={"a3": ZAPIS_A3})
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert agent.zerwane == [APPROVE]
+    assert (s.root / baza.run_id / "worktree" / ZAPIS_A3).is_file()
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert "kroki_z_konsensusem" not in zdarzenia[-1]
+
+
+async def test_recenzent_ktory_dodal_dowiazanie_o_nieczytelnej_nazwie_celu_oblewa_run(
+    tmp_path, baza,
+):
+    s, agent = swiat_recenzentow(tmp_path, dowiazuje={"a3": "dowiazanie"})
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert statusy_wariantow(agent) == A1_A2_ZDANE_A3_NIE
+    assert "nie można sprawdzić niezmiennika reviewer_readonly" in agent.wyniki["a3"].powod
+    assert (s.root / baza.run_id / "worktree" / "dowiazanie").is_symlink()
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert "kroki_z_konsensusem" not in zdarzenia[-1]
+
+
+async def uruchom_recenzenta(tmp_path, polecenie: list[str], *, wyjscia=(), emit=None):
+    """`wykonaj_krok` roli bez zapisu w `tmp_path/repo`, z katalogiem runu poza nim."""
+    (tmp_path / "repo").mkdir(exist_ok=True)
+
+    async def pomin(zdarzenie: dict) -> None:
+        pass
+
+    return await asyncio.wait_for(wykonaj_krok(
+        spec_kroku(Rola.reviewer, list(wyjscia)), polecenie, tmp_path / "repo", emit or pomin,
+        katalog_runu=tmp_path / "run"), LIMIT_S)
+
+
+def skrypt(kod: str) -> list[str]:
+    return [sys.executable, "-I", "-c", kod]
+
+
+ZAPISUJE_PLIK = "open('zapis.txt', 'w').write('x')"
+
+
+async def test_dowiazanie_o_nieczytelnej_nazwie_celu_przed_startem_konczy_krok_porazka_migawki(
+    tmp_path,
+):
+    (tmp_path / "repo").mkdir()
+    os.symlink(b"\xff", os.fsencode(tmp_path / "repo" / "dowiazanie"))
+
+    wynik = await uruchom_recenzenta(tmp_path, skrypt(ZAPISUJE_PLIK))
+
+    assert wynik.status == "nieudany"
+    assert wynik.powod.startswith("nie można wykonać migawki katalogu: ")
+    assert "Traceback" not in wynik.powod
+    assert not (tmp_path / "repo" / "zapis.txt").exists()
+
+
+async def test_krok_ktorego_agent_nie_wystartowal_a_zapisow_nie_da_sie_sprawdzic_jest_oznaczony(
+    tmp_path, monkeypatch,
+):
+    def migawka_po(*argumenty, **opcje):
+        # tylko sprawdzenie "po": migawke "przed" `runner.krok` trzyma we wlasnej referencji
+        raise OSError("dysk niedostepny")
+
+    monkeypatch.setattr(walidacja, "migawka", migawka_po)
+
+    wynik = await uruchom_recenzenta(tmp_path, ["/nie/ma/takiego/polecenia"])
+
+    assert wynik.powod.startswith("nie można uruchomić polecenia: ")
+    assert wynik.naruszenie_readonly is True
+
+
+async def test_recenzent_ktory_zapisal_plik_i_nie_oddal_artefaktu_jest_oznaczony(tmp_path):
+    wynik = await uruchom_recenzenta(tmp_path, skrypt(ZAPISUJE_PLIK), wyjscia=["plan.md"])
+
+    assert (tmp_path / "repo" / "zapis.txt").is_file()
+    assert "pusty wynik agenta, brak artefaktu plan.md" in wynik.powod
+    assert wynik.naruszenie_readonly is True
+
+
+async def test_awaria_zapisu_zdarzen_przerywa_krok_takze_gdy_recenzent_zapisal_plik(tmp_path):
+    async def emit(zdarzenie: dict) -> None:
+        raise BladBufora("zapis bufora: brak uprawnien")
+
+    # zapis przed pierwsza linia wyjscia: w chwili awarii naruszenie juz jest
+    with pytest.raises(BladBufora):
+        await uruchom_recenzenta(
+            tmp_path, skrypt(ZAPISUJE_PLIK + "; print('linia', flush=True)"), emit=emit)
+
+    assert (tmp_path / "repo" / "zapis.txt").is_file()

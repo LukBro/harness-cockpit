@@ -678,7 +678,8 @@ async def _konsensus(
 
     Zdany: artefakty zwyciezcy sa kopiowane do `KATALOG_ARTEFAKTOW/<nazwa>` (takze dla roli bez
     zapisu); podkatalogi wariantow zostaja. Niespelniony: krok nieudany z opisem, a zdane warianty
-    dostaja `step_failed` (kazdy wiersz (krok, agent) musi sie zakonczyc)."""
+    dostaja `step_failed` (kazdy wiersz (krok, agent) musi sie zakonczyc). Naruszenie
+    reviewer_readonly u dowolnego wariantu czyni krok niespelnionym: niezmiennik przed progiem."""
     assert krok.consensus is not None
     sciezki = {
         a: tuple(_sciezka_artefaktu_wariantu(p, krok, skill, a, n, jeden) for n in skill.produces)
@@ -689,6 +690,11 @@ async def _konsensus(
             werdykt=None if skill.verdict is None else (w.werdykt or ""))
         for a, w in warianty}
     r = rozstrzygnij(glosy, krok.consensus)
+    if naruszyl := next(((a, w) for a, w in warianty if w.naruszenie_readonly), None):
+        a, w = naruszyl
+        # nazwa niezmiennika w opisie: `powod` wariantu po padzie to tylko np. kod wyjscia
+        r = replace(r, zdany=False, zwyciezca=None, opis=(
+            f"niezmiennik reviewer_readonly naruszony albo niesprawdzony, wariant {a}: {w.powod}"))
     if jeden:   # artefakty leza juz pod zwykla nazwa: bez kopii i bez wierszy wariantow
         if r.zwyciezca is None:
             # agent ruszyl: jego pomiar zostaje przy kroku (HAR-248)
