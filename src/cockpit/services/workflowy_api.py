@@ -10,9 +10,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from ruamel.yaml import YAML
 from ruamel.yaml.events import (
@@ -307,6 +307,136 @@ def _porazka_przed_agentem(
     return False, ostrzezenie
 
 
+class _Przebieg(NamedTuple):
+    ruszyly: set[str]
+    udane: set[str]
+    bez_listy: set[str]
+    porazki: dict[str, str]
+    powody: dict[str, str]          # wszystkie pominiecia
+    poczatkowe: dict[str, str]      # pominiecia znane przed pierwszym krokiem
+    presetem: frozenset[str]
+
+
+def _symuluj(
+    efektywny: Workflow, rejestr: Rejestr, capabilities: dict, wylaczone: frozenset[str],
+    wejscia: dict[str, dict[str, list[str]]], moga_pasc: frozenset[str],
+) -> _Przebieg:
+    """Petla `silnik._wykonaj_plan` bez procesow, razem z kolejnymi decyzjami czlowieka.
+
+    Jeden przebieg: krok systemowy konczy sie od razu, a agenci razem."""
+    po_id = {k.id: k for k in efektywny.kroki}
+    stany: dict[str, StanKroku] = {}
+    powody: dict[str, str] = {}
+    poczatkowe: dict[str, str] | None = None
+    presetem: frozenset[str] = frozenset()
+    ruszyly: set[str] = set()
+    udane: set[str] = set()
+    bez_listy: set[str] = set()
+    porazki: dict[str, str] = {}
+    w_toku: list[str] = []              # kroki, na ktorych koniec trzeba czekac
+    zatwierdzone: set[str] = set()
+    trzymana: str | None = None         # jak `oczekiwanie` silnika: najwyzej jedna bramka naraz
+    while True:
+        plan = nastepne(efektywny, rejestr, capabilities, stany, wylaczone=wylaczone)
+        powody.update(plan.do_pominiecia)
+        stany.update(dict.fromkeys(plan.do_pominiecia, StanKroku.POMINIETY))
+        if poczatkowe is None:
+            poczatkowe, presetem = plan.do_pominiecia, plan.pominiete_presetem
+        if all(i in stany for i in moga_pasc):
+            # nic juz nie padnie: reszta niepominietych ruszy, dalszy plan niczego nie zmieni
+            reszta = po_id.keys() - stany.keys()
+            ruszyly |= reszta
+            udane |= reszta
+            break
+        # shortcut: plan w kazdym obiegu to O(n^3) dla dlugiego lancucha przed albo za krokiem z
+        # `foreach` lub notatka zmiany; przy setkach krokow przyrostowy planer w `runner.graf`
+        od_razu = False
+        for i in plan.do_startu:
+            bramka = po_id[i].approval and i not in zatwierdzone
+            # jak silnik: gdy inna bramka czeka, nawet zrodla `foreach` tej nie czyta
+            if bramka and trzymana is not None:
+                continue
+            przed_startem, ostrzezenie = _porazka_przed_agentem(
+                po_id[i], po_id, wejscia[i], powody, rejestr)
+            if bramka and not przed_startem:
+                trzymana = i
+                continue
+            if ostrzezenie is not None:
+                porazki[i] = ostrzezenie
+            if przed_startem:
+                bez_listy.add(i)
+                stany[i] = StanKroku.NIEUDANY
+                od_razu = True
+                continue
+            ruszyly.add(i)
+            if _pada_na_notatce(po_id[i], rejestr):
+                stany[i] = StanKroku.NIEUDANY
+                od_razu = True
+                continue
+            udane.add(i)
+            if po_id[i].skill is None:
+                stany[i] = StanKroku.ZAKONCZONY
+                od_razu = True
+            else:
+                stany[i] = StanKroku.W_TOKU
+                w_toku.append(i)
+        # najpierw do punktu stalego to, na co nie trzeba czekac, potem `w_toku`, na koncu czlowiek
+        if od_razu:
+            continue
+        if w_toku:
+            stany.update(dict.fromkeys(w_toku, StanKroku.ZAKONCZONY))
+            w_toku = []
+        elif trzymana is not None:
+            if trzymana not in stany:     # porazka obok mogla pominac bramke, ktora czekala
+                zatwierdzone.add(trzymana)
+            trzymana = None
+        else:
+            break
+    return _Przebieg(ruszyly, udane, bez_listy, porazki, powody, poczatkowe, presetem)
+
+
+def _przodkowie(
+    id_kroku: str, po_id: dict[str, Krok], wejscia: dict[str, dict[str, list[str]]],
+    pominiete: Collection[str] | None = None, presetem: Collection[str] = (),
+) -> set[str]:
+    """Przechodnie `needs`. Z `pominiete` zostaja tylko ci, na ktorych silnik czeka
+    (`graf.gotowy`): przez pominiety presetem patrzy dalej tylko po `needs`, innych pominietych
+    nie czeka, a poza `needs` czeka na niepominietych producentow wejsc. Silnik czeka tez na
+    niezamkniete zatwierdzenia za innym pominietym krokiem; tu ich nie ma, wiec czekania jest
+    mniej i moze dojsc ostrzezenie."""
+    znalezione: set[str] = set()
+    stos = [id_kroku]
+    while stos:
+        n = stos.pop()
+        dalej = list(po_id[n].needs)
+        if pominiete is not None and n not in pominiete:
+            # pominiety producent niczego nie wstrzymuje, takze pominiety presetem
+            dalej += [
+                p for producenci in wejscia[n].values() for p in producenci if p not in pominiete]
+        for p in dalej:
+            if p not in znalezione and (pominiete is None or p not in pominiete or p in presetem):
+                znalezione.add(p)
+                stos.append(p)
+    return znalezione
+
+
+def _niepewne_kroki(
+    bazowy: _Przebieg, po_id: dict[str, Krok], wejscia: dict[str, dict[str, list[str]]],
+    moga_pasc: frozenset[str],
+) -> dict[str, str]:
+    """Krok -> pierwszy w pliku mozliwie padajacy przodek, na ktorego krok nie czeka.
+
+    Kryterium na grafie, bez symulacji przeplotow: ostrzezen moze byc wiecej niz trzeba."""
+    moga = moga_pasc - bazowy.poczatkowe.keys()
+    niepewne: dict[str, str] = {}
+    for t in po_id.keys() - bazowy.poczatkowe.keys():
+        potomek_po = moga & _przodkowie(t, po_id, wejscia)
+        scigaja = potomek_po - _przodkowie(t, po_id, wejscia, bazowy.poczatkowe, bazowy.presetem)
+        if scigaja:
+            niepewne[t] = next(i for i in po_id if i in scigaja)
+    return niepewne
+
+
 def _podsumowanie_presetu(
     preset: Preset, workflow: Workflow, rejestr: Rejestr, dom: str, capabilities: dict,
 ) -> dict:
@@ -320,51 +450,11 @@ def _podsumowanie_presetu(
         if p.poziom == Poziom.blad]
     po_id = {k.id: k for k in efektywny.kroki}
     wejscia = producenci_wejsc(efektywny, rejestr)
-    stany: dict[str, StanKroku] = {}
-    powody: dict[str, str] = {}     # wszystkie pominiecia
-    poczatkowe: dict[str, str] | None = None     # pominiecia znane przed pierwszym krokiem
-    presetem: frozenset[str] = frozenset()
-    ruszyly: set[str] = set()
-    udane: set[str] = set()
-    bez_listy: set[str] = set()
-    porazki: dict[str, str] = {}
     # jedyne kroki, ktore moga pasc bez udzialu agenta
-    moga_pasc = [
-        k.id for k in efektywny.kroki if k.foreach is not None or _pada_na_notatce(k, rejestr)]
-    # fala po fali: zaden krok z agentem nie konczy sie przed porazka z wczesniejszej fali
-    while True:
-        plan = nastepne(efektywny, rejestr, capabilities, stany, wylaczone=wylaczone)
-        powody.update(plan.do_pominiecia)
-        stany.update(dict.fromkeys(plan.do_pominiecia, StanKroku.POMINIETY))
-        if poczatkowe is None:
-            poczatkowe, presetem = plan.do_pominiecia, plan.pominiete_presetem
-        if all(i in stany for i in moga_pasc):
-            # nic juz nie padnie: reszta niepominietych ruszy, dalszy plan niczego nie zmieni
-            reszta = po_id.keys() - stany.keys()
-            ruszyly |= reszta
-            udane |= reszta
-            break
-        # shortcut: plan na kazda fale to O(n^3) dla dlugiego lancucha przed albo za krokiem z
-        # `foreach` lub notatka zmiany; przy setkach krokow przyrostowy planer w `runner.graf`
-        if not plan.do_startu:
-            break
-        oceny = {
-            i: _porazka_przed_agentem(po_id[i], po_id, wejscia[i], powody, rejestr)
-            for i in plan.do_startu}
-        # jak silnik: bramka nie startuje razem z fala. Najpierw kroki bez niej (i te, ktore padna
-        # przed bramka), potem po jednej bramce - porazka obok moze ja jeszcze pominac
-        teraz = [i for i in plan.do_startu if not po_id[i].approval or oceny[i][0]]
-        for i in teraz or plan.do_startu[:1]:
-            przed_startem, ostrzezenie = oceny[i]
-            if ostrzezenie is not None:
-                porazki[i] = ostrzezenie
-            if przed_startem:
-                bez_listy.add(i)
-            else:
-                ruszyly.add(i)
-                if not _pada_na_notatce(po_id[i], rejestr):
-                    udane.add(i)
-            stany[i] = StanKroku.ZAKONCZONY if i in udane else StanKroku.NIEUDANY
+    moga_pasc = frozenset(
+        k.id for k in efektywny.kroki if k.foreach is not None or _pada_na_notatce(k, rejestr))
+    bazowy = _symuluj(efektywny, rejestr, capabilities, wylaczone, wejscia, moga_pasc)
+    ruszyly, udane, bez_listy, porazki, powody, poczatkowe, presetem = bazowy
 
     for krok in efektywny.kroki:
         if krok.id in wylaczone:
@@ -386,6 +476,16 @@ def _podsumowanie_presetu(
             if pada:
                 porazki.pop(krok.id, None)     # to samo, dokladniej
     ostrzezenia += [porazki[k.id] for k in efektywny.kroki if k.id in porazki]
+    niepewne = _niepewne_kroki(bazowy, po_id, wejscia, moga_pasc)
+    for k in efektywny.kroki:
+        f = niepewne.get(k.id)
+        if f is None:
+            continue
+        ostrzezenia.append(
+            f"krok {k.id}: może nie ruszyć, bo nie czeka na krok {f}, który może wcześniej "
+            "zakończyć się błędem" if k.id in ruszyly else
+            f"krok {k.id}: może jednak ruszyć, bo nie czeka na krok {f}, który może zakończyć "
+            "się błędem później")
     for krok in efektywny.kroki:      # takze `bez_listy`: niepominiety, a z ponowieniem
         if (krok.id not in powody and krok.on_fail is not None
                 and krok.on_fail.retry in poczatkowe):
@@ -424,7 +524,9 @@ async def podsumowanie_presetow(
         raise BledyWalidacjiWorkflow(_odpowiedz(problemy)["problemy"])
     capabilities = (await projekty.capabilities_projektu(
         s, tenant_id, project_id, polaczone, wyslij))["capabilities"]
-    # w watku: symulacja duzego grafu trwa sekundami
+    # w watku, zeby duzy graf nie blokowal petli zdarzen. Pomiary ze starej petli (nie powtorzone):
+    # ok. 1,3 s na preset przy 100 krokach, 10 s przy 200, 79 s przy 400.
+    # Na preset przypada jeden przebieg.
     odpowiedz = {"presety": await asyncio.to_thread(lambda: [
         _podsumowanie_presetu(preset, workflow, rejestr, dom, capabilities) for preset in Preset])}
     # `_rejestr` czyta NULL jako "brak wymagan", wiec liczby moga byc zawyzone: mowimy o tym
