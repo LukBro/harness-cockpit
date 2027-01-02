@@ -1,4 +1,5 @@
-"""Konsensus K z N wariantow kroku z `fanout` (HAR-95): glosuje pierwsza linia pierwszego artefaktu.
+"""Konsensus K z N wariantow kroku z `fanout` (HAR-95). Glosem jest werdykt z kontraktu skilla (`verdict`,
+HAR-320), a bez kontraktu pierwsza niepusta linia pierwszego artefaktu.
 
 Czyste funkcje bez zdarzen i bez kopiowania; silnik (`silnik._konsensus`) sklada z nich wynik kroku."""
 from __future__ import annotations
@@ -16,6 +17,8 @@ BRAK_WERDYKTU = "brak werdyktu"
 class WynikWariantu:
     status: str
     artefakty: tuple[Path, ...]
+    # None: skill bez `verdict`; "": kontrakt bez odczytanej wartosci, czyli brak glosu
+    werdykt: str | None = None
 
 
 @dataclass(frozen=True)
@@ -47,7 +50,12 @@ def rozstrzygnij(warianty: Mapping[str, WynikWariantu], k: int) -> Rozstrzygniec
     opisy = []
     for agent_id, w in warianty.items():
         zdany = w.status == ZDANY
-        wd = werdykt(w.artefakty) if zdany else ""
+        if not zdany:
+            wd = ""
+        elif w.werdykt is None:
+            wd = werdykt(w.artefakty)
+        else:
+            wd = w.werdykt.casefold()
         if wd:
             glosy[agent_id] = wd
         opisy.append(f"{agent_id}: {wd or (BRAK_WERDYKTU if zdany else 'nieudany')}")

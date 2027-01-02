@@ -109,6 +109,9 @@ class EventIn(BaseModel):
     # kroki weryfikujace (D27) w `run_finished`; None = runner nie sklasyfikowal (HAR-178)
     kroki_weryfikujace: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
         default=None, max_length=1000)
+    # kroki ze spelnionym `consensus` w `run_finished` (HAR-320); None = runner nie zglosil
+    kroki_z_konsensusem: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
+        default=None, max_length=1000)
     # dane konca kroku (HAR-170), tylko w step_finished/step_failed; brak to None
     dowod: DowodIn | None = None
     verdict: str | None = Field(default=None, min_length=1, max_length=200)

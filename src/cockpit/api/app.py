@@ -450,7 +450,8 @@ async def ingest_event(
         attempt=body.attempt, tokens_in=body.tokens_in, tokens_out=body.tokens_out,
         num_turns=body.num_turns, session_id=body.session_id,
         model=body.model, tool_calls=body.tool_calls, bez_agenta=body.bez_agenta,
-        kroki_weryfikujace=body.kroki_weryfikujace, dane=body.dane(),
+        kroki_weryfikujace=body.kroki_weryfikujace,
+        kroki_z_konsensusem=body.kroki_z_konsensusem, dane=body.dane(),
     )
     if nowe:
         await bus.publish_event(run.id, uslugi.zdarzenie_na_szyne(ev))

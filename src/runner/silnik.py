@@ -673,7 +673,8 @@ async def _konsensus(
     p: Przygotowany, krok: Krok, skill: Any, warianty: tuple[tuple[str, WynikKroku], ...],
     *, jeden: bool = False,
 ) -> WynikKroku:
-    """Wynik kroku z `consensus` (HAR-95): glosuja zdane warianty z werdyktem w artefakcie.
+    """Wynik kroku z `consensus` (HAR-95): glosuja zdane warianty; glos to werdykt z kontraktu
+    skilla, a bez `verdict` pierwsza linia artefaktu (HAR-320).
 
     Zdany: artefakty zwyciezcy sa kopiowane do `KATALOG_ARTEFAKTOW/<nazwa>` (takze dla roli bez
     zapisu); podkatalogi wariantow zostaja. Niespelniony: krok nieudany z opisem, a zdane warianty
@@ -682,8 +683,12 @@ async def _konsensus(
     sciezki = {
         a: tuple(_sciezka_artefaktu_wariantu(p, krok, skill, a, n, jeden) for n in skill.produces)
         for a, _ in warianty}
-    r = rozstrzygnij(
-        {a: WynikWariantu(w.status, sciezki[a]) for a, w in warianty}, krok.consensus)
+    glosy = {
+        a: WynikWariantu(
+            status=w.status, artefakty=sciezki[a],
+            werdykt=None if skill.verdict is None else (w.werdykt or ""))
+        for a, w in warianty}
+    r = rozstrzygnij(glosy, krok.consensus)
     if jeden:   # artefakty leza juz pod zwykla nazwa: bez kopii i bez wierszy wariantow
         if r.zwyciezca is None:
             # agent ruszyl: jego pomiar zostaje przy kroku (HAR-248)
@@ -1301,9 +1306,15 @@ async def _wykonaj_plan(
                 run_id, "step_failed", oczekiwanie.step_id, agent_id,
                 f"zapis checkpointu nieudany: {blad_zapisu}",
                 attempt=startowane.get(oczekiwanie.step_id, 0) + 1))
+    # kroki ze spelnionym konsensusem (HAR-320): kokpit nie oblewa nimi runu za nieudany wariant.
+    # Ze `stany`, bo przezywaja wznowienie z checkpointu i cofniecie przez `on_fail`
+    z_konsensusem = [
+        k.id for k in p.workflow.kroki
+        if k.consensus is not None and stany[k.id] is StanKroku.ZAKONCZONY]
     await emit(_zdarzenie(
         run_id, "run_finished", ostatni, "", "", cost_usd=None, cost_source="unavailable",
-        kroki_weryfikujace=kroki_weryfikujace(p.workflow, p.rejestr)))
+        kroki_weryfikujace=kroki_weryfikujace(p.workflow, p.rejestr),
+        **({"kroki_z_konsensusem": z_konsensusem} if z_konsensusem else {})))
 
 
 def _zapisz_decyzje(

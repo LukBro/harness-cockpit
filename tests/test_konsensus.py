@@ -14,23 +14,29 @@ Przyjety interfejs (zalozenie testow, do potwierdzenia w implementacji):
   to "<agent_id>: brak werdyktu"; remis grup opisuje slowo "remis".
 Nazwy testow w jezyku dziedziny, nie technologii (CLAUDE.md).
 """
+# ruff: noqa: F811  (fixture `baza` uzywana jako argument testow)
 from __future__ import annotations
 
 import json
 import shutil
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
+from sqlalchemy import select
 
+from cockpit.db import session as db_session
+from cockpit.db.models import Run, RunStatus
 from cockpit.services.invariants import profil_roli
 from runner.krok import wykonaj_krok
-from test_silnik_runu import K, rodzaje, swiat, uruchom
+from test_fanout import baza, wyslij_do_kokpitu, wznow
+from test_silnik_runu import K, _git, rodzaje, swiat, uruchom
 
 LIMIT_S = 60
 
 OKRESLONY = "zakonczony"
+FIXTURY_Z_INNYCH_TESTOW = (baza,)
 
 
 def plik(tmp_path: Path, nazwa: str, tresc: str | bytes) -> Path:
@@ -913,3 +919,156 @@ async def test_jeden_wariant_roli_z_zapisem_z_pustym_artefaktem_konczy_krok_pora
         f"niezmiennik evidence_required: plik dowodu jest pusty: {s.worktree / 'plan.md'}"]
     assert zdarzenia_kroku(zdarzenia, "step_finished") == []
     assert zdarzenia[-1]["kind"] == "run_finished"
+
+
+# --- HAR-320: glos wedlug kontraktu werdyktu, wynik runu przy spelnionym konsensusie -------------
+
+APPROVE = "WERDYKT: APPROVE"
+REJECT = "WERDYKT: REJECT"
+Z_ODMOWA = "{pass: [APPROVE], fail: [REJECT]}"
+DWA_GLOSY_W_DRUGIEJ_LINII = "{line: 2, pass: [APPROVE, REJECT]}"
+
+
+def dodaj_werdykt(s, krok: str, kontrakt: str) -> None:
+    plik_skilla = s.repo / ".cockpit" / "skills" / K(krok).nazwa_skilla / "SKILL.md"
+    plik_skilla.write_text(
+        plik_skilla.read_text().replace("\n---\n", f"\nverdict: {kontrakt}\n---\n"))
+    _git(s.repo, "commit", "-q", "-a", "-m", "werdykt")
+
+
+def swiat_z_werdyktem(tmp_path, kontrakt: str, *, consensus: int = 2):
+    s = swiat_konsensusu(tmp_path, consensus=consensus)
+    dodaj_werdykt(s, "analiza", kontrakt)
+    return s
+
+
+async def status_runu(run_id: str):
+    async with db_session.SessionLocal() as sesja:
+        return await sesja.scalar(select(Run.status).where(Run.id == run_id))
+
+
+async def uruchom_w_kokpicie(s, agent, baza) -> list[dict]:
+    zdarzenia = await uruchom(
+        s, agent, polecenie={**s.polecenie, "run_id": baza.run_id}, limit=LIMIT_S)
+    await wyslij_do_kokpitu(baza, zdarzenia)
+    return zdarzenia
+
+
+async def test_spelniony_konsensus_z_jedna_odmowa_konczy_run_do_odbioru(tmp_path, baza):
+    s = swiat_z_werdyktem(tmp_path, Z_ODMOWA)
+    agent = AtrapaZWerdyktami({"a1": APPROVE, "a2": APPROVE, "a3": REJECT})
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert {z["agent_id"] for z in zdarzenia_kroku(zdarzenia, "step_failed")} == {"a3"}
+    assert await status_runu(baza.run_id) == RunStatus.to_accept
+    assert zdarzenia[-1]["kroki_z_konsensusem"] == ["analiza"]
+
+
+async def test_niespelniony_konsensus_konczy_run_porazka(tmp_path, baza):
+    s = swiat_z_werdyktem(tmp_path, Z_ODMOWA)
+    agent = AtrapaZWerdyktami({"a1": APPROVE, "a2": REJECT, "a3": REJECT})
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert zdarzenia[-1]["kind"] == "run_finished"
+    assert "kroki_z_konsensusem" not in zdarzenia[-1]
+
+
+async def test_zwykly_krok_z_wariantami_i_jedna_odmowa_nadal_konczy_run_porazka(tmp_path, baza):
+    s = swiat(tmp_path, [K("analiza", extra=", fanout: 3")],
+              opcje_skilli={"analiza": {"produces": ["plan.md"]}})
+    dodaj_werdykt(s, "analiza", Z_ODMOWA)
+    agent = AtrapaZWerdyktami({"a1": APPROVE, "a2": APPROVE, "a3": REJECT})
+
+    zdarzenia = await uruchom_w_kokpicie(s, agent, baza)
+
+    assert await status_runu(baza.run_id) == RunStatus.failed
+    assert "kroki_z_konsensusem" not in zdarzenia[-1]
+
+
+async def test_konsensus_zdany_przed_bramka_zostaje_zdany_po_wznowieniu_runu(tmp_path, baza):
+    s = swiat(
+        tmp_path,
+        [K("analiza", extra=", fanout: 3, consensus: 2"),
+         K("scal", ("analiza",), extra=", approval: true")],
+        opcje_skilli={"analiza": {"produces": ["plan.md"]}, "scal": {"produces": ["scal.md"]}})
+    dodaj_werdykt(s, "analiza", Z_ODMOWA)
+    agent = AtrapaZWerdyktami({"a1": APPROVE, "a2": APPROVE, "a3": REJECT, "scal": "gotowe"})
+    przed = await uruchom_w_kokpicie(s, agent, baza)
+    assert przed[-1]["kind"] == "step_waiting"
+
+    po = await wznow(s, agent, baza.run_id, "scal")
+    await wyslij_do_kokpitu(baza, po)
+
+    assert po[-1]["kroki_z_konsensusem"] == ["analiza"]      # bez kroku "scal" bez consensus
+    assert await status_runu(baza.run_id) == RunStatus.to_accept
+
+
+async def test_glos_wariantu_to_linia_wskazana_w_kontrakcie_a_nie_wspolny_naglowek(tmp_path):
+    s = swiat_z_werdyktem(tmp_path, DWA_GLOSY_W_DRUGIEJ_LINII, consensus=3)
+    naglowek = "# Recenzja\n"
+    agent = AtrapaZWerdyktami(
+        {"a1": naglowek + APPROVE, "a2": naglowek + REJECT, "a3": naglowek + REJECT})
+
+    zdarzenia = await uruchom(s, agent, limit=LIMIT_S)
+
+    assert zdarzenia_kroku(zdarzenia, "step_finished") == []
+    assert "a2: reject" in teksty_porazek(zdarzenia)["a1"].casefold()
+    assert not wynik_kroku(s.worktree).exists()
+
+
+@dataclass
+class AtrapaBezOdczytanegoWerdyktu(AtrapaZWerdyktami):
+    async def __call__(self, *argumenty, **opcje):
+        wynik = await super().__call__(*argumenty, **opcje)
+        return replace(wynik, werdykt=None)
+
+
+async def test_wariant_skilla_z_kontraktem_bez_odczytanego_werdyktu_nie_glosuje_pierwsza_linia(
+    tmp_path,
+):
+    s = swiat_z_werdyktem(tmp_path, Z_ODMOWA)
+    agent = AtrapaBezOdczytanegoWerdyktu({"a1": APPROVE, "a2": APPROVE, "a3": APPROVE})
+
+    zdarzenia = await uruchom(s, agent, limit=LIMIT_S)
+
+    assert zdarzenia_kroku(zdarzenia, "step_finished") == []
+    assert "a1: brak werdyktu" in teksty_porazek(zdarzenia)["a1"]
+
+
+def wariant_z_werdyktem(tmp_path, agent: str, pierwsza_linia: str, werdykt_kontraktu: str):
+    from runner.konsensus import WynikWariantu
+
+    return WynikWariantu(
+        status=OKRESLONY, artefakty=(plik(tmp_path, f"{agent}.md", pierwsza_linia),),
+        werdykt=werdykt_kontraktu)
+
+
+def test_werdykt_z_kontraktu_rozstrzyga_zamiast_pierwszej_linii_bez_wzgledu_na_wielkosc_liter(
+    tmp_path,
+):
+    from runner.konsensus import rozstrzygnij
+
+    warianty = {
+        "a1": wariant_z_werdyktem(tmp_path, "a1", "x", "APPROVE"),
+        "a2": wariant_z_werdyktem(tmp_path, "a2", "y", "approve"),
+        "a3": wariant_z_werdyktem(tmp_path, "a3", "x", "REJECT"),
+    }
+
+    wynik = rozstrzygnij(warianty, 2)
+
+    assert (wynik.zdany, wynik.zwyciezca) == (True, "a1")
+    assert rozstrzygnij(warianty, 3).zdany is False
+
+
+def test_pusty_werdykt_z_kontraktu_to_brak_glosu_mimo_zgodnych_pierwszych_linii(tmp_path):
+    from runner.konsensus import rozstrzygnij
+
+    warianty = {a: wariant_z_werdyktem(tmp_path, a, "tak\n", "") for a in ("a1", "a2", "a3")}
+
+    wynik = rozstrzygnij(warianty, 1)
+
+    assert wynik.zdany is False
+    assert "a1: brak werdyktu" in wynik.opis
