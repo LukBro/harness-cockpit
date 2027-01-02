@@ -1039,6 +1039,7 @@
               {
                 "maxLength": 100,
                 "minLength": 1,
+                "pattern": "^[^\\x00]*$",
                 "type": "string"
               },
               {
@@ -12066,6 +12067,8 @@
             "schema": {
               "anyOf": [
                 {
+                  "maxLength": 36,
+                  "pattern": "^[^\\x00]*$",
                   "type": "string"
                 },
                 {

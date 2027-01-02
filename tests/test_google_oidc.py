@@ -33,7 +33,7 @@ from cockpit.db.models import (
     Base, BlokadaLogowania, Membership, RolaWZespole, Sesja, Tenant, TokenResetu, User,
 )
 from cockpit.db.session import get_session
-from cockpit.services import konta, reset_hasla, sesje
+from cockpit.services import google_oidc, konta, reset_hasla, sesje
 from cockpit.services.errors import BrakDostepu
 from cockpit.settings import Settings, settings
 from test_dostep import maker_pg, tylko_postgres
@@ -837,6 +837,84 @@ async def test_zle_ustawiony_serwer_posredniczacy_daje_komunikat_po_powrocie(
 
     assert atrapa.wywolania.count("token") == 0
     assert await _stan_bazy(maker) == przed
+
+
+# port spoza zakresu: klient HTTP przyjmuje adres, a pada dopiero przy laczeniu, w grupie wyjatkow
+ZLY_PORT = "http://127.0.0.1:99999"
+
+
+def _bez_wyjatkow_od_proxy(monkeypatch) -> None:
+    for zmienna in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(zmienna, raising=False)
+
+
+async def test_dostawca_pod_adresem_z_portem_spoza_zakresu_nie_rozpoczyna_logowania(
+    klient, maker, monkeypatch
+):
+    _bez_wyjatkow_od_proxy(monkeypatch)
+    _ustaw(monkeypatch, "google_issuer", ZLY_PORT)
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(START), "dostawca")
+
+    assert await _stan_bazy(maker) == przed
+
+
+@pytest.mark.parametrize("etap", ["rozpoczecie", "powrot"])
+@pytest.mark.parametrize("zmienna", ["HTTP_PROXY", "HTTPS_PROXY"])
+async def test_serwer_posredniczacy_z_portem_spoza_zakresu_daje_komunikat(
+    klient, maker, atrapa, monkeypatch, zmienna, etap
+):
+    _bez_wyjatkow_od_proxy(monkeypatch)
+    adres = await _zgoda(await _start(klient)) if etap == "powrot" else START
+    if zmienna == "HTTPS_PROXY":   # to proxy dotyczy tylko dostawcy pod https
+        _ustaw(monkeypatch, "google_issuer", "https://127.0.0.1:1")
+    monkeypatch.setenv(zmienna, ZLY_PORT)
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(adres), "dostawca")
+
+    assert atrapa.wywolania.count("token") == 0
+    assert await _stan_bazy(maker) == przed
+
+
+@pytest.mark.parametrize(
+    ("pole", "wymiany_kodu"), [("token_endpoint", 0), ("jwks_uri", 1)],
+    ids=["token_endpoint", "jwks_uri"])
+async def test_adres_od_dostawcy_z_portem_spoza_zakresu_daje_komunikat_po_powrocie(
+    klient, maker, atrapa, monkeypatch, pole, wymiany_kodu
+):
+    _bez_wyjatkow_od_proxy(monkeypatch)
+    powrot = await _zgoda(await _start(klient))
+    atrapa.awaria["discovery"] = {**atrapa._discovery(), pole: f"{ZLY_PORT}/x"}
+    przed = await _stan_bazy(maker)
+
+    _odmowa(await klient.get(powrot), "dostawca")
+
+    assert atrapa.wywolania.count("token") == wymiany_kodu
+    assert atrapa.wywolania.count("jwks") == 0
+    assert await _stan_bazy(maker) == przed
+
+
+@pytest.mark.parametrize("wyjatki", [
+    [RuntimeError("blad programu")],
+    [OverflowError("connect(): port must be 0-65535."), RuntimeError("blad programu")],
+], ids=["tylko_inny_blad", "zly_port_razem_z_innym_bledem"])
+async def test_grupa_bledow_z_czyms_wiecej_niz_zly_port_nie_udaje_awarii_dostawcy(
+    monkeypatch, wyjatki
+):
+    grupa = ExceptionGroup("polaczenie", wyjatki)
+
+    def _pada(zadanie: httpx.Request) -> httpx.Response:
+        raise grupa
+
+    monkeypatch.setattr(
+        google_oidc, "_klient", lambda: httpx.AsyncClient(transport=httpx.MockTransport(_pada)))
+
+    with pytest.raises(ExceptionGroup) as zlapany:
+        await asyncio.wait_for(google_oidc.rozpocznij(), LIMIT_S)
+
+    assert zlapany.value is grupa
 
 
 async def test_blad_dostawcy_inny_niz_rezygnacja_nie_loguje_mimo_waznego_kodu(
