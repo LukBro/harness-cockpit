@@ -23,6 +23,7 @@ from cockpit.api.app import app
 from cockpit.db import session as db_session
 from cockpit.db.models import Base, Event, Run, RunStatus
 from cockpit.kernel.events import normalize
+from cockpit.services.invariants import Rola
 from procesy import uruchom_i_zbierz
 from runner import client as modul_klienta
 from runner import hooks, straz_roli
@@ -305,7 +306,7 @@ async def _krok_z_nagranymi_hookami(swiat, monkeypatch, fixtura: str) -> None:
     runner = RunnerKlienta("http://test", TOKEN, transport=ASGITransport(app=app))
     async with runner._klient_http() as client:
         uruchom = runner._agent_z_hookami(client)
-        spec = SimpleNamespace(run_id=swiat.run_id, step_id="A")
+        spec = SimpleNamespace(run_id=swiat.run_id, step_id="A", rola=Rola.executor)
         await asyncio.wait_for(uruchom(spec, ["true"], WT_FIXTURY, None), 60)
 
 

@@ -30,6 +30,7 @@ from pydantic import ValidationError
 
 from cockpit.api.schematy import EventIn
 from cockpit.services.errors import BladDziedziny
+from cockpit.services.invariants import Rola
 from cockpit.services.walidacja import dowod_z_komendy
 from runner import bufor, hooks, operacje, silnik
 from runner.bufor import BladBufora, BrakMiejsca, Bufor, min_wolne_mb, odczekanie, wolne_mb
@@ -808,7 +809,7 @@ class Runner:
         )
 
     def _zajmij_hooki(
-        self, client: httpx.AsyncClient, run_id: str, step_id: str, worktree: Path,
+        self, client: httpx.AsyncClient, run_id: str, step_id: str, worktree: Path, rola: Rola,
     ) -> _PrzypisanieHookow:
         """Przypisanie hookow (plik, ustawienia, czytnik, przekazywanie) wspolne dla wszystkich
         wariantow fanoutu tego samego kroku; kolejny wariant tylko podnosi licznik odwolan.
@@ -820,7 +821,9 @@ class Runner:
             katalog = bufor.katalog_stanu()
             plik = hooks.plik_hookow(katalog, run_id, step_id)
             ustawienia = hooks.plik_ustawien(
-                katalog, run_id, step_id, hooks.ustawienia_hookow(plik))
+                katalog, run_id, step_id,
+                # warianty fanoutu maja ten sam skill, wiec ta sama role (straz HAR-175)
+                hooks.ustawienia_hookow(plik, rola=rola, worktree=worktree.resolve()))
             # warianty fanoutu dziela worktree runu, wiec wspolny czytnik wystarcza
             czytnik = hooks.CzytnikHookow(plik, run_id, step_id, worktree=worktree)
 
@@ -903,7 +906,8 @@ class Runner:
         sekret; tresc ustawien lezy w pliku 0600 w katalogu stanu runnera."""
 
         async def uruchom(spec, polecenie, katalog, emit, **opcje):
-            przypisanie = self._zajmij_hooki(client, spec.run_id, spec.step_id, katalog)
+            przypisanie = self._zajmij_hooki(
+                client, spec.run_id, spec.step_id, katalog, spec.rola)
             doczytac = True
             try:
                 # prefiks `env` ukrylby brak programu pod kodem 127 zamiast komunikatu startu
