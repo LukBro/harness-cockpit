@@ -119,12 +119,15 @@ async def nieudane_kroki(
 
     `wiersze`: juz przeczytane `kroki_runu` tego runu; bez nich funkcja czyta je sama.
     `z_konsensusem`: kroki ze spelnionym `consensus` wg runnera (HAR-320); wypadaja z listy tylko,
-    gdy maja wsrod ostatnich prob wiersz `finished` (evidence_required)."""
+    gdy maja wsrod ostatnich prob wiersz `finished` (evidence_required).
+    Porazka wiersza z pustym `agent_id` (pseudokrok silnika) nigdy nie wypada z listy."""
     ostatnie = ostatnie_proby(await kroki_runu(s, run) if wiersze is None else wiersze)
     zdane = {k for (k, _), w in ostatnie.items() if w.status == StepStatus.finished}
+    wybaczone = zdane.intersection(z_konsensusem or ())
     return sorted({
-        krok for (krok, _), w in ostatnie.items() if w.status == StepStatus.failed
-    } - zdane.intersection(z_konsensusem or ()))
+        krok for (krok, agent), w in ostatnie.items()
+        if w.status == StepStatus.failed and (not agent or krok not in wybaczone)
+    })
 
 
 # Lista dozwolona: kazdy nowy `StepStatus` domyslnie nie jest dowodem ukonczenia.

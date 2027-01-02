@@ -513,6 +513,20 @@ async def test_inny_nieudany_krok_oblewa_run_a_powod_nie_wymienia_kroku_ze_zdany
     assert KROK not in run.reason
 
 
+async def test_porazka_zgloszona_przez_silnik_oblewa_run_mimo_konsensusu_kroku_o_nazwie_walidacja(
+    swiat, katalog_runow,
+):
+    run_id = await _run(swiat, katalog_runow)
+    await _ok(swiat, run_id, "step_finished", "a1", step_id="walidacja", attempt=1)
+    # pseudokrok silnika: ten sam step_id, bez agenta
+    await _ok(swiat, run_id, "step_failed", "", step_id="walidacja", bez_agenta=True,
+              text="reviewer_readonly")
+
+    run = await _zakoncz(swiat, run_id, kroki_z_konsensusem=["walidacja"])
+
+    assert run.status == RunStatus.failed
+
+
 @pytest.mark.parametrize("rodzaj", ["step_finished", "step_failed", "output"])
 async def test_lista_krokow_z_konsensusem_poza_koncem_runu_jest_odrzucona_bez_zapisu(
     swiat, katalog_runow, rodzaj,

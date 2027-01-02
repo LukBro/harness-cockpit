@@ -1439,7 +1439,7 @@ def petla(atrapa=AtrapaPetli, *, bramy=(), zwalnia=None, **opcje):
 PONOW_PISANIE = ", on_fail: {retry: pisanie, max: 1}"
 
 
-def swiat_petli(tmp_path, *, bramka: bool = False):
+def swiat_petli(tmp_path, *, bramka: bool = False, krok_o_nazwie_walidacja: bool = False):
     """pisanie -> R (reviewer) -> s1 i s2; z `bramka` dochodzi pisanie -> g, ktory czeka na
     czlowieka i nie zalezy od R (potomka nieudanego R silnik pomija, wiec po wznowieniu
     nie ruszylby)."""
@@ -1447,6 +1447,10 @@ def swiat_petli(tmp_path, *, bramka: bool = False):
              K("s2", ("R",), extra=PONOW_PISANIE)]
     if bramka:
         kroki.append(K("g", ("pisanie",), extra=", approval: true"))
+    if krok_o_nazwie_walidacja:
+        # przed "pisanie": konczy sie raz, zanim ruszy recenzent, i ponowienie go nie cofa
+        kroki[0] = K("pisanie", ("walidacja",))
+        kroki.insert(0, K("walidacja", extra=", fanout: 3, consensus: 2"))
     opcje = {k.id: {"produces": [f"{k.id}.md"]} for k in kroki}
     opcje["R"] = {"role": "reviewer", "produces": ["recenzja.md"]}
     return swiat(tmp_path, kroki, opcje_skilli=opcje)
@@ -1550,6 +1554,23 @@ async def test_zapis_recenzenta_cofnietego_w_trakcie_pracy_nie_jest_zmywany_kole
     assert porazki(zdarzenia, "s2")
     assert await status_runu(baza.run_id) == RunStatus.failed
     assert zdarzenia[-1]["kind"] == "run_finished"
+
+
+async def test_zapis_recenzenta_oblewa_run_mimo_zdanego_konsensusu_kroku_o_nazwie_walidacja(
+    tmp_path, baza,
+):
+    s = swiat_petli(tmp_path, krok_o_nazwie_walidacja=True)
+    agent = petla_nakladajacych_sie_prob(tmp_path)
+    agent.werdykty = {a: "TAK" for a in ("a1", "a2", "a3")}      # warianty kroku "walidacja"
+
+    zdarzenia = await uruchom_petle(s, agent, baza)
+    await wyslij_do_kokpitu(baza, zdarzenia)
+
+    naruszenie_widoczne(s, baza, zdarzenia)
+    (porazka_silnika,) = porazki(zdarzenia, "walidacja")         # zaden wariant nie padl
+    assert "reviewer_readonly" in porazka_silnika
+    assert zdarzenia[-1]["kroki_z_konsensusem"] == ["walidacja"]
+    assert await status_runu(baza.run_id) == RunStatus.failed
 
 
 async def test_zapis_recenzenta_sprzed_bramki_oblewa_run_takze_po_wznowieniu_z_checkpointu(
