@@ -32,8 +32,10 @@ from procesy import (
 )
 
 from cockpit.services.invariants import Rola, profil_roli
+from runner import client as modul_klienta
 from runner import hooks, straz_roli
 from runner.agent import ProfilBackendu, SpecKroku, polecenie_agenta
+from runner.client import Runner
 from runner.hooks import (
     ZMIENNA_PLIKU,
     BladZdarzeniaHooka,
@@ -3069,3 +3071,89 @@ def test_alias_gita_przez_git_config_jest_odmowiony_w_kazdej_roli_z_dokladnym_po
 )
 def test_git_config_bez_aliasu_nie_jest_odmawiany(rola, komenda, worktree):
     assert decyzja(_bash(komenda, cwd=worktree), rola, worktree) is None
+
+
+# --- HAR-335: runner wlacza straz roli przy starcie agenta kroku --------------------------
+
+
+async def _krok_przez_runnera(tmp_path, monkeypatch, rola: Rola, katalog: Path, w_kroku) -> None:
+    """Produkcyjne `Runner._agent_z_hookami`; atrapa zamiast `claude` czyta plik `--settings`
+    w trakcie kroku (po kroku runner go kasuje) i oddaje ustawienia do `w_kroku`."""
+    monkeypatch.setenv("COCKPIT_STATE_DIR", str(tmp_path / "stan-runnera"))
+    uruchomienia = []
+
+    async def agent(spec, argv, katalog_kroku, emit, **opcje):
+        uruchomienia.append(argv)
+        plik = Path(argv[argv.index("--settings") + 1])
+        await w_kroku(json.loads(plik.read_text()))
+
+    monkeypatch.setattr(modul_klienta, "wykonaj_krok", agent)
+    runner = Runner("http://test", "token-har-335")
+    async with runner._klient_http() as client:
+        uruchom = runner._agent_z_hookami(client)
+        await asyncio.wait_for(uruchom(_spec(rola), ["true"], katalog, None), LIMIT_KROKU)
+    assert len(uruchomienia) == 1, "atrapa agenta nie zostala uruchomiona"
+
+
+def _polecenie_strazy_z_pliku(ustawienia: dict) -> str:
+    grupy = [g for g in ustawienia["hooks"]["PreToolUse"] if g.get("matcher") == MATCHER_STRAZY]
+    assert len(grupy) == 1, "ustawienia agenta nie zawieraja strazy roli"
+    return grupy[0]["hooks"][0]["command"]
+
+
+@pytest.mark.parametrize("rola", WSZYSTKIE_ROLE, ids=_rola)
+def test_agent_uruchomiony_przez_runnera_ma_straz_swojej_roli_i_swojego_katalogu_roboczego(
+    tmp_path, monkeypatch, worktree, rola
+):
+    async def sprawdz(ustawienia):
+        polecenie = _polecenie_strazy_z_pliku(ustawienia)
+        argv = shlex.split(polecenie.partition(";")[0])
+        assert str(STRAZ) in argv
+        assert argv[-4:] == ["--rola", rola.value, "--worktree", str(worktree)]
+        assert Path(argv[-1]).is_absolute()
+
+    asyncio.run(_krok_przez_runnera(tmp_path, monkeypatch, rola, worktree, sprawdz))
+
+
+def test_straz_dostaje_bezwzgledny_katalog_roboczy_takze_gdy_runner_zna_go_wzglednie(
+    tmp_path, monkeypatch, worktree
+):
+    monkeypatch.chdir(tmp_path)
+
+    async def sprawdz(ustawienia):
+        argv = shlex.split(_polecenie_strazy_z_pliku(ustawienia).partition(";")[0])
+        assert argv[-2:] == ["--worktree", str(worktree.resolve())]
+
+    wzgledny = Path(worktree.name)
+    asyncio.run(_krok_przez_runnera(tmp_path, monkeypatch, Rola.executor, wzgledny, sprawdz))
+
+
+async def _hook_agenta_z_runnera(tmp_path, monkeypatch, repo: Path, komenda: str) -> _Wynik:
+    wyniki = []
+
+    async def uruchom_straz(ustawienia):
+        wyniki.append(await _uruchom_async(
+            ["sh", "-c", _polecenie_strazy_z_pliku(ustawienia)],
+            json.dumps(_bash(komenda, cwd=repo)),
+            {"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+        ))
+
+    await _krok_przez_runnera(tmp_path, monkeypatch, Rola.executor, repo, uruchom_straz)
+    return wyniki[0]
+
+
+@pytest.mark.parametrize("komenda", ["git commit -m x", "git push"])
+def test_agent_uruchomiony_przez_runnera_ma_odmowe_commita_i_wypchniecia(
+    tmp_path, monkeypatch, repo, komenda
+):
+    wynik = asyncio.run(_hook_agenta_z_runnera(tmp_path, monkeypatch, repo, komenda))
+
+    assert "no_git_write" in _odmowa(wynik)["permissionDecisionReason"]
+
+
+def test_agent_uruchomiony_przez_runnera_moze_sprawdzic_stan_repozytorium(
+    tmp_path, monkeypatch, repo
+):
+    wynik = asyncio.run(_hook_agenta_z_runnera(tmp_path, monkeypatch, repo, "git status"))
+
+    assert (wynik.returncode, wynik.stdout) == (0, ""), wynik.stderr

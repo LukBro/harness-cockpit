@@ -27,6 +27,8 @@ from cockpit.services.workflow import (
 )
 
 
+_BEZ_NUL = r"^[^\x00]*$"   # NUL wywraca PostgreSQL
+
 _ListaKotwic = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=1000)]], Field(max_length=1000)]
 _ListaArtefaktow = Annotated[
@@ -103,7 +105,7 @@ class EventIn(BaseModel):
     session_id: str | None = Field(default=None, min_length=1, max_length=100)
     # HAR-248: model i liczba narzedzi z wyjscia agenta; `bez_agenta` to jawny sygnal, ze kroku
     # nie wykonywal agent (regule pilnuje services.runs)
-    model: str | None = Field(default=None, min_length=1, max_length=100)
+    model: str | None = Field(default=None, min_length=1, max_length=100, pattern=_BEZ_NUL)
     tool_calls: int | None = Field(default=None, ge=0, le=2_147_483_647)
     bez_agenta: bool = False
     # kroki weryfikujace (D27) w `run_finished`; None = runner nie sklasyfikowal (HAR-178)
@@ -937,7 +939,6 @@ class TicketPobrany(BaseModel):
 # --- zespol i zaproszenia (HAR-217) ---
 
 RolaNazwa = Literal["owner", "admin", "member", "viewer"]
-_BEZ_NUL = r"^[^\x00]*$"   # NUL wywraca PostgreSQL
 # tokeny resetu i zaproszenia maja 43 znaki; limit chroni przed ogromnym cialem zadania
 MAX_TOKEN = 200
 

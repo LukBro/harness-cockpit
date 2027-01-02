@@ -19,7 +19,8 @@ ten plik dla konsumenta artefaktu, gdy wybranym producentem jest krok z foreach 
 najblizszy niepominiety, a gdy wszyscy pominieci, najblizszy). Konsumenta, ktorego wszyscy
 producenci artefaktu z `consumes` wypadli, graf pomija. Gdy zginelo samo zrodlo `foreach` (bez
 `consumes`), graf pomija krok tylko przy utracie z presetu i bez `approval`; inaczej krok konczy sie
-bledem, o ile w repozytorium nie lezy starszy plik listy (HAR-248).
+bledem (HAR-248). Plik o tej nazwie z repozytorium nie zastepuje producentow, ktorzy wszyscy
+wypadli (HAR-319).
 
 Petla naprawcza (HAR-109, D28): krok z `on_fail: {retry, max}` po porazce wraca do celu `retry`
 (wszystkie kroki na sciezce `needs` od celu do kroku nieudanego) z raportem porazki jako
@@ -422,6 +423,8 @@ def _zrodlo_foreach(p: Przygotowany, krok: Krok) -> list[Any]:
     zrodlo = krok.foreach
     artefakt, _, pole = zrodlo.partition("#")
     sciezki = _wejscie(p, krok.id, artefakt)
+    if not sciezki:
+        raise PorazkaKroku(f"foreach {zrodlo}: producent {artefakt} pominięty, brak listy")
     if len(sciezki) != 1:
         raise PorazkaKroku(
             f"foreach {zrodlo}: niejednoznaczne źródło ({len(sciezki)} wersji artefaktu "
@@ -493,11 +496,13 @@ def _wejscie(p: Przygotowany, id_kroku: str, artefakt: str) -> list[str]:
     """Wejscia agenta dla artefaktu: sciezka bezwzgledna z kroku systemowego, sciezki wszystkich
     wariantow z producenta z `fanout > 1` albo `foreach` (N utrwalone, HAR-98), kopia zwyciezcy
     przy consensus, sciezka w katalogu runu od jedynego wariantu roli bez zapisu, inaczej sama
-    nazwa. Producenta wybiera `_producent`."""
+    nazwa. Producenta wybiera `_producent`. Gdy wszyscy producenci sa pominieci, wejscia nie ma."""
     krok = _producent(p, id_kroku, artefakt)
     if krok is None:
         # wszyscy producenci wypadli presetem: brak wejscia, nie plik o tej nazwie z repozytorium
         return [] if p.pominiete_presetem else [artefakt]
+    if krok.id in p.pominiete:     # `_producent` oddaje pominietego tylko, gdy pominieci wszyscy
+        return []
     if krok.skill is None:
         return [str(p.worktree.katalog_runu / krok.id / artefakt)]
     if krok.foreach is not None:

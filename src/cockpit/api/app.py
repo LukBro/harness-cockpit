@@ -46,6 +46,7 @@ from cockpit.settings import settings
 from . import auth, bus, konta, powiadomienia, runnery, ustawienia, zespol
 from .bledy import zarejestruj_obsluge_bledow
 from .schematy import (
+    _BEZ_NUL,
     Artefakt,
     BrakiImportu,
     CapabilitiesProjektu,
@@ -502,7 +503,7 @@ async def zuzycie_runu(
 @app.get("/api/zuzycie", response_model=ZuzycieZespolu,
          responses=odpowiedzi_bledow(401, 403, 422))
 async def zuzycie_zespolu(
-    project_id: str | None = Query(default=None),
+    project_id: str | None = Query(default=None, max_length=36, pattern=_BEZ_NUL),
     od: datetime | None = Query(default=None),      # poczatek okresu, wlacznie
     do: datetime | None = Query(default=None),      # koniec okresu, wylacznie
     k: Kontekst = Depends(kontekst_sesji),
