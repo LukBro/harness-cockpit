@@ -215,12 +215,12 @@ export function EkranGoscia({ komunikaty, pod, children }: { komunikaty?: ReactN
     <main className="box-border flex min-h-screen flex-col items-center justify-center p-4 font-sans">
       <div className="w-full max-w-[420px]">
         <div className="mb-7 text-center max-md:mb-6">
-          <h1 className="m-0 mb-1 text-[20px] font-semibold tracking-tight max-md:text-[24px]">Harness Cockpit</h1>
+          <h1 className="m-0 mb-1 text-[20px] font-semibold tracking-tight max-md:text-[24px] max-md:tracking-normal">Harness Cockpit</h1>
           <p className="m-0 text-[14px] text-muted max-md:text-[15px]">Buduj i obserwuj workflow agentowe</p>
         </div>
         {komunikaty}
         <div className={KARTA}>{children}</div>
-        {pod && <div className="mt-[18px] flex items-center justify-center gap-1.5 text-[13px] text-muted max-md:text-[15px]">{pod}</div>}
+        {pod && <div className="mt-[18px] flex items-center justify-center gap-1.5 text-[13px] text-muted max-md:mt-3 max-md:text-[15px]">{pod}</div>}
       </div>
     </main>
   );
@@ -435,7 +435,8 @@ export function Konto({
   return (
     <EkranGoscia
       komunikaty={komunikaty}
-      pod={rejestracja ? przelaczTryb : <>Nie masz konta? {przelaczTryb}</>}
+      // Ta sama struktura w obu trybach: React nie montuje przycisku od nowa i fokus zostaje.
+      pod={<>{!rejestracja && "Nie masz konta? "}{przelaczTryb}</>}
     >
       <h2 className={rejestracja ? NAGLOWEK : "sr-only"}>{rejestracja ? "Rejestracja" : "Logowanie"}</h2>
       {/* Siatka: "Nie pamiętam hasła" to jeden element, na komputerze przy etykiecie, na telefonie na koncu. */}
@@ -461,7 +462,7 @@ export function Konto({
             value={haslo}
             onChange={(e) => setHaslo(e.target.value)}
             required
-            className={cn(POLE, "col-span-2", !rejestracja && "mb-5")}
+            className={cn(POLE, "col-span-2", !rejestracja && "mb-5 max-md:mb-[18px]")}
           />
           {rejestracja && (
             <>
@@ -485,8 +486,8 @@ export function Konto({
           </div>
         </form>
         {googleDostepny && !rejestracja && (
-          <div className="col-span-2 mt-[18px] text-center">
-            <div className="mb-[18px] flex items-center gap-3 text-[12px] text-muted max-md:text-[13px]">
+          <div className="col-span-2 mt-[18px] text-center max-md:mt-4">
+            <div className="mb-[18px] max-md:mb-4 flex items-center gap-3 text-[12px] text-muted max-md:text-[13px]">
               <span className="h-px flex-1 bg-line" />
               albo
               <span className="h-px flex-1 bg-line" />
@@ -528,16 +529,17 @@ export function PanelKonta({ email, maHaslo, poUstawieniuHasla }: { email: strin
   const [blad, setBlad] = useState<string | null>(null);
   const [sukces, setSukces] = useState<string | null>(null);
   const [zajety, setZajety] = useState(false);
+  const [bladWylogowania, setBladWylogowania] = useState<string | null>(null);
 
   async function wyloguj(url: string) {
-    setBlad(null);
+    setBladWylogowania(null);
     try {
       const r = await fetchZSesja(url, { method: "POST" });
       // 401 wywolalo juz powrot do logowania; sukces to 204.
       if (r.status === 204) sesjaWygasla();
-      else if (r.status !== 401) setBlad(await komunikatBledu(r));
+      else if (r.status !== 401) setBladWylogowania(await komunikatBledu(r));
     } catch {
-      setBlad(KOMUNIKAT_SIEC);
+      setBladWylogowania(KOMUNIKAT_SIEC);
     }
   }
 
@@ -581,6 +583,11 @@ export function PanelKonta({ email, maHaslo, poUstawieniuHasla }: { email: strin
             Wyloguj ze wszystkich urządzeń
           </Przycisk>
         </div>
+        {bladWylogowania && (
+          <p role="alert" className="mt-4 mb-0 text-fail">
+            {bladWylogowania}
+          </p>
+        )}
       </div>
       <div className={KARTA}>
         <form onSubmit={zmienHaslo} className="max-w-[360px]">

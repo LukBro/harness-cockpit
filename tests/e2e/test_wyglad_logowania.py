@@ -183,6 +183,44 @@ def test_zacheta_do_zalozenia_konta_stoi_pod_karta(page, adres_kokpitu):
         assert element.bounding_box(timeout=LIMIT_MS)["y"] >= karta["y"] + karta["height"]
 
 
+def test_przelaczenie_logowania_i_rejestracji_z_klawiatury_zostawia_fokus_na_przelaczniku(
+    page, adres_kokpitu
+):
+    _otworz(page, adres_kokpitu, "logowanie", DESKTOP)
+    zaloz = page.get_by_role("button", name="Załóż konto", exact=True)
+    mam = page.get_by_role("button", name="Mam już konto", exact=True)
+    zaloz.focus()
+
+    page.keyboard.press("Enter")
+    expect(mam).to_be_focused(timeout=LIMIT_MS)
+    page.keyboard.press("Enter")
+    expect(zaloz).to_be_focused(timeout=LIMIT_MS)
+
+
+def test_blad_wylogowania_widac_w_karcie_z_przyciskami_wylogowania(zalogowana_strona):
+    page = zalogowana_strona
+    page.set_viewport_size(TELEFON)
+    page.route("**/api/konto/wyloguj",
+               lambda t: t.fulfill(status=500, json={"detail": "Wylogowanie nieudane."}))
+    page.get_by_test_id("pasek-dolny").get_by_role("button", name="Ja", exact=True).click()
+
+    page.get_by_role("button", name="Wyloguj", exact=True).click(timeout=LIMIT_MS)
+    komunikat = page.get_by_role("alert").filter(has_text="Wylogowanie nieudane.")
+    expect(komunikat).to_be_visible(timeout=LIMIT_MS)
+
+    # karta komunikatu: pierwszy przodek z tlem i ramka (jak w KARTA)
+    napisy = komunikat.evaluate("""e => {
+      for (let k = e.parentElement; k && k !== document.body; k = k.parentElement) {
+        const s = getComputedStyle(k);
+        if (s.backgroundColor !== 'rgba(0, 0, 0, 0)' && s.borderTopStyle !== 'none'
+            && parseFloat(s.borderTopWidth) > 0)
+          return [...k.querySelectorAll('button')].map(b => b.innerText.trim());
+      }
+      return null;
+    }""")
+    assert napisy == ["Wyloguj", "Wyloguj ze wszystkich urządzeń"], napisy
+
+
 @pytest.mark.parametrize(("fragment", "rola"), [("#zaproszenie=Ab_9-Z", "status"),
                                                 ("#google_blad=anulowano", "alert")],
                          ids=["zaproszenie", "blad_google"])
