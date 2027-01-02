@@ -107,9 +107,9 @@ def test_bez_aplikacji_oauth_nie_ma_przycisku_google_a_logowanie_haslem_dziala(
 
     expect(_przycisk_google(page)).to_have_count(0)
     expect(page.get_by_text(PODPIS)).to_have_count(0)
-    page.get_by_label("E-mail").fill(email)
+    page.get_by_label("Adres e-mail", exact=True).fill(email)
     page.get_by_label("Hasło", exact=True).fill(haslo)
-    page.get_by_role("button", name="Zaloguj", exact=True).click()
+    page.get_by_role("button", name="Zaloguj się", exact=True).click()
     _w_kokpicie(page)
 
 
@@ -122,6 +122,7 @@ def test_logowanie_przez_google_zaklada_konto_i_wpuszcza_do_kokpitu(page, adres_
 
     _w_kokpicie(page)
     assert len(_konta(google.email)) == 1
+    page.get_by_test_id("wejscie-w-konto").click()
     expect(page.get_by_role("button", name="Ustaw hasło", exact=True)).to_be_visible(
         timeout=LIMIT_MS)
     expect(page.get_by_label("Obecne hasło")).to_have_count(0)
@@ -170,6 +171,7 @@ def test_polaczenie_z_kontem_mowi_o_usunietym_hasle_a_nowe_mozna_ustawic_w_kokpi
     expect(page).not_to_have_url(re.compile("google="), timeout=LIMIT_MS)
     assert [w[0] for w in _konta(email)] == [user_id]
 
+    page.get_by_test_id("wejscie-w-konto").click()
     page.get_by_label("Nowe hasło").fill(NOWE_HASLO)
     page.get_by_role("button", name="Ustaw hasło", exact=True).click()
 

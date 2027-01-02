@@ -361,6 +361,105 @@ def test_builder_na_telefonie_pokazuje_tylko_zdanie_ze_dziala_na_komputerze(
     expect(page.get_by_test_id("pasek-boczny")).to_be_hidden()
 
 
+# ------------------------------------------------------------------- widok konta (HAR-322)
+
+def _wejscie_w_konto(page):
+    return page.get_by_test_id("wejscie-w-konto")
+
+
+def _widok_konta_otwarty(page) -> None:
+    expect(page.get_by_role("heading", name="Konto", exact=True)).to_be_visible(timeout=LIMIT_MS)
+    expect(page.get_by_role("button", name="Wyloguj", exact=True)).to_be_visible()
+    expect(page.get_by_test_id("tresc")).to_be_hidden()
+
+
+def _widok_konta_zamkniety(page) -> None:
+    expect(page.get_by_test_id("tresc")).to_be_visible(timeout=LIMIT_MS)
+    expect(page.get_by_role("button", name="Wyloguj", exact=True)).to_be_hidden()
+
+
+def test_na_dole_paska_bocznego_jest_wejscie_w_konto_z_adresem_a_sekcji_nadal_jest_siedem(
+    zalogowana_strona, dane_wlasciciela
+):
+    page = zalogowana_strona
+    wejscie = _wejscie_w_konto(page)
+
+    expect(wejscie).to_contain_text(dane_wlasciciela[0], timeout=LIMIT_MS)
+    expect(_nawigacja(page).get_by_role("button")).to_have_text(SEKCJE)
+    expect(_nawigacja(page).get_by_test_id("wejscie-w-konto")).to_have_count(0)
+    ramka, nawigacja = wejscie.bounding_box(), _nawigacja(page).bounding_box()
+    assert ramka["x"] + ramka["width"] <= 220, ramka
+    assert ramka["y"] >= nawigacja["y"] + nawigacja["height"], (ramka, nawigacja)
+    # przed wejsciem w konto jego tresc nie stoi na ekranie, ale jest zamontowana
+    expect(page.get_by_role("button", name="Wyloguj", exact=True)).to_be_hidden()
+    expect(page.get_by_label("Obecne hasło")).to_have_count(1)
+
+
+def test_widok_konta_zaslania_tresc_i_belke_a_zadna_sekcja_nie_jest_zaznaczona(zalogowana_strona):
+    page = zalogowana_strona
+
+    _wejscie_w_konto(page).click(timeout=LIMIT_MS)
+
+    _widok_konta_otwarty(page)
+    expect(_wejscie_w_konto(page)).to_have_attribute("aria-current", "page")
+    expect(page.get_by_test_id("belka-gorna")).to_be_hidden()
+    expect(_nawigacja(page).locator("[aria-current]")).to_have_count(0)
+    expect(page.get_by_role("complementary").get_by_role(
+        "button", name="Zmień hasło", exact=True)).to_be_visible()
+    glowne = page.get_by_role("complementary").get_by_role("button").evaluate_all("""przyciski => {
+        const probka = document.body.appendChild(document.createElement('div'));
+        probka.style.backgroundColor = 'var(--accent)';
+        const akcent = getComputedStyle(probka).backgroundColor;
+        probka.remove();
+        return przyciski.filter(p => getComputedStyle(p).backgroundColor === akcent)
+            .map(p => p.innerText.trim());
+    }""")
+    assert glowne == ["Zmień hasło"]
+
+    _nawigacja(page).get_by_role("button", name="Workflowy").click(timeout=LIMIT_MS)
+    _widok_konta_zamkniety(page)
+    expect(_wejscie_w_konto(page)).not_to_have_attribute("aria-current", "page")
+
+
+def test_wejscie_w_konto_i_powrot_nie_gubia_wpisanej_tresci_ani_formularza_hasla(
+    zalogowana_strona, tmp_path
+):
+    page = zalogowana_strona
+    _zasiej_projekt(tmp_path / "a", "Projekt A")
+    page.reload()
+    _projekt(page).select_option(label="Projekt A", timeout=LIMIT_MS)
+    page.get_by_role("tab", name="Wklej ręcznie", exact=True).click()
+    tresc_ticketu = page.get_by_label("Treść ticketu")
+    tresc_ticketu.fill("niezapisana tresc")
+
+    _wejscie_w_konto(page).click(timeout=LIMIT_MS)
+    expect(tresc_ticketu).to_be_hidden()
+    expect(tresc_ticketu).to_have_count(1)
+    page.get_by_label("Nowe hasło").fill("wpisane-i-niewyslane")
+    _pozycja(page, "Workflowy").click()   # sekcja, ktora byla otwarta przed wejsciem w konto
+
+    _widok_konta_zamkniety(page)
+    expect(tresc_ticketu).to_have_value("niezapisana tresc")
+    expect(_pozycja(page, "Workflowy")).to_have_attribute("aria-current", "page")
+    _wejscie_w_konto(page).click()
+    expect(page.get_by_label("Nowe hasło")).to_have_value("wpisane-i-niewyslane")
+
+
+def test_cofniecie_w_przegladarce_zamyka_widok_konta_na_komputerze(
+    zalogowana_strona, adres_kokpitu
+):
+    page = zalogowana_strona
+    _pozycja(page, "Runy").click()
+    _wejscie_w_konto(page).click(timeout=LIMIT_MS)
+    _widok_konta_otwarty(page)
+
+    page.go_back(timeout=LIMIT_MS)
+
+    expect(page).to_have_url(_sciezka(adres_kokpitu, "Workflowy"), timeout=LIMIT_MS)
+    _widok_konta_zamkniety(page)
+    expect(_pozycja(page, "Workflowy")).to_have_attribute("aria-current", "page")
+
+
 # -------------------------------------------------------------------- kryterium 5: tryb ciemny
 
 def test_w_trybie_ciemnym_tlo_nawigacji_i_tresci_zmienia_sie_we_wszystkich_sekcjach(

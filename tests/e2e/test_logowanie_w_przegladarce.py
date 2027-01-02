@@ -38,17 +38,27 @@ def otworz_kontekst(browser, zdejmij_podstawione_trasy):
 
 def _zaloguj(strona: Page, adres: str, email: str, haslo: str) -> None:
     strona.goto(adres)
-    strona.get_by_label("E-mail").fill(email)
+    strona.get_by_label("Adres e-mail", exact=True).fill(email)
     strona.get_by_label("Hasło", exact=True).fill(haslo)
-    strona.get_by_role("button", name="Zaloguj", exact=True).click()
+    strona.get_by_role("button", name="Zaloguj się", exact=True).click()
     expect(strona.get_by_role("button", name="Uruchom")).to_be_visible()
 
 
+def _wejdz_w_konto(strona: Page) -> None:
+    strona.get_by_test_id("wejscie-w-konto").click()
+
+
+def _wroc_z_konta(strona: Page) -> None:
+    strona.get_by_role("button", name="Workflowy", exact=True).click()
+
+
 def _wyloguj(strona: Page) -> None:
+    _wejdz_w_konto(strona)
     strona.get_by_role("button", name="Wyloguj", exact=True).click()
 
 
 def _zmien_haslo(strona: Page, stare: str, nowe: str) -> None:
+    _wejdz_w_konto(strona)
     strona.get_by_label("Obecne hasło").fill(stare)
     strona.get_by_label("Nowe hasło").fill(nowe)
     strona.get_by_role("button", name="Zmień hasło", exact=True).click()
@@ -56,6 +66,7 @@ def _zmien_haslo(strona: Page, stare: str, nowe: str) -> None:
     expect(strona.get_by_role("complementary").get_by_role("status")).to_have_text(
         "Hasło zmienione."
     )
+    _wroc_z_konta(strona)
 
 
 def _ekran_logowania_widoczny(strona: Page) -> None:
@@ -136,6 +147,7 @@ def test_wylogowanie_ze_wszystkich_urzadzen_konczy_obie_sesje(
     _zaloguj(pierwsza, adres_kokpitu, email, haslo)
     _zaloguj(druga, adres_kokpitu, email, haslo)
 
+    _wejdz_w_konto(pierwsza)
     pierwsza.get_by_role(
         "button", name="Wyloguj ze wszystkich urządzeń", exact=True
     ).click()
@@ -155,9 +167,11 @@ def test_sesja_uniewazniona_w_trakcie_pracy_wraca_do_logowania_bez_przeladowania
     druga = otworz_kontekst().new_page()
     _zaloguj(pierwsza, adres_kokpitu, email, haslo)
     _zaloguj(druga, adres_kokpitu, email, haslo)
+    _wejdz_w_konto(druga)   # przed uniewaznieniem: potem karta moze sama przejsc do logowania
     _zmien_haslo(pierwsza, haslo, NOWE_HASLO)
 
-    _wyloguj(druga)   # bez przeladowania: serwer odpowie 401, bo sesja juz nie istnieje
+    # bez przeladowania: serwer odpowie 401, bo sesja juz nie istnieje
+    druga.get_by_role("button", name="Wyloguj", exact=True).click()
 
     _ekran_logowania_widoczny(druga)
 
@@ -190,7 +204,7 @@ def test_rejestracja_nowego_konta_formularzem_konczy_sie_widokiem_zalogowanego(
 
     strona.get_by_role("button", name="Załóż konto", exact=True).click()
     expect(strona.get_by_role("heading", name="Rejestracja")).to_be_visible()
-    strona.get_by_label("E-mail").fill(f"nowy-{uuid.uuid4().hex[:10]}@example.com")
+    strona.get_by_label("Adres e-mail", exact=True).fill(f"nowy-{uuid.uuid4().hex[:10]}@example.com")
     strona.get_by_label("Hasło", exact=True).fill("haslo-nowego-konta-1")
     strona.get_by_role("button", name="Zarejestruj", exact=True).click()
 
@@ -206,9 +220,9 @@ def test_bledne_haslo_przy_logowaniu_pokazuje_komunikat_i_zostawia_ekran_logowan
     strona = kontekst.new_page()
     strona.goto(adres_kokpitu)
 
-    strona.get_by_label("E-mail").fill(email)
+    strona.get_by_label("Adres e-mail", exact=True).fill(email)
     strona.get_by_label("Hasło", exact=True).fill(haslo + "-bledne")   # jedna zla proba
-    strona.get_by_role("button", name="Zaloguj", exact=True).click()
+    strona.get_by_role("button", name="Zaloguj się", exact=True).click()
 
     expect(strona.get_by_role("alert")).to_contain_text("nieprawidłowy adres lub hasło")
     _ekran_logowania_widoczny(strona)
@@ -221,6 +235,7 @@ def test_zle_obecne_haslo_przy_zmianie_pokazuje_blad_ale_nie_konczy_sesji(
     email, haslo = dane_wlasciciela
     strona = otworz_kontekst().new_page()
     _zaloguj(strona, adres_kokpitu, email, haslo)
+    _wejdz_w_konto(strona)
 
     strona.get_by_label("Obecne hasło").fill(haslo + "-bledne")   # jedna zla proba
     strona.get_by_label("Nowe hasło").fill(NOWE_HASLO)
@@ -228,6 +243,7 @@ def test_zle_obecne_haslo_przy_zmianie_pokazuje_blad_ale_nie_konczy_sesji(
 
     expect(strona.get_by_role("alert")).to_contain_text("nieprawidłowe hasło")
     expect(strona.get_by_label("Obecne hasło")).to_be_visible()   # formularz zostaje na ekranie
+    _wroc_z_konta(strona)
     _widok_zalogowanego_widoczny(strona)
     strona.reload()
     _widok_zalogowanego_widoczny(strona)
@@ -241,6 +257,7 @@ def test_wygasla_sesja_w_formularzu_zmiany_hasla_wraca_do_logowania_zamiast_bled
     druga = otworz_kontekst().new_page()
     _zaloguj(pierwsza, adres_kokpitu, email, haslo)
     _zaloguj(druga, adres_kokpitu, email, haslo)
+    _wejdz_w_konto(druga)
     _zmien_haslo(pierwsza, haslo, NOWE_HASLO)   # unieważnia sesję drugiej karty
 
     # bez przeladowania: poprawne obecne hasło, ale serwer odpowie 401 (sesja nie istnieje)
@@ -304,9 +321,9 @@ def _wygas_sesje_przy_otwartym_widoku_runu(
         lambda route: route.fulfill(status=200, json=[]),
     )
     pierwsza.goto(f"{adres_kokpitu}/?run={run_id}")
-    pierwsza.get_by_label("E-mail").fill(email)
+    pierwsza.get_by_label("Adres e-mail", exact=True).fill(email)
     pierwsza.get_by_label("Hasło", exact=True).fill(haslo)
-    pierwsza.get_by_role("button", name="Zaloguj", exact=True).click()
+    pierwsza.get_by_role("button", name="Zaloguj się", exact=True).click()
     _widok_zalogowanego_widoczny(pierwsza)
     for _ in range(100):   # strumien otwiera sie po wejsciu w widok runu
         if zadania_strumienia:
@@ -316,6 +333,7 @@ def _wygas_sesje_przy_otwartym_widoku_runu(
 
     druga = otworz_kontekst().new_page()
     _zaloguj(druga, adres_kokpitu, email, haslo)
+    _wejdz_w_konto(druga)
     druga.get_by_role("button", name="Wyloguj ze wszystkich urządzeń", exact=True).click()
 
     expect(pierwsza.get_by_role("alert")).to_have_text("Sesja wygasła, zaloguj się")
@@ -344,9 +362,9 @@ def test_komunikat_o_wygaslej_sesji_znika_po_ponownym_zalogowaniu_i_nie_wraca_po
         adres_kokpitu, czysta_baza, email, haslo, otworz_kontekst)
 
     # ta sama karta, bez przeladowania: zalogowanie z formularza pod komunikatem
-    strona.get_by_label("E-mail").fill(email)
+    strona.get_by_label("Adres e-mail", exact=True).fill(email)
     strona.get_by_label("Hasło", exact=True).fill(haslo)
-    strona.get_by_role("button", name="Zaloguj", exact=True).click()
+    strona.get_by_role("button", name="Zaloguj się", exact=True).click()
     _widok_zalogowanego_widoczny(strona)
 
     _wyloguj(strona)   # zwykle wylogowanie: ekran logowania bez starego komunikatu

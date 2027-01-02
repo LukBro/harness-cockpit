@@ -26,7 +26,7 @@ function Licznik({ licznik }: { licznik: number }) {
   );
 }
 
-export function Nawigacja({ adres, idz, licznik }: { adres: Adres; idz: (a: Adres) => void; licznik: number }) {
+export function Nawigacja({ adres, idz, licznik }: { adres: Adres | null; idz: (a: Adres) => void; licznik: number }) {
   return (
     <nav aria-label="Sekcje">
       {SEKCJE.map((s) => (
