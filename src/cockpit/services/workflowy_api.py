@@ -273,7 +273,7 @@ def _podsumowanie_presetu(
 
     po_id = {k.id: k for k in efektywny.kroki}
     # niepominiete, a bez listy (utrata spoza presetu albo `approval`): silnik konczy je bledem bez
-    # agenta, o ile w repozytorium nie lezy starszy plik listy
+    # agenta
     bez_listy: set[str] = set()
     for krok in efektywny.kroki:
         if krok.id in wylaczone:
@@ -302,8 +302,7 @@ def _podsumowanie_presetu(
             elif pada:
                 ostrzezenia.append(
                     f"krok {krok.id}: zabraknie wejścia {artefakt} "
-                    f"(krok {producenci[0]} nie ruszy); krok zakończy się błędem, "
-                    "chyba że w repozytorium leży starszy plik o tej nazwie")
+                    f"(krok {producenci[0]} nie ruszy); krok zakończy się błędem")
     # potomkowie kroku, ktory padnie, tez nie rusza: ta sama regula co w silniku
     utracone, _ = kaskada_pominiec(
         efektywny, rejestr, capabilities, dict.fromkeys(bez_listy, "nieudany"), wylaczone)
