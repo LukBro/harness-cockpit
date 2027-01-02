@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Builder } from "./Builder";
-import { fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, przeladujPoZgodzie, zgodaNaPrzeladowanie, ustawPoUtracieCzlonkostwa, ustawOsobe, ustawPoZmianieZespolu, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, wytnijWynikGoogle, type Ja } from "./Konto";
+import { EkranGoscia, fetchZSesja, Konto, odswiezSesje, PanelKonta, poZmianieZespolu, przeladujPoZgodzie, zgodaNaPrzeladowanie, ustawPoUtracieCzlonkostwa, ustawOsobe, ustawPoZmianieZespolu, ustawPowrotDoLogowania, ustawToken, ustawZespol, wytnijTokenResetu, wytnijWynikGoogle, type Ja } from "./Konto";
 import { Ustawienia } from "./Ustawienia";
 import { Skille } from "./Skille";
 import { PrzyjecieZaproszenia, zaproszenieZAdresu } from "./Zespol";
@@ -230,26 +230,30 @@ export function App() {
   if (stan === "ladowanie") return <main />;
   if (stan === "blad") {
     return (
-      <main style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto" }}>
-        <p style={{ color: "var(--fail)" }}>{KOMUNIKAT_SIEC}</p>
-      </main>
+      <EkranGoscia>
+        <p className="m-0 text-fail">{KOMUNIKAT_SIEC}</p>
+      </EkranGoscia>
     );
   }
   if (stan === "gosc") {
     return (
-      <>
-        {komunikatLogowania && (
-          <p role="alert" style={{ color: "var(--fail)", fontFamily: "system-ui", maxWidth: 720, margin: "40px auto 0" }}>
-            {komunikatLogowania}
-          </p>
-        )}
-        {zaproszenie && (
-          <p role="status" style={{ fontFamily: "system-ui", maxWidth: 360, margin: "40px auto 0" }}>
-            {KOMUNIKAT_ZAPROSZENIE}
-          </p>
-        )}
-        <Konto onZalogowano={poZalogowaniu} />
-      </>
+      <Konto
+        onZalogowano={poZalogowaniu}
+        komunikaty={
+          <>
+            {komunikatLogowania && (
+              <p role="alert" className="mt-0 mb-4 text-center text-[14px] text-fail">
+                {komunikatLogowania}
+              </p>
+            )}
+            {zaproszenie && (
+              <p role="status" className="mt-0 mb-4 text-center text-[14px]">
+                {KOMUNIKAT_ZAPROSZENIE}
+              </p>
+            )}
+          </>
+        }
+      />
     );
   }
   if (zaproszenie) return <PrzyjecieZaproszenia key={zaproszenie} token={zaproszenie} inneKonto={zalogujNaInneKonto} />;
@@ -262,7 +266,7 @@ export function App() {
 function WidokZalogowany({ email, rola, maHaslo, poUstawieniuHasla, polaczonoZGoogle, poWygasnieciuSesji, niezapisaneWBuilderze, moznaPorzucic }: { email: string; rola: string; maHaslo: boolean; poUstawieniuHasla: () => void; polaczonoZGoogle: boolean; poWygasnieciuSesji: () => void; niezapisaneWBuilderze: RefObject<boolean>; moznaPorzucic: () => boolean }) {
   const { stan: stanRunnera, runnery } = useStanRunnera();
   const projekt = useProjekt(stanRunnera === "offline");
-  const { adres, idz, otworzRun, zapomnijRun } = useTrasa();
+  const { adres, idz, otworzRun, zapomnijRun, ja, pokazJa } = useTrasa();
   const powiadomienia = usePowiadomienia();
   // Obiekt, nie napis: ponowny wybor tego samego runu tez ma go otworzyc.
   const [wybrany, setWybrany] = useState<{ id: string; stepId?: string | null }>();
@@ -314,20 +318,20 @@ function WidokZalogowany({ email, rola, maHaslo, poUstawieniuHasla, polaczonoZGo
     powiadomienia.oznaczPrzeczytane(p.id);
     otworz(p.run_id, p.step_id);
   }
+  const alertZespolu = zmienionyZespol && (
+    <div role="alert" className="bg-ground px-4 pt-4 text-fail md:px-7">
+      W innej karcie zmieniono zespół lub konto. Zapis z tej karty jest niemożliwy.{" "}
+      <button type="button" onClick={() => przeladujPoZgodzie("/")}>
+        Przeładuj i porzuć niezapisane zmiany
+      </button>
+    </div>
+  );
   return (
-    <Powloka adres={adres} idz={idz} belka={<><PrzelacznikZespolu moznaPorzucic={moznaPorzucic} /><WyborProjektu projekt={projektWBelce} /></>} konto={<PanelKonta email={email} maHaslo={maHaslo} poUstawieniuHasla={poUstawieniuHasla} />} licznik={powiadomienia.dane?.nieprzeczytane ?? 0}>
+    <Powloka adres={adres} idz={idz} ja={ja} pokazJa={pokazJa} email={email} belka={<><PrzelacznikZespolu moznaPorzucic={moznaPorzucic} /><WyborProjektu projekt={projektWBelce} /></>} konto={<PanelKonta email={email} maHaslo={maHaslo} poUstawieniuHasla={poUstawieniuHasla} />} licznik={powiadomienia.dane?.nieprzeczytane ?? 0} alert={alertZespolu}>
       {polaczonoZGoogle && (
         <p role="status" className="mb-4">
           {KOMUNIKAT_POLACZONO}
         </p>
-      )}
-      {zmienionyZespol && (
-        <div role="alert" className="mb-4 text-fail">
-          W innej karcie zmieniono zespół lub konto. Zapis z tej karty jest niemożliwy.{" "}
-          <button type="button" onClick={() => przeladujPoZgodzie("/")}>
-            Przeładuj i porzuć niezapisane zmiany
-          </button>
-        </div>
       )}
       {/* Run zostaje zamontowany (strumien zdarzen, formularz): ukrywamy stylem. */}
       <div className="lg:-mr-7 lg:-mb-7 lg:flex lg:min-h-[calc(100vh-60px)] lg:first:-mt-7" style={{ display: adres === "/" ? undefined : "none" }}>
@@ -373,7 +377,7 @@ function WidokZalogowany({ email, rola, maHaslo, poUstawieniuHasla, polaczonoZGo
           <div className="max-md:hidden">
             <Builder
               key={projekt.projektId}
-              widoczny={adres === "/builder"}
+              widoczny={adres === "/builder" && !ja}
               runnery={runnery}
               projekty={projekt.projekty}
               idz={idz}

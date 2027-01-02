@@ -76,13 +76,15 @@ def kaskada_pominiec(
 
     Zwraca (nowe pominiecia, kroki pominiete przez preset takze kaskadowo). Utrata samego zrodla
     `foreach` (spoza `consumes`) pomija krok tylko, gdy pochodzi z presetu; inaczej silnik konczy
-    go bledem, a potomkowie nie ruszaja (o ile w repozytorium nie lezy starszy plik listy).
+    go bledem, a potomkowie nie ruszaja.
     Krok z `approval` nie wypada przez utrate wejscia, ktorej
-    zrodlem jest preset. Inne powody dzialaja jak dla kazdego kroku."""
+    zrodlem jest preset. Inne powody dzialaja jak dla kazdego kroku. Za pominietym krokiem
+    z `approval` nie rusza nic: decyzja czlowieka nie zapadla (approval_required)."""
     ids = [k.id for k in workflow.kroki]
     needs = {k.id: list(k.needs) for k in workflow.kroki}
     krok_po_id = {k.id: k for k in workflow.kroki}
     kontrakty = {k.id: _kontrakt(k, rejestr) for k in workflow.kroki}
+    producenci_krokow = producenci_wejsc(workflow, rejestr)
     przodkowie = {i: _przodkowie(i, needs) for i in ids}
     lokalne = {i: stany.get(i, "oczekuje") for i in ids}
     pominiecia: dict[str, tuple[PowodPominiecia, str]] = {}
@@ -98,10 +100,7 @@ def kaskada_pominiec(
         """(powod, czy zrodlem jest preset); utrata spoza presetu wygrywa."""
         presetowy = None
         consumes = kontrakty[i].consumes
-        zrodlo = (krok_po_id[i].foreach or "").partition("#")[0]    # tez wejscie kroku (HAR-248)
-        for artefakt in dict.fromkeys([*consumes, zrodlo]):
-            producenci = [
-                p for p in ids if p in przodkowie[i] and artefakt in kontrakty[p].produces]
+        for artefakt, producenci in producenci_krokow[i].items():
             if not producenci or not all(utracone(p) for p in producenci):
                 continue
             wpis = (PowodPominiecia.brak_wejscia,
@@ -133,6 +132,12 @@ def kaskada_pominiec(
         for capability in kontrakty[i].needs:
             if capability not in capabilities:
                 return PowodPominiecia.brak_capability, f"brak capability {capability}"
+        # na koncu: wczesniejsze powody zostaja bez zmian
+        for przodek in ids:
+            if (przodek in przodkowie[i] and krok_po_id[przodek].approval
+                    and lokalne[przodek] == "pominiety"):
+                return (PowodPominiecia.brak_wejscia,
+                        f"brak wejścia: decyzja zatwierdzenia z kroku {przodek}")
         return None
 
     # pominiete wczesniej: powodu w stanach nie ma, wiec zrodla presetu liczymy od nowa,
@@ -165,6 +170,22 @@ def kaskada_pominiec(
             break
     uporzadkowane = {i: pominiecia[i] for i in ids if i in pominiecia}
     return uporzadkowane, frozenset(z_presetu | {i for i in wylaczone if lokalne[i] == "pominiety"})
+
+
+def producenci_wejsc(workflow: Workflow, rejestr: Rejestr) -> dict[str, dict[str, list[str]]]:
+    """Krok -> wejscie (`consumes` i zrodlo `foreach`) -> przodkowie, ktorzy je produkuja
+    (w kolejnosci z pliku)."""
+    needs = {k.id: list(k.needs) for k in workflow.kroki}
+    kontrakty = {k.id: _kontrakt(k, rejestr) for k in workflow.kroki}
+    wynik: dict[str, dict[str, list[str]]] = {}
+    for krok in workflow.kroki:
+        przodkowie = _przodkowie(krok.id, needs)
+        zrodlo = (krok.foreach or "").partition("#")[0]    # tez wejscie kroku (HAR-248)
+        wynik[krok.id] = {
+            artefakt: [
+                p for p in needs if p in przodkowie and artefakt in kontrakty[p].produces]
+            for artefakt in dict.fromkeys([*kontrakty[krok.id].consumes, zrodlo])}
+    return wynik
 
 
 @dataclass(frozen=True)

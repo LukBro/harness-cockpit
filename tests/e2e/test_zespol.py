@@ -231,7 +231,7 @@ def test_przelaczenie_w_drugiej_karcie_przy_otwartym_runie_pokazuje_nowy_zespol_
 
     _aktywny_w_przelaczniku(page, NAZWA_B)
     expect(page).to_have_url(f"{adres_kokpitu}/", timeout=LIMIT_MS)
-    expect(page.get_by_role("button", name="Zaloguj", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="Zaloguj się", exact=True)).to_have_count(0)
     expect(page.get_by_text("Sesja wygasła")).to_have_count(0)
     assert _zespoly_sesji(czysta_baza, email) == {zespol_b}
 
@@ -250,11 +250,11 @@ def _czlonek_tylko_jednego_zespolu(url: str, tenant_id: str, email: str, haslo: 
 
 
 def _zaloguj(page, email: str, haslo: str) -> None:
-    page.get_by_label("E-mail").fill(email, timeout=LIMIT_MS)
+    page.get_by_label("Adres e-mail", exact=True).fill(email, timeout=LIMIT_MS)
     page.get_by_label("Hasło", exact=True).fill(haslo, timeout=LIMIT_MS)
     with page.expect_response(
             lambda r: r.url.endswith("/api/konto/logowanie"), timeout=LIMIT_MS) as odpowiedz:
-        page.get_by_role("button", name="Zaloguj", exact=True).click(timeout=LIMIT_MS)
+        page.get_by_role("button", name="Zaloguj się", exact=True).click(timeout=LIMIT_MS)
     assert odpowiedz.value.status == 200, odpowiedz.value.text()
 
 
@@ -274,8 +274,9 @@ def test_usunieta_i_wylogowana_osoba_loguje_sie_z_linku_i_przyjmuje_nowe_zaprosz
         gosc.goto(adres_kokpitu)
         _zaloguj(gosc, email, haslo)
         _aktywny_w_przelaczniku(gosc, NAZWA_A)
+        gosc.get_by_test_id("wejscie-w-konto").click(timeout=LIMIT_MS)
         gosc.get_by_role("button", name="Wyloguj", exact=True).click(timeout=LIMIT_MS)
-        expect(gosc.get_by_role("button", name="Zaloguj", exact=True)).to_be_visible(timeout=LIMIT_MS)
+        expect(gosc.get_by_role("button", name="Zaloguj się", exact=True)).to_be_visible(timeout=LIMIT_MS)
         gosc.close()
 
         wlasciciel.goto(adres_kokpitu)
@@ -334,7 +335,7 @@ def test_zaproszona_osoba_dolacza_z_linku_a_po_usunieciu_wraca_do_swojego_zespol
         gosc = kontekst.new_page()
         gosc.goto(link)
         gosc.get_by_role("button", name="Załóż konto", exact=True).click(timeout=LIMIT_MS)
-        gosc.get_by_label("E-mail").fill(email, timeout=LIMIT_MS)
+        gosc.get_by_label("Adres e-mail", exact=True).fill(email, timeout=LIMIT_MS)
         gosc.get_by_label("Hasło", exact=True).fill(haslo, timeout=LIMIT_MS)
         gosc.get_by_label("Nazwa zespołu").fill(wlasny, timeout=LIMIT_MS)
         gosc.get_by_role("button", name="Zarejestruj", exact=True).click(timeout=LIMIT_MS)
@@ -480,11 +481,12 @@ def _druga_karta_loguje(page, adres_kokpitu: str, email: str, haslo: str) -> Non
     zeby jej wlasne zadania nie obracaly tokenu CSRF w trakcie testu."""
     druga = page.context.new_page()
     druga.goto(adres_kokpitu)
+    druga.get_by_test_id("wejscie-w-konto").click(timeout=LIMIT_MS)
     druga.get_by_role("button", name="Wyloguj", exact=True).click(timeout=LIMIT_MS)
-    druga.get_by_label("E-mail").fill(email, timeout=LIMIT_MS)
+    druga.get_by_label("Adres e-mail", exact=True).fill(email, timeout=LIMIT_MS)
     druga.get_by_label("Hasło", exact=True).fill(haslo, timeout=LIMIT_MS)
-    druga.get_by_role("button", name="Zaloguj", exact=True).click(timeout=LIMIT_MS)
-    expect(druga.get_by_text(email)).to_be_visible(timeout=LIMIT_MS)
+    druga.get_by_role("button", name="Zaloguj się", exact=True).click(timeout=LIMIT_MS)
+    expect(druga.get_by_test_id("wejscie-w-konto")).to_contain_text(email, timeout=LIMIT_MS)
     druga.close()
 
 
@@ -508,7 +510,7 @@ def test_opuszczenie_zespolu_w_karcie_poprzedniej_osoby_nie_usuwa_czlonkostwa_os
 
     assert _rola(czysta_baza, druga_osoba, zespol) == RolaWZespole.member
     assert len(zadania) == 1, f"zapis wyslany raz i nieponowiony: {zadania}"
-    expect(page.get_by_text(druga_osoba)).to_be_visible(timeout=LIMIT_MS)
+    expect(page.get_by_test_id("wejscie-w-konto")).to_contain_text(druga_osoba, timeout=LIMIT_MS)
     expect(page).to_have_url(f"{adres_kokpitu}/", timeout=LIMIT_MS)
 
 
@@ -566,10 +568,11 @@ def test_wyloguj_w_karcie_poprzedniej_osoby_nie_konczy_sesji_osoby_bez_czlonkost
 
     _w_bazie(czysta_baza, odbierz_czlonkostwo)
 
+    page.get_by_test_id("wejscie-w-konto").click(timeout=LIMIT_MS)
     page.get_by_role("button", name="Wyloguj", exact=True).click(timeout=LIMIT_MS)
 
     # ekran logowania pojawia sie z poprawka i bez niej, wiec rozstrzyga asercja na sesji
-    expect(page.get_by_role("button", name="Zaloguj", exact=True)).to_be_visible(timeout=LIMIT_MS)
+    expect(page.get_by_role("button", name="Zaloguj się", exact=True)).to_be_visible(timeout=LIMIT_MS)
     assert _w_bazie(czysta_baza, uniewaznienia) == [None], "sesja drugiej osoby zakonczona"
     expect(page.get_by_text("Twoje konto nie należy do żadnego zespołu.")).to_be_visible(
         timeout=LIMIT_MS)

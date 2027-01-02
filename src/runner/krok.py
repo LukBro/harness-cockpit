@@ -321,8 +321,9 @@ async def _czytaj_zdarzenia_agenta(
             stan.wynik = zdarzenie
         elif zdarzenie["type"] == "system" and zdarzenie.get("subtype") == "init":
             model = zdarzenie.get("model")
-            # dluzsza nazwa nie zmiesci sie w kolumnie: brak pomiaru, nie porazka runu
-            if isinstance(model, str) and 0 < len(model) <= LIMIT_MODELU:
+            # za dluga nazwa nie zmiesci sie w kolumnie, a znaku NUL PostgreSQL nie przyjmie:
+            # brak pomiaru, nie porazka runu
+            if isinstance(model, str) and 0 < len(model) <= LIMIT_MODELU and "\x00" not in model:
                 stan.model = model
         elif zdarzenie["type"] == "assistant":
             wiadomosc = zdarzenie.get("message")

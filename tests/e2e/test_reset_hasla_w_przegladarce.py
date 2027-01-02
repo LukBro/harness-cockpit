@@ -2,7 +2,7 @@
 
 Poczta to atrapa SMTP na surowych gniazdach w watku testu (smtpd nie istnieje w Pythonie 3.12,
 nowych zaleznosci nie dokladamy). Atrapa nie oferuje STARTTLS, a kokpit ma go wylaczony.
-Selektory UI wg kontraktu: "Zapomniałem hasła", "Wyślij wiadomość testową", sekcja "Poczta"
+Selektory UI wg kontraktu: "Nie pamiętam hasła", "Wyślij wiadomość testową", sekcja "Poczta"
 (aria-label), przyciski "Ustawienia" i "Workflowy", pole "Nowe hasło".
 """
 from __future__ import annotations
@@ -148,9 +148,9 @@ def _otworz_logowanie(strona: Page, adres: str) -> None:
 
 def _zaloguj(strona: Page, adres: str, email: str, haslo: str) -> None:
     _otworz_logowanie(strona, adres)
-    strona.get_by_label("E-mail").fill(email)
+    strona.get_by_label("Adres e-mail", exact=True).fill(email)
     strona.get_by_label("Hasło", exact=True).fill(haslo)
-    strona.get_by_role("button", name="Zaloguj", exact=True).click()
+    strona.get_by_role("button", name="Zaloguj się", exact=True).click()
     expect(strona.get_by_role("button", name="Uruchom")).to_be_visible(timeout=LIMIT_MS)
 
 
@@ -228,10 +228,10 @@ def zalogowana_strona_bez_resetu(page, adres_kokpitu, dane_wlasciciela):
     """Najpierw ekran logowania bez linku resetu (kokpit bez poczty), potem zalogowanie."""
     email, haslo = dane_wlasciciela
     _otworz_logowanie(page, adres_kokpitu)
-    expect(page.get_by_text("Zapomniałem hasła")).to_have_count(0)
-    page.get_by_label("E-mail").fill(email)
+    expect(page.get_by_text("Nie pamiętam hasła")).to_have_count(0)
+    page.get_by_label("Adres e-mail", exact=True).fill(email)
     page.get_by_label("Hasło", exact=True).fill(haslo)
-    page.get_by_role("button", name="Zaloguj", exact=True).click()
+    page.get_by_role("button", name="Zaloguj się", exact=True).click()
     expect(page.get_by_role("button", name="Uruchom")).to_be_visible(timeout=LIMIT_MS)
     return page
 
@@ -242,8 +242,8 @@ def test_reset_hasla_linkiem_z_listu_zmienia_haslo_a_drugie_uzycie_linku_jest_od
     email, haslo = dane_wlasciciela
     _otworz_logowanie(page, adres_kokpitu)
 
-    page.get_by_text("Zapomniałem hasła").click()
-    page.get_by_label("E-mail").fill(email)
+    page.get_by_text("Nie pamiętam hasła").click()
+    page.get_by_label("Adres e-mail", exact=True).fill(email)
     page.get_by_role("button", name=re.compile(r"wyślij|reset|link", re.I)).click()
     expect(page.get_by_role("status")).to_have_text(KOMUNIKAT_RESETU, timeout=LIMIT_MS)
 
@@ -353,8 +353,8 @@ def test_po_prosbie_o_link_komunikat_i_blad_znikaja_przy_kolejnej_prosbie_i_po_p
 
     page.route("**/api/konto/reset", obsluz)
     _otworz_logowanie(page, adres_kokpitu)
-    page.get_by_text("Zapomniałem hasła").click()
-    page.get_by_label("E-mail").fill(email)
+    page.get_by_text("Nie pamiętam hasła").click()
+    page.get_by_label("Adres e-mail", exact=True).fill(email)
     wyslij = page.get_by_role("button", name="Wyślij link")
     alert, status = page.get_by_role("alert"), page.get_by_role("status")
 
@@ -372,7 +372,7 @@ def test_po_prosbie_o_link_komunikat_i_blad_znikaja_przy_kolejnej_prosbie_i_po_p
 
     page.get_by_role("button", name="Wróć do logowania").click()
     expect(page.get_by_role("heading", name="Logowanie")).to_be_visible(timeout=LIMIT_MS)
-    page.get_by_text("Zapomniałem hasła").click()
+    page.get_by_text("Nie pamiętam hasła").click()
     expect(alert).to_have_count(0)
 
 
@@ -381,14 +381,14 @@ def test_powrot_z_ekranu_prosby_o_link_czysci_komunikat_o_wyslanym_linku(
 ):
     email, _ = dane_wlasciciela
     _otworz_logowanie(page, adres_kokpitu)
-    page.get_by_text("Zapomniałem hasła").click()
-    page.get_by_label("E-mail").fill(email)
+    page.get_by_text("Nie pamiętam hasła").click()
+    page.get_by_label("Adres e-mail", exact=True).fill(email)
     page.get_by_role("button", name="Wyślij link").click()
     expect(page.get_by_role("status")).to_have_text(KOMUNIKAT_RESETU, timeout=LIMIT_MS)
 
     page.get_by_role("button", name="Wróć do logowania").click()
     expect(page.get_by_role("heading", name="Logowanie")).to_be_visible(timeout=LIMIT_MS)
-    page.get_by_text("Zapomniałem hasła").click()
+    page.get_by_text("Nie pamiętam hasła").click()
 
     expect(page.get_by_role("status")).to_have_count(0)
 
@@ -402,11 +402,11 @@ def test_link_zapomnialem_hasla_nie_pojawia_sie_przed_odpowiedzia_konfiguracji(
     expect(page.get_by_role("heading", name="Logowanie")).to_be_visible(timeout=LIMIT_MS)
     page.wait_for_timeout(300)   # odpowiedz wstrzymana: czas, w ktorym bledny stan poczatkowy pokazalby link
     assert len(wstrzymane) == 1
-    expect(page.get_by_text("Zapomniałem hasła")).to_have_count(0)
+    expect(page.get_by_text("Nie pamiętam hasła")).to_have_count(0)
 
     wstrzymane[0].continue_()   # serwer ma poczte i adres publiczny: odpowiada reset_hasla=true
 
-    expect(page.get_by_text("Zapomniałem hasła")).to_be_visible(timeout=LIMIT_MS)
+    expect(page.get_by_text("Nie pamiętam hasła")).to_be_visible(timeout=LIMIT_MS)
 
 
 @pytest.mark.parametrize(
@@ -423,14 +423,14 @@ def test_konfiguracja_bez_jednoznacznego_resetu_nie_pokazuje_linku_zapomnialem_h
     _otworz_logowanie(page, adres_kokpitu)
     page.wait_for_timeout(300)   # czas na przetworzenie odpowiedzi przez front
 
-    expect(page.get_by_text("Zapomniałem hasła")).to_have_count(0)
+    expect(page.get_by_text("Nie pamiętam hasła")).to_have_count(0)
 
 
 def test_w_trybie_rejestracji_nie_ma_linku_zapomnialem_hasla_a_po_powrocie_wraca(
     page, adres_kokpitu, atrapa_smtp
 ):
     _otworz_logowanie(page, adres_kokpitu)
-    link = page.get_by_text("Zapomniałem hasła")
+    link = page.get_by_text("Nie pamiętam hasła")
     expect(link).to_be_visible(timeout=LIMIT_MS)
 
     page.get_by_role("button", name="Załóż konto").click()

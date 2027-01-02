@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 from procesy import czekaj, czekaj_na_warunek, uruchom_proces
+from test_straz_roli import _krok_przez_runnera
 
 from cockpit.kernel.events import normalize
 from cockpit.services.errors import BladDziedziny
@@ -1765,3 +1766,22 @@ def test_rola_z_wzgledna_sciezka_worktree_ma_komunikat_o_sciezce_bezwzglednej_wo
         ustawienia_hookow(tmp_path / "x.ndjson", rola=Rola.executor, worktree=Path("wt"))
 
     assert str(wyjatek.value) == "worktree strazy roli musi byc sciezka bezwzgledna"
+
+
+def test_agent_uruchomiony_przez_runnera_ma_obok_strazy_roli_czas_faz_i_slad_zapisow(
+    tmp_path, monkeypatch
+):
+    async def sprawdz(ustawienia):
+        assert len(_grupy_strazy(ustawienia)) == 1, "ustawienia agenta nie zawieraja strazy roli"
+        hooki = ustawienia["hooks"]
+        for zdarzenie in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+            czas_faz = hooki[zdarzenie][0]
+            assert czas_faz["matcher"] == "Bash"
+            assert czas_faz["hooks"][0]["if"] == "Bash(*phase_timer*)"
+            assert hooks.ZMIENNA_PLIKU in czas_faz["hooks"][0]["command"]
+        _, slad = hooki["PostToolUse"]
+        assert set(slad["matcher"].split("|")) == {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+        assert "if" not in slad["hooks"][0]
+        assert hooks.ZMIENNA_PLIKU in slad["hooks"][0]["command"]
+
+    asyncio.run(_krok_przez_runnera(tmp_path, monkeypatch, Rola.executor, tmp_path, sprawdz))

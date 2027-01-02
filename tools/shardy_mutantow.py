@@ -17,7 +17,7 @@ import json
 import sys
 from pathlib import Path
 
-from statystyki_mutmuta import BladDowodu, BladNarzedzia, podziel_testy
+from statystyki_mutmuta import BladDowodu, BladNarzedzia, _lista_napisow, podziel_testy
 
 NIESPRAWDZONY = "not checked"
 
@@ -45,7 +45,7 @@ def scal(katalog: Path, liczba: int) -> list[str]:
         plik = katalog / f"shard-{indeks}.txt"
         try:
             tresc = plik.read_text(encoding="utf-8")
-        except OSError as blad:
+        except (OSError, UnicodeDecodeError) as blad:
             raise BladDowodu(f"{plik}: brak wynikow shardu {indeks}: {blad}") from blad
         linie = [linia for linia in tresc.splitlines() if linia.strip()]
         if not linie:
@@ -68,9 +68,12 @@ def _wczytaj(plik: Path) -> str:
 
 def _mutanty_shardu(plik: Path) -> list[str]:
     try:
-        return json.loads(_wczytaj(plik))["shard"]
-    except (ValueError, KeyError, TypeError) as blad:
+        shard = json.loads(_wczytaj(plik))["shard"]
+    except (ValueError, KeyError, TypeError, RecursionError) as blad:
         raise BladNarzedzia(f"{plik}: zly przydzial mutantow: {blad}") from blad
+    if not _lista_napisow(shard):
+        raise BladNarzedzia(f"{plik}: zly przydzial mutantow: `shard` to nie lista nazw")
+    return shard
 
 
 def main(argv: list[str] | None = None) -> int:

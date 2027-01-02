@@ -37,6 +37,7 @@ from test_silnik_runu import (
     Szpieg,
     jedno,
     liczba_worktree,
+    _git,
     rodzaje,
     sprawdz_blad_przed_startem,
     uruchom,
@@ -597,7 +598,8 @@ SKILLE_LISTY_BEZ_KOMENDY = {
 
 
 def _jako_listy(skille: dict) -> dict:
-    return {n: {pole: list(w) for pole, w in opcje.items()} for n, opcje in skille.items()}
+    return {n: {pole: w if isinstance(w, str) else list(w) for pole, w in opcje.items()}
+            for n, opcje in skille.items()}
 
 
 async def test_w_szybkim_krok_z_lista_wypada_gdy_wylaczonemu_autorowi_brak_tez_komendy_projektu(
@@ -1078,16 +1080,32 @@ async def test_przed_startem_szybki_ostrzega_gdy_zabraknie_listy_dla_kroku_forea
 # --- podsumowanie kontra prawdziwy silnik (rework) -------------------------------------
 
 
-async def _liczby_i_przebieg(swiat, tmp_path, tresc: str, skille: dict, preset: str):
-    """Ten sam workflow i skille: `/presets` i prawdziwy silnik z ta sama lista capabilities."""
+async def _liczby_i_przebieg(
+    swiat, tmp_path, tresc: str, skille: dict, preset: str, agent=None, *,
+    stary_plan: str | None = None, decyzja: str | tuple[str, ...] | None = None,
+    dziennik: list | None = None, projekt: str = PROJEKT_YAML,
+):
+    """Ten sam workflow i skille: `/presets` i prawdziwy silnik z ta sama lista capabilities.
+
+    `stary_plan` to `plan.json` zacommitowany przed runem, `decyzja` to krok (albo kroki po kolei),
+    ktory czlowiek zatwierdza, gdy run na nim stanie, `dziennik` zbiera zdarzenia silnika."""
     podsumowanie = (await _podsumowanie(swiat, tresc, skille))[preset]
     katalog = tmp_path / "silnik"
     katalog.mkdir()
     s = swiat_runu(
-        katalog, [], tresc=tresc, project=PROJEKT_YAML, skille_dodatkowe=_jako_listy(skille))
+        katalog, [], tresc=tresc, project=projekt, skille_dodatkowe=_jako_listy(skille))
     assert not (s.repo / "plan.json").exists()    # bez starego pliku listy w repozytorium
-    agent = Pisarz()
+    if stary_plan is not None:
+        _zacommituj(s, "plan.json", stary_plan)
+    agent = agent or Pisarz()
     zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, preset))
+    ostatni_przebieg = zdarzenia
+    for krok in (decyzja,) if isinstance(decyzja, str) else decyzja or ():
+        assert krok in _kroki_z(ostatni_przebieg, "step_waiting")    # wiersz na kazdy wariant
+        ostatni_przebieg = await _decyzja(s, krok, agent)
+        zdarzenia = zdarzenia + ostatni_przebieg
+    if dziennik is not None:
+        dziennik += zdarzenia
 
     def kroki(rodzaj: str) -> set[str]:
         return {z["step_id"] for z in zdarzenia if z["kind"] == rodzaj}
@@ -1100,10 +1118,9 @@ def _liczby(podsumowanie: dict) -> tuple:
 
 
 def _ostrzega_o_bledzie(podsumowanie: dict, krok: str) -> bool:
-    """Jedno ostrzezenie o bledzie kroku bez listy, z zastrzezeniem o starszym pliku."""
+    """Ostrzezenie o bledzie kroku bez listy; starszy plik z repozytorium go juz nie ratuje."""
     return any(
-        f"krok {krok}:" in o and "plan.json" in o and "błędem" in o
-        and "chyba że w repozytorium leży starszy plik o tej nazwie" in o
+        f"krok {krok}:" in o and "plan.json" in o and "błędem" in o and "starszy plik" not in o
         for o in podsumowanie["ostrzezenia"])
 
 
@@ -1162,21 +1179,21 @@ SKILLE_UKLADOW = {
     "planista_z_x": {"consumes": ("x.md",), "produces": ("plan.json",)},
     "robotnik": {},
 }
-# uklad: (kroki, pominiete, krok bez listy)
+# uklad: (kroki, pominiete, krok bez listy; None = krok stoi za pominietym zatwierdzeniem)
 UKLADY = {
     # a (zatwierdzenie, brak capability, daje liste) -> c (foreach) -> d
     "zatwierdzenie_bez_capability_samo_daje_liste": (
         "  a: {skill: planista, approval: true}\n"
         '  c: {skill: robotnik, needs: [a], foreach: "plan.json#x"}\n'
         "  d: {skill: robotnik, needs: [c], fanout: 3}\n",
-        {"a", "d"}, "c"),
+        {"a", "c", "d"}, None),
     # g (zatwierdzenie, brak capability) -> a (brak capability) -> m (foreach) -> d
     "zatwierdzenie_bez_capability_przed_autorem_listy": (
         "  g: {skill: bez_komendy, approval: true}\n"
         "  a: {skill: planista, needs: [g]}\n"
         '  m: {skill: robotnik, needs: [a], foreach: "plan.json#x"}\n'
         "  d: {skill: robotnik, needs: [m], fanout: 3}\n",
-        {"g", "a", "d"}, "m"),
+        {"g", "a", "m", "d"}, None),
     # a -> m (foreach) -> d <- g (zatwierdzenie, brak capability)
     "zatwierdzenie_bez_capability_w_rownoleglej_galezi": (
         "  a: {skill: planista}\n"
@@ -1190,7 +1207,7 @@ UKLADY = {
         "  a: {skill: planista_z_x, needs: [x], approval: true}\n"
         '  c: {skill: robotnik, needs: [a], foreach: "plan.json#x"}\n'
         "  d: {skill: robotnik, needs: [c], fanout: 3}\n",
-        {"x", "a", "d"}, "c"),
+        {"x", "a", "c", "d"}, None),
 }
 
 
@@ -1206,10 +1223,13 @@ async def test_nic_za_pominietym_zatwierdzeniem_nie_rusza_gdy_brak_tez_listy(
 
     assert agent.kroki == []
     assert kroki("step_skipped") == pominiete
-    assert kroki("step_failed") == {bez_listy}
+    assert kroki("step_failed") == ({bez_listy} if bez_listy else set())
     assert _liczby(podsumowanie) == (len(kroki("step_started")), len(agent.wywolania), [])
     assert _liczby(podsumowanie) == (0, 0, [])
-    assert _ostrzega_o_bledzie(podsumowanie, bez_listy)
+    if bez_listy:
+        assert _ostrzega_o_bledzie(podsumowanie, bez_listy)
+    else:
+        assert not any("błędem" in o for o in podsumowanie["ostrzezenia"])
 
 
 # --- zatwierdzenie dalej w grafie niz krok, ktoremu brak listy -------------------------
@@ -1438,7 +1458,7 @@ async def test_krok_po_liscie_bez_zadnego_dzialajacego_autora_konczy_sie_bledem_
     zdarzenia = await uruchom(s, agent)
 
     tekst = jedno(zdarzenia, "step_failed", "c")["text"]
-    assert tekst.startswith("foreach plan.json#x: nie można odczytać "), tekst
+    assert tekst.startswith("foreach plan.json#x: ") and "pominięt" in tekst, tekst
     assert agent.wywolania == []
 
 
@@ -1620,3 +1640,1116 @@ async def test_krok_bez_listy_konczy_sie_bledem_wiec_nie_jest_pominiety_ale_jego
         {"krok": "d", "powod": "zależność nieudana: c"}]
     assert standardowy["zatwierdzenia"] == 0
     assert _ostrzega_o_bledzie(standardowy, "c")
+
+
+# --- pominiete zatwierdzenie zatrzymuje kroki za nim (HAR-319) -------------------------
+
+ZATW = ", approval: true"
+
+
+class Autor(Szpieg):
+    """Agent, ktory po zwloce zapisuje zadane pliki, a przy starcie kroku `s` oglada worktree."""
+
+    def __init__(self, pliki: dict | None = None, zwloka: float = 0.0, ogladany: str = "plan.json",
+                 **opcje) -> None:
+        super().__init__(**opcje)
+        self.pliki, self.zwloka, self.ogladany = pliki or {}, zwloka, ogladany
+        self.widziane: list[str | None] = []    # tresc `ogladany` w chwili startu `s`
+        self.elementy: list[str] = []           # tresc ostatniego wejscia `s` (pozycja listy)
+
+    async def __call__(self, spec, polecenie, katalog, emit, **kw):
+        if spec.step_id == "s":     # przed pierwszym `await`: stan z chwili startu
+            plik = Path(katalog) / self.ogladany
+            self.widziane.append(plik.read_text(encoding="utf-8") if plik.is_file() else None)
+            if spec.wejscia and (wejscie := Path(katalog) / spec.wejscia[-1]).is_file():
+                self.elementy.append(wejscie.read_text(encoding="utf-8"))
+        if spec.step_id in self.pliki:
+            await asyncio.sleep(self.zwloka)
+            for nazwa, tresc in self.pliki[spec.step_id].items():
+                (Path(katalog) / nazwa).write_text(tresc, encoding="utf-8")
+        return await super().__call__(spec, polecenie, katalog, emit, **kw)
+
+
+def _lista(*pozycje: str) -> str:
+    return json.dumps({"x": list(pozycje)})
+
+
+def _zacommituj(s, nazwa: str, tresc: str) -> None:
+    """Plik z poprzedniego runu: worktree powstaje z commita, wiec musi byc w historii."""
+    (s.repo / nazwa).write_text(tresc, encoding="utf-8")
+    _git(s.repo, "add", "-A")
+    _git(s.repo, "commit", "-q", "-m", "stary plik")
+
+
+def _kroki_z(zdarzenia: list[dict], rodzaj: str) -> set[str]:
+    return {z["step_id"] for z in zdarzenia if z["kind"] == rodzaj}
+
+
+# uklad: (kroki, opcje skilli, pominiete, agenci, ktorzy ruszaja)
+POMINIETE_ZATWIERDZENIA = {
+    "zatwierdzeniu_brak_capability": (
+        [K("c", extra=ZATW), K("d", ("c",)), K("e", ("d",)), K("obok")],
+        {"c": {"needs": ["deploy"]}},
+        {"c", "d", "e"}, ["obok"]),
+    "zatwierdzenie_traci_wejscie": (
+        [K("a"), K("c", ("a",), extra=ZATW), K("d", ("c",))],
+        {"a": {"produces": ["plan.json"], "needs": ["deploy"]}, "c": {"consumes": ["plan.json"]}},
+        {"a", "c", "d"}, []),
+    "pusta_lista_przed_zatwierdzeniem": (
+        [K("a"), K("m", ("a",), extra=LISTA), K("c", ("m",), extra=ZATW), K("d", ("c",))],
+        {"a": {"produces": ["plan.json"]}, "m": {"produces": ["q.md"]},
+         "c": {"consumes": ["q.md"]}},
+        {"m", "c", "d"}, ["a"]),
+    "pusta_lista_samego_zatwierdzenia": (
+        [K("a"), K("c", ("a",), extra=LISTA + ZATW), K("d", ("c",))],
+        {"a": {"produces": ["plan.json"]}},
+        {"c", "d"}, ["a"]),
+}
+
+
+@pytest.mark.parametrize("uklad", POMINIETE_ZATWIERDZENIA)
+@pytest.mark.parametrize("preset", PRESETY)
+async def test_za_pominietym_zatwierdzeniem_nic_nie_rusza_bez_decyzji_czlowieka(
+    tmp_path, preset, uklad,
+):
+    kroki, opcje, pominiete, ruszaja = POMINIETE_ZATWIERDZENIA[uklad]
+    s = swiat_runu(tmp_path, kroki, opcje_skilli=opcje)
+    agent = Autor({"a": {"plan.json": _lista()}})
+
+    zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, preset))
+
+    assert agent.kroki == ruszaja
+    assert _kroki_z(zdarzenia, "step_skipped") == pominiete
+    assert "step_failed" not in rodzaje(zdarzenia)
+    assert rodzaje(zdarzenia).count("run_finished") == 1
+    powod = jedno(zdarzenia, "step_skipped", "d")["text"]
+    assert powod.startswith("brak_wejscia: ") and "zatwierdzenia z kroku c" in powod, powod
+
+
+async def test_bramka_pominieta_razem_z_zatwierdzeniem_nie_daje_zielonego_pokrycia(
+    tmp_path, swiat_pokrycia,
+):
+    s = swiat_runu(tmp_path, [], tresc=(
+        "name: w\nsteps:\n"
+        "  c: {skill: autor, approval: true}\n"
+        "  przeglad: {skill: rec, needs: [c]}\n"),
+        skille_dodatkowe={"autor": {"needs": ["deploy"]}, "rec": {"role": "reviewer"}})
+
+    zdarzenia = await uruchom(s, Szpieg())
+
+    for z in zdarzenia:
+        pola = {k: v for k, v in z.items() if k not in ("run_id", "kind")}
+        odp = await _wyslij_zdarzenie(swiat_pokrycia, z["kind"], **pola)
+        assert odp.status_code == 200, odp.text
+    assert await _kolumny(swiat_pokrycia.run_id) == (
+        1, 0, 1, "niesprawdzony", {"przeglad": "brak_wejscia"})
+
+
+async def test_w_szybkim_krok_za_lista_i_pominietym_zatwierdzeniem_nie_rusza(tmp_path):
+    # p (opcjonalny, brak capability, lista) -> m; c (zatwierdzenie, brak capability); d <- [m, c]
+    s = swiat_runu(
+        tmp_path,
+        [K("p", extra=", optional: true"), K("m", ("p",), extra=LISTA), K("c", extra=ZATW),
+         K("d", ("m", "c"))],
+        opcje_skilli={"p": {"produces": ["plan.json"], "needs": ["deploy"]},
+                      "c": {"needs": ["deploy"]}})
+    agent = Szpieg()
+
+    zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, "szybki"))
+
+    assert agent.wywolania == []
+    assert _kroki_z(zdarzenia, "step_skipped") == {"p", "m", "c", "d"}
+
+
+async def test_po_decyzji_innej_bramki_krok_za_pominietym_zatwierdzeniem_nadal_nie_rusza(tmp_path):
+    s = swiat_runu(
+        tmp_path, [K("z", extra=ZATW), K("c", extra=ZATW), K("d", ("z", "c"))],
+        opcje_skilli={"c": {"needs": ["deploy"]}})
+    agent = Szpieg()
+
+    przed = await uruchom(s, agent)
+    jedno(przed, "step_waiting", "z")
+    po = await _decyzja(s, "z", agent)
+
+    assert agent.kroki == ["z"]
+    assert "step_started" not in {x["kind"] for x in przed + po if x["step_id"] == "d"}
+
+
+# --- konsument czeka na niezakonczonego autora (HAR-328) -------------------------------
+
+
+@pytest.mark.parametrize("stary", [False, True], ids=["bez_starego_pliku", "ze_starym_plikiem"])
+@pytest.mark.parametrize("wariant", ["foreach", "consumes"])
+@pytest.mark.parametrize("preset", PRESETY)
+async def test_konsument_startuje_po_autorze_i_widzi_jego_swiezy_plik_takze_za_pominietym_krokiem(
+    tmp_path, preset, wariant, stary,
+):
+    if wariant == "foreach":
+        nazwa, swiezy, dawny = "plan.json", _lista("n1", "n2"), _lista("stara")
+        s = _za_pominietym_producentem(tmp_path, "reviewer", nazwa, s_extra=LISTA)
+    else:
+        nazwa, swiezy, dawny = "plan.md", "swiezy plan", "stary plan"
+        s = _za_pominietym_producentem(
+            tmp_path, "reviewer", nazwa, s_opcje={"consumes": [nazwa]})
+    if stary:
+        _zacommituj(s, nazwa, dawny)
+    agent = Autor({"a": {nazwa: swiezy}}, zwloka=0.3, ogladany=nazwa)
+
+    zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, preset))
+
+    assert agent.widziane == [swiezy] * (2 if wariant == "foreach" else 1)
+    if wariant == "foreach":
+        assert sorted(map(json.loads, agent.elementy)) == ["n1", "n2"]
+    kolej = [(z["kind"], z["step_id"]) for z in zdarzenia]
+    assert kolej.index(("step_finished", "a")) < kolej.index(("step_started", "s"))
+
+
+async def test_czeka_tylko_konsument_a_krok_ktory_nic_od_autora_nie_bierze_rusza_od_razu(tmp_path):
+    # x, a -> r (pominiety) -> t -> s (lista od `a`)
+    s = swiat_runu(
+        tmp_path,
+        [K("x"), K("a"), K("r", ("a", "x")), K("t", ("r",)), K("s", ("t",), extra=LISTA)],
+        opcje_skilli={
+            "x": {"produces": ["x.md"], "needs": ["deploy"]},
+            "a": {"produces": ["plan.json"]},
+            "r": {"role": "reviewer", "consumes": ["x.md"], "produces": ["plan.json"]}})
+    agent = Autor({"a": {"plan.json": _lista("n1")}}, zwloka=0.3)
+
+    zdarzenia = await uruchom(s, agent)
+
+    assert agent.widziane == [_lista("n1")]
+    kolej = [(z["kind"], z["step_id"]) for z in zdarzenia]
+    assert (kolej.index(("step_started", "t")) < kolej.index(("step_finished", "a"))
+            < kolej.index(("step_started", "s")))
+
+
+async def test_porazka_autora_za_pominietym_krokiem_pomija_konsumenta_i_konczy_run(tmp_path):
+    s = _za_pominietym_producentem(tmp_path, "reviewer", "plan.json", s_extra=LISTA)
+    _zacommituj(s, "plan.json", _lista("stara"))
+    agent = Szpieg(
+        wyniki={"a": WynikKroku(status="nieudany", powod="pada", kod_wyjscia=1)},
+        opoznienia={"a": 0.3})
+
+    zdarzenia = await uruchom(s, agent)
+
+    assert agent.kroki == ["a"]
+    assert "s" in _kroki_z(zdarzenia, "step_skipped")
+    assert rodzaje(zdarzenia).count("run_finished") == 1
+
+
+async def test_liczby_przed_startem_zgadzaja_sie_z_przebiegiem_gdy_recenzent_listy_wypada(
+    swiat, wyslane, tmp_path,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  x: {skill: zbieracz}\n"
+        "  a: {skill: planista}\n"
+        "  r: {skill: recenzent, needs: [a, x]}\n"
+        '  s: {skill: robotnik, needs: [r], foreach: "plan.json#x"}\n')
+    skille = {
+        "zbieracz": {"produces": ("x.md",), "needs": ("deploy",)},
+        "planista": {"produces": ("plan.json",)},
+        "recenzent": {"role": "reviewer", "consumes": ("x.md",), "produces": ("plan.json",)},
+        "robotnik": {},
+    }
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, skille, "standardowy",
+        agent=Autor({"a": {"plan.json": _lista("n1", "n2")}}, zwloka=0.3))
+
+    assert kroki("step_failed") == set()
+    assert kroki("step_started") == {"a", "s"}
+    assert agent.kroki == ["a", "s", "s"]
+    assert _liczby(podsumowanie) == (2, 1, ["s"])
+
+
+# --- stary plik z repozytorium nie zastepuje autora, ktory wypadl (HAR-319, HAR-312) ---
+
+
+def _lista_padla(zdarzenia: list[dict], krok: str, zrodlo: str = "plan.json#x") -> None:
+    tekst = jedno(zdarzenia, "step_failed", krok)["text"]
+    assert tekst.startswith(f"foreach {zrodlo}: ") and "pominięt" in tekst, tekst
+
+
+@pytest.mark.parametrize("pozycje", [("stara",), ()], ids=["stara_lista", "stara_pusta_lista"])
+@pytest.mark.parametrize("preset", PRESETY)
+async def test_stara_lista_z_repozytorium_nie_uruchamia_agentow_ani_krokow_za_zatwierdzeniem(
+    tmp_path, preset, pozycje,
+):
+    s = swiat_runu(
+        tmp_path,
+        [K("a"), K("m", ("a",), extra=LISTA), K("c", ("m",), extra=ZATW), K("d", ("c",))],
+        opcje_skilli={"a": {"produces": ["plan.json"], "needs": ["deploy"]},
+                      "m": {"produces": ["q.md"]}, "c": {"consumes": ["q.md"]}})
+    _zacommituj(s, "plan.json", _lista(*pozycje))
+    agent = Szpieg()
+
+    zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, preset))
+
+    assert agent.wywolania == []
+    _lista_padla(zdarzenia, "m")
+    assert _kroki_z(zdarzenia, "step_skipped") == {"a", "c", "d"}
+    assert "step_waiting" not in rodzaje(zdarzenia)
+
+
+@pytest.mark.parametrize("bez_capability", ["planista", "poprawiacz"])
+@pytest.mark.parametrize("preset", PRESETY)
+async def test_stara_lista_nie_uruchamia_agentow_gdy_jej_autor_wypadl_lancuchem(
+    tmp_path, preset, bez_capability,
+):
+    skille = {
+        "planista": {"produces": ["a.md"]},
+        "poprawiacz": {"consumes": ["a.md"], "produces": ["plan.json"]},
+        "robotnik": {},
+    }
+    skille[bez_capability]["needs"] = ["deploy"]
+    s = swiat_runu(tmp_path, [], tresc=LANCUCH_DO_LISTY, skille_dodatkowe=skille)
+    _zacommituj(s, "plan.json", _lista("stara"))
+    agent = Pisarz()
+
+    zdarzenia = await uruchom(s, agent, polecenie=_z_presetem(s, preset))
+
+    assert "c" not in agent.kroki
+    _lista_padla(zdarzenia, "c")
+    assert "d" in _kroki_z(zdarzenia, "step_skipped")
+
+
+async def test_krok_po_liscie_pada_z_czytelnym_powodem_gdy_autor_listy_wypadl_przez_pusta_liste(
+    tmp_path,
+):
+    s = swiat_runu(
+        tmp_path,
+        [K("a"), K("m", ("a",), extra=LISTA),
+         K("n", ("m",), extra=", foreach: 'druga.json#x'")],
+        opcje_skilli={"a": {"produces": ["plan.json"]}, "m": {"produces": ["druga.json"]}})
+    agent = Autor({"a": {"plan.json": _lista()}})
+
+    zdarzenia = await uruchom(s, agent)
+
+    assert agent.kroki == ["a"]
+    _lista_padla(zdarzenia, "n", "druga.json#x")
+
+
+async def test_po_decyzji_czlowieka_stara_lista_nadal_nie_uruchamia_agentow(tmp_path):
+    s = swiat_runu(
+        tmp_path,
+        [K("p", extra=ZATW), K("a", ("p",)), K("c", ("a",), extra=LISTA), K("d", ("c",))],
+        opcje_skilli={"a": {"produces": ["plan.json"], "needs": ["deploy"]}})
+    _zacommituj(s, "plan.json", _lista("stara"))
+    agent = Szpieg()
+
+    przed = await uruchom(s, agent)
+    jedno(przed, "step_waiting", "p")
+    po = await _decyzja(s, "p", agent)
+
+    assert agent.kroki == ["p"]
+    _lista_padla(po, "c")
+
+
+async def test_zatwierdzenie_nie_dostaje_starego_pliku_gdy_obaj_jego_autorzy_wypadli(tmp_path):
+    # a wylaczony presetem, b bez capability: zatwierdzenie zostaje (utrata z presetu)
+    s = swiat_runu(
+        tmp_path,
+        [K("a", extra=", optional: true"), K("b"), K("c", ("a", "b"), extra=ZATW)],
+        opcje_skilli={"a": {"produces": ["a.md"]},
+                      "b": {"produces": ["a.md"], "needs": ["deploy"]},
+                      "c": {"consumes": ["a.md"]}})
+    _zacommituj(s, "a.md", "stary plik")
+    agent = Szpieg()
+
+    przed = await uruchom(s, agent, polecenie=_z_presetem(s, "szybki"))
+    jedno(przed, "step_waiting", "c")
+    await _decyzja(s, "c", agent)
+
+    assert "a.md" not in agent.spec("c").wejscia
+
+
+# --- liczby przed startem dla krokow, ktore padna przed agentem (HAR-315) --------------
+
+
+class PisarzPozycji(Szpieg):
+    """Kazdy autor (takze kazdy wariant) zapisuje te sama poprawna liste trzech pozycji."""
+
+    async def __call__(self, spec, polecenie, katalog, emit, **kw):
+        for sciezka in spec.wyjscia:
+            plik = Path(katalog) / sciezka
+            plik.parent.mkdir(parents=True, exist_ok=True)
+            plik.write_text(_lista("p1", "p2", "p3"), encoding="utf-8")
+        return await super().__call__(spec, polecenie, katalog, emit, **kw)
+
+
+def _ostrzega(podsumowanie: dict, krok: str, *fragmenty: str) -> bool:
+    return any(
+        f"krok {krok}:" in o and all(f in o for f in fragmenty)
+        for o in podsumowanie["ostrzezenia"])
+
+
+def _pominiete_w_podsumowaniu(podsumowanie: dict) -> set[str]:
+    return {p["krok"] for p in podsumowanie["pominiete"]}
+
+
+# A z HAR-315 (fanout 2) i pierwszy graf z HAR-326 (fanout 3)
+@pytest.mark.parametrize("fanout", [2, 3])
+@pytest.mark.parametrize("preset", ["standardowy", "dokladny"])
+async def test_krok_z_lista_od_autora_w_kilku_wariantach_bez_konsensusu_nie_jest_liczony(
+    swiat, wyslane, tmp_path, preset, fanout,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        f"  a: {{skill: planista, fanout: {fanout}}}\n"
+        '  c: {skill: robotnik, needs: [a], foreach: "plan.json#x"}\n'
+        "  d: {skill: robotnik, needs: [c], fanout: 3}\n")
+    dziennik: list = []
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, {"planista": {"produces": ("plan.json",)}, "robotnik": {}},
+        preset, dziennik=dziennik)
+
+    assert kroki("step_started") == {"a"}
+    assert kroki("step_failed") == {"c"}
+    assert kroki("step_skipped") == {"d"}
+    assert "niejednoznaczne źródło" in jedno(dziennik, "step_failed", "c")["text"]
+    assert agent.kroki == ["a"] * fanout
+    assert _liczby(podsumowanie) == (1, fanout, [])
+    assert _pominiete_w_podsumowaniu(podsumowanie) == {"d"}
+    assert _ostrzega(podsumowanie, "c", "niejednoznaczn", "błędem")
+
+
+SKILLE_NOTATKI = {
+    "planista": {"produces": ("plan.json",)},
+    "kronikarz": {"produces": ("notatka-zmiany.md",)},
+    "robotnik": {},
+}
+ZATWIERDZENIA = pytest.mark.parametrize("zatwierdzenie", [False, True],
+                                        ids=["zwykly", "z_zatwierdzeniem"])
+
+
+# B z HAR-315; szybki ma fanout 1, wiec notatka tam nie przeszkadza
+@ZATWIERDZENIA
+@pytest.mark.parametrize("preset", ["standardowy", "dokladny"])
+async def test_krok_w_wariantach_z_notatka_zmiany_jest_liczony_ale_bez_agentow_i_potomkow(
+    swiat, wyslane, tmp_path, preset, zatwierdzenie,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  p: {skill: robotnik}\n"
+        f"  b: {{skill: kronikarz, needs: [p], fanout: 3{ZATW if zatwierdzenie else ''}}}\n"
+        "  d: {skill: robotnik, needs: [b], fanout: 3}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_NOTATKI, preset,
+        decyzja="b" if zatwierdzenie else None)
+
+    assert kroki("step_started") == {"p", "b"}
+    assert kroki("step_failed") == {"b"}
+    assert kroki("step_skipped") == {"d"}
+    assert agent.kroki == ["p"]
+    assert _liczby(podsumowanie) == (2, 1, [])
+    assert podsumowanie["zatwierdzenia"] == int(zatwierdzenie)
+    assert _pominiete_w_podsumowaniu(podsumowanie) == {"d"}
+    assert _ostrzega(podsumowanie, "b", "błędem")
+
+
+# C z HAR-315
+@ZATWIERDZENIA
+@pytest.mark.parametrize("preset", PRESETY)
+async def test_krok_po_liscie_z_notatka_zmiany_jest_liczony_ale_bez_agentow_i_potomkow(
+    swiat, wyslane, tmp_path, preset, zatwierdzenie,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista}\n"
+        '  c: {skill: kronikarz, needs: [a], foreach: "plan.json#x"'
+        f"{ZATW if zatwierdzenie else ''}}}\n"
+        "  d: {skill: robotnik, needs: [c], fanout: 3}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_NOTATKI, preset, agent=PisarzPozycji(),
+        decyzja="c" if zatwierdzenie else None)
+
+    assert kroki("step_started") == {"a", "c"}
+    assert kroki("step_failed") == {"c"}
+    assert kroki("step_skipped") == {"d"}
+    assert agent.kroki == ["a"]
+    assert _liczby(podsumowanie) == (2, 1, [])
+    assert podsumowanie["zatwierdzenia"] == int(zatwierdzenie)
+    assert _pominiete_w_podsumowaniu(podsumowanie) == {"d"}
+    assert _ostrzega(podsumowanie, "c", "błędem")
+
+
+# drugi graf z HAR-326: blizszy autor `b` wypada z braku capability, liste daje dalszy `a`
+@pytest.mark.parametrize("konsensus", [", consensus: 2", ""], ids=["z_consensus", "bez_consensus"])
+@pytest.mark.parametrize("preset", ["standardowy", "dokladny"])
+async def test_pominiety_blizszy_autor_w_wariantach_nie_czyni_listy_niejednoznaczna(
+    swiat, wyslane, tmp_path, preset, konsensus,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista}\n"
+        f"  b: {{skill: poprawiacz, needs: [a], fanout: 3{konsensus}}}\n"
+        '  c: {skill: robotnik, needs: [b], foreach: "plan.json#x"}\n')
+    skille = {
+        "planista": {"produces": ("plan.json",)},
+        "poprawiacz": {"produces": ("plan.json",), "needs": ("deploy",)},
+        "robotnik": {},
+    }
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, skille, preset, agent=PisarzPozycji())
+
+    assert kroki("step_failed") == set()
+    assert kroki("step_skipped") == {"b"}
+    assert kroki("step_started") == {"a", "c"}
+    assert agent.kroki == ["a", "c", "c", "c"]
+    assert _liczby(podsumowanie) == (2, len(agent.wywolania) - agent.kroki.count("c"), ["c"])
+    assert not _ostrzega(podsumowanie, "c")
+
+
+# uklady, w ktorych lista ma jedno zrodlo: (preset, kroki przed `c`, procesy poza krokiem `c`)
+JEDNO_ZRODLO = {
+    "szybki_ma_jeden_wariant": ("szybki", "  a: {skill: planista, fanout: 3}\n", 1),
+    "konsensus_wybiera_jedna_wersje": (
+        "standardowy", "  a: {skill: planista, fanout: 3, consensus: 2}\n", 3),
+    "blizszy_autor_w_jednym_wariancie": (
+        "standardowy",
+        "  z: {skill: planista, fanout: 3}\n  a: {skill: planista, needs: [z]}\n", 4),
+}
+
+
+@pytest.mark.parametrize("uklad", JEDNO_ZRODLO)
+async def test_krok_z_lista_o_jednym_zrodle_jest_liczony_bez_ostrzezenia(
+    swiat, wyslane, tmp_path, uklad,
+):
+    preset, przed, procesy = JEDNO_ZRODLO[uklad]
+    tresc = (
+        "name: w\nsteps:\n" + przed
+        + '  c: {skill: robotnik, needs: [a], foreach: "plan.json#x"}\n')
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, {"planista": {"produces": ("plan.json",)}, "robotnik": {}},
+        preset, agent=PisarzPozycji())
+
+    assert kroki("step_failed") == set()
+    assert agent.kroki.count("c") == 3
+    assert len(agent.wywolania) - 3 == procesy
+    assert _liczby(podsumowanie) == (len(kroki("step_started")), procesy, ["c"])
+    assert not _ostrzega(podsumowanie, "c")
+
+
+# HAR-314: obaj autorzy listy wypadli z roznych powodow, a w repozytorium lezy stary plik
+async def test_zatwierdzenie_z_lista_od_autorow_pominietych_z_roznych_powodow_nie_bierze_starej(
+    swiat, wyslane, tmp_path,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista, optional: true}\n"
+        "  b: {skill: planista_wdrozenia}\n"
+        '  c: {skill: robotnik, needs: [a, b], foreach: "plan.json#x", approval: true}\n'
+        "  d: {skill: robotnik, needs: [c], fanout: 3}\n")
+    skille = {
+        "planista": {"produces": ("plan.json",)},
+        "planista_wdrozenia": {"produces": ("plan.json",), "needs": ("deploy",)},
+        "robotnik": {},
+    }
+    dziennik: list = []
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, skille, "szybki", stary_plan=_lista("stara"), dziennik=dziennik)
+
+    assert agent.wywolania == []
+    assert kroki("step_waiting") == set()
+    _lista_padla(dziennik, "c")
+    assert kroki("step_skipped") == {"a", "b", "d"}
+    assert _liczby(podsumowanie) == (len(kroki("step_started")), 0, [])
+    assert _liczby(podsumowanie) == (0, 0, [])
+    assert podsumowanie["zatwierdzenia"] == 0
+    assert _pominiete_w_podsumowaniu(podsumowanie) == kroki("step_skipped")
+    assert _ostrzega(podsumowanie, "c", "plan.json", "błędem")
+
+
+# HAR-342: a (brak capability, lista) -> m (samo foreach) -> r (brak capability) -> t
+@pytest.mark.parametrize("preset", PRESETY)
+async def test_krok_za_pominietym_brakiem_capability_rusza_mimo_ze_wczesniej_brakuje_listy(
+    swiat, wyslane, tmp_path, preset,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista}\n"
+        '  m: {skill: robotnik, needs: [a], foreach: "plan.json#x"}\n'
+        "  r: {skill: bez_komendy, needs: [m]}\n"
+        "  t: {skill: robotnik, needs: [r]}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_UKLADOW, preset)
+
+    assert kroki("step_started") == {"t"}
+    assert kroki("step_failed") == {"m"}
+    assert kroki("step_skipped") == {"a", "r"}
+    assert agent.kroki == ["t"]
+    assert _liczby(podsumowanie) == (1, 1, [])
+    assert _pominiete_w_podsumowaniu(podsumowanie) == {"a", "r"}
+    assert _ostrzega(podsumowanie, "m", "błędem")
+
+
+# m (samo foreach) pada bez listy, a `t` za nim (przez pominiete `r`) czeka jeszcze na `y`
+@ZATWIERDZENIA
+async def test_krok_czekajacy_na_wolniejszy_wypada_gdy_w_tym_czasie_brak_listy_zatrzyma_przodka(
+    swiat, wyslane, tmp_path, zatwierdzenie,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista}\n"
+        '  m: {skill: robotnik, needs: [a], foreach: "plan.json#x"}\n'
+        "  r: {skill: bez_komendy, needs: [m]}\n"
+        f"  y: {{skill: robotnik{ZATW if zatwierdzenie else ''}}}\n"
+        "  t: {skill: robotnik, needs: [r, y], fanout: 3}\n")
+    dziennik: list = []
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_UKLADOW, "standardowy",
+        agent=Pisarz(opoznienia={"y": 0.3}),    # `m` pada, zanim `y` sie skonczy
+        decyzja="y" if zatwierdzenie else None, dziennik=dziennik)
+
+    assert kroki("step_failed") == {"m"}
+    assert kroki("step_started") == {"y"}
+    assert kroki("step_skipped") == {"a", "r", "t"}
+    assert jedno(dziennik, "step_skipped", "t")["text"].startswith("zaleznosc_nieudana: ")
+    assert agent.kroki == ["y"]
+    assert _liczby(podsumowanie) == (1, 1, [])
+    assert _pominiete_w_podsumowaniu(podsumowanie) == {"a", "r", "t"}
+    assert podsumowanie["zatwierdzenia"] == int(zatwierdzenie)
+    assert _ostrzega(podsumowanie, "m", "błędem")
+
+
+# bramka `t` gotowa w tej samej fali co `m`: porazka `m` pomija ja, zanim ktos o cokolwiek zapyta
+async def test_zatwierdzenie_nie_jest_zapowiadane_gdy_porazka_obok_pomija_je_przed_pytaniem(
+    swiat, wyslane, tmp_path,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista}\n"
+        '  m: {skill: robotnik, needs: [a], foreach: "plan.json#x"}\n'
+        "  r: {skill: bez_komendy, needs: [m]}\n"
+        "  t: {skill: robotnik, needs: [r], approval: true}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_UKLADOW, "standardowy")
+
+    # bez asercji o `step_waiting`: znana wada `silnik.py` emituje je dla `t` juz po `step_skipped`
+    assert kroki("step_failed") == {"m"}
+    assert kroki("step_skipped") == {"a", "r", "t"}
+    assert agent.kroki == []
+    assert _liczby(podsumowanie) == (0, 0, [])
+    assert _pominiete_w_podsumowaniu(podsumowanie) == {"a", "r", "t"}
+    assert podsumowanie["zatwierdzenia"] == 0
+
+
+class PisarzWariantow(Szpieg):
+    """Pisze pod `spec.wyjscia` (wariant kroku z `foreach` ma wlasna sciezke): `plan.json`
+    z podanymi pozycjami, kazdy inny plik z jedna pozycja."""
+
+    def __init__(self, pozycje: tuple[str, ...]) -> None:
+        super().__init__()
+        self.pozycje = pozycje
+
+    async def __call__(self, spec, polecenie, katalog, emit, **kw):
+        for sciezka in spec.wyjscia:
+            plik = Path(katalog) / sciezka
+            plik.parent.mkdir(parents=True, exist_ok=True)
+            plik.write_text(
+                _lista(*self.pozycje) if plik.name == "plan.json" else _lista("q1"),
+                encoding="utf-8")
+        return await super().__call__(spec, polecenie, katalog, emit, **kw)
+
+
+@pytest.mark.parametrize("pozycje", [("p1",), ("p1", "p2", "p3")], ids=["jedna", "trzy"])
+async def test_przed_startem_lista_od_kroku_z_lista_jest_tylko_mozliwym_bledem(
+    swiat, wyslane, tmp_path, pozycje,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista}\n"
+        '  b: {skill: autor_drugiej, needs: [a], foreach: "plan.json#x"}\n'
+        '  c: {skill: robotnik, needs: [b], foreach: "druga.json#x"}\n')
+    skille = {
+        "planista": {"produces": ("plan.json",)},
+        "autor_drugiej": {"produces": ("druga.json",)},
+        "robotnik": {},
+    }
+
+    podsumowanie, _, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, skille, "standardowy", agent=PisarzWariantow(pozycje))
+
+    # ile wersji listy powstanie, wie dopiero przebieg: jedna przechodzi, trzy sa niejednoznaczne
+    assert kroki("step_failed") == (set() if len(pozycje) == 1 else {"c"})
+    assert _liczby(podsumowanie) == (3, 1, ["b", "c"])
+    assert _ostrzega(podsumowanie, "c", "druga.json", "może zakończyć się błędem")
+
+
+# --- kolejnosc bramek jak w silniku (rework) -------------------------------------------
+
+# silnik trzyma pierwsza bramke, ktora zastal gotowa, takze gdy stoi ona w pliku dalej
+
+
+def _bramki_wokol_listy(przed_bramkami: str, g2: str, g1: str) -> str:
+    """k i a (brak capability, lista) -> [bramki] -> m (po g1, lista) -> r (brak capability)
+    -> t (czeka tez na g2). `g2` i `g1` to `needs` bramek; `g2` stoi w pliku przed `g1`."""
+    return (
+        "name: w\nsteps:\n"
+        "  k: {skill: robotnik}\n"
+        "  a: {skill: planista}\n"
+        + przed_bramkami
+        + f"  g2: {{skill: robotnik, approval: true{g2}}}\n"
+        f"  g1: {{skill: robotnik, approval: true{g1}}}\n"
+        '  m: {skill: robotnik, needs: [g1, a], foreach: "plan.json#x"}\n'
+        "  r: {skill: bez_komendy, needs: [m]}\n"
+        "  t: {skill: robotnik, needs: [r, g2]}\n")
+
+
+@pytest.mark.parametrize(("g2", "g1", "decyzje", "ruszaja"), [
+    (", needs: [k]", "", ("g1", "g2"), {"k", "g1", "g2"}),
+    ("", ", needs: [k]", ("g2", "g1"), {"k", "g2", "g1", "t"})],
+    ids=["pozniejsza_w_pliku_gotowa_pierwsza", "wczesniejsza_w_pliku_gotowa_pierwsza"])
+async def test_liczby_ida_za_bramka_ktora_silnik_zatrzymal_pierwsza_a_nie_za_kolejnoscia_w_pliku(
+    swiat, wyslane, tmp_path, g2, g1, decyzje, ruszaja,
+):
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, _bramki_wokol_listy("", g2, g1), SKILLE_UKLADOW, "standardowy",
+        decyzja=decyzje)
+
+    assert kroki("step_started") == ruszaja
+    assert kroki("step_failed") == {"m"}
+    assert kroki("step_skipped") == {"a", "r", "t"} - ruszaja
+    assert sorted(agent.kroki) == sorted(ruszaja)
+    assert _liczby(podsumowanie) == (len(ruszaja), len(ruszaja), [])
+    assert _pominiete_w_podsumowaniu(podsumowanie) == {"a", "r", "t"} - ruszaja
+    assert podsumowanie["zatwierdzenia"] == 2
+    assert _ostrzega(podsumowanie, "t", "może")    # `t` nie czeka na `m`: przyjety nadmiar
+
+
+async def test_zatwierdzenie_bez_listy_pada_przed_bramka_i_nie_zajmuje_miejsca_czekajacej_bramki(
+    swiat, wyslane, tmp_path,
+):
+    bez_listy = '  c: {skill: robotnik, needs: [a], foreach: "plan.json#x", approval: true}\n'
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, _bramki_wokol_listy(bez_listy, ", needs: [k]", ""), SKILLE_UKLADOW,
+        "standardowy", decyzja=("g1", "g2"))
+
+    assert kroki("step_failed") == {"c", "m"}
+    assert kroki("step_started") == {"k", "g1", "g2"}
+    assert kroki("step_skipped") == {"a", "r", "t"}
+    assert sorted(agent.kroki) == ["g1", "g2", "k"]
+    assert _liczby(podsumowanie) == (3, 3, [])
+    assert podsumowanie["zatwierdzenia"] == 2
+    assert _ostrzega(podsumowanie, "c", "błędem")
+
+
+async def test_z_dwoch_gotowych_bramek_druga_czeka_wiec_porazka_po_pierwszej_pomija_krok_za_nia(
+    swiat, wyslane, tmp_path,
+):
+    # po decyzji `g1` pada `m`, a `g2` jeszcze czeka, wiec `t` za nia wypada
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista}\n"
+        "  g1: {skill: robotnik, approval: true}\n"
+        "  g2: {skill: robotnik, approval: true}\n"
+        '  m: {skill: robotnik, needs: [g1, a], foreach: "plan.json#x"}\n'
+        "  r: {skill: bez_komendy, needs: [m]}\n"
+        "  t: {skill: robotnik, needs: [r, g2]}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_UKLADOW, "standardowy", decyzja=("g1", "g2"))
+
+    assert kroki("step_started") == {"g1", "g2"}
+    assert kroki("step_failed") == {"m"}
+    assert kroki("step_skipped") == {"a", "r", "t"}
+    assert agent.kroki == ["g1", "g2"]
+    assert _liczby(podsumowanie) == (2, 2, [])
+    assert _pominiete_w_podsumowaniu(podsumowanie) == {"a", "r", "t"}
+    assert podsumowanie["zatwierdzenia"] == 2
+
+
+# --- to, co nie czeka na agenta, rozstrzyga sie przed koncem agentow (rework) ----------
+
+# `p` zostawia zmiane w drzewie, zanim ruszy `diff` (pusty diff to porazka); `k` trwa dluzej niz `d`
+DIFF_OBOK_AGENTA = (
+    "name: w\nsteps:\n"
+    "  p: {skill: robotnik}\n"
+    "  d: {system: diff, needs: [p]}\n"
+    "  k: {skill: robotnik, needs: [p]}\n")
+PADA_BEZ_LISTY = (
+    "  a: {skill: planista}\n"
+    '  c: {skill: robotnik, needs: [d, a], foreach: "plan.json#x"}\n'
+    "  s: {skill: bez_komendy, needs: [c]}\n"
+    "  h: {skill: robotnik, needs: [k, s]}\n")
+PADA_NA_NOTATCE = (
+    "  n: {skill: kronikarz, needs: [d], fanout: 2}\n"
+    "  s: {skill: bez_komendy, needs: [n]}\n"
+    "  h: {skill: robotnik, needs: [k, s]}\n")
+
+
+@pytest.mark.parametrize(("reszta", "nieudany", "ruszaja", "pominiete"), [
+    (PADA_BEZ_LISTY, "c", {"p", "d", "k"}, {"a", "s", "h"}),
+    (PADA_NA_NOTATCE, "n", {"p", "d", "k", "n"}, {"s", "h"})],
+    ids=["brak_listy", "notatka_zmiany"])
+async def test_porazka_po_kroku_systemowym_pomija_potomka_zanim_skonczy_sie_wolniejszy_agent(
+    swiat, wyslane, tmp_path, reszta, nieudany, ruszaja, pominiete,
+):
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, DIFF_OBOK_AGENTA + reszta,
+        {**SKILLE_UKLADOW, "kronikarz": SKILLE_NOTATKI["kronikarz"]}, "standardowy",
+        agent=Pisarz(opoznienia={"k": 1.0}))
+
+    assert kroki("step_failed") == {nieudany}    # `diff` przeszedl
+    assert kroki("step_started") == ruszaja
+    assert kroki("step_skipped") == pominiete
+    assert agent.kroki == ["p", "k"]
+    assert _liczby(podsumowanie) == (len(ruszaja), 2, [])
+    assert _pominiete_w_podsumowaniu(podsumowanie) == pominiete
+    assert _ostrzega(podsumowanie, nieudany, "błędem")
+
+
+async def test_przed_startem_ostrzega_o_kroku_ktory_moze_nie_ruszyc_zaleznie_od_czasu_agentow(
+    swiat, wyslane, tmp_path,
+):
+    # `a` konczy sie przed `y`: porazka `m` pomija `t`; przy odwrotnej kolejnosci `t` by ruszyl
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista, fanout: 2}\n"
+        '  m: {skill: robotnik, needs: [a], foreach: "plan.json#x"}\n'
+        "  r: {skill: bez_komendy, needs: [m]}\n"
+        "  y: {skill: robotnik}\n"
+        "  t: {skill: robotnik, needs: [r, y]}\n")
+    skille = {
+        "planista": {"produces": ("plan.json",)},
+        "bez_komendy": {"needs": ("deploy",)},
+        "robotnik": {},
+    }
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, skille, "standardowy", agent=Pisarz(opoznienia={"y": 0.5}))
+
+    assert kroki("step_failed") == {"m"}
+    assert kroki("step_skipped") == {"r", "t"}
+    assert sorted(agent.kroki) == ["a", "a", "y"]
+    assert _ostrzega(podsumowanie, "t", "może")
+
+
+# y -> z to druga droga do `t`: gdy skonczy sie przed `a`, `t` rusza, zanim padnie `m`
+DRUGA_DROGA = (
+    "name: w\nsteps:\n"
+    "  a: {skill: planista, fanout: 2}\n"
+    '  m: {skill: robotnik, needs: [a], foreach: "plan.json#x"}\n'
+    "  r: {skill: bez_komendy, needs: [m]}\n"
+    "  y: {skill: robotnik}\n"
+    "  z: {skill: robotnik, needs: [y]}\n"
+    "  t: {skill: robotnik, needs: [r, z]}\n")
+SKILLE_DRUGIEJ_DROGI = {
+    "planista": {"produces": ("plan.json",)},
+    "bez_komendy": {"needs": ("deploy",)},
+    "robotnik": {},
+}
+
+
+async def test_przed_startem_ostrzega_o_kroku_ktory_rusza_gdy_droga_obok_porazki_skonczy_pierwsza(
+    swiat, wyslane, tmp_path,
+):
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, DRUGA_DROGA, SKILLE_DRUGIEJ_DROGI, "standardowy",
+        agent=Pisarz(opoznienia={"a": 1.0}))
+
+    assert kroki("step_started") == {"a", "y", "z", "t"}
+    assert kroki("step_failed") == {"m"}
+    assert sorted(agent.kroki) == ["a", "a", "t", "y", "z"]
+    assert _ostrzega(podsumowanie, "t", "może")
+
+
+async def test_o_kroku_ktorego_liczby_nie_obejmuja_ostrzezenie_mowi_ze_moze_jednak_ruszyc(
+    swiat, wyslane, tmp_path,
+):
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, DRUGA_DROGA, SKILLE_DRUGIEJ_DROGI, "standardowy",
+        agent=Pisarz(opoznienia={"z": 0.5}))    # `m` pada, zanim skonczy sie druga droga
+
+    assert kroki("step_started") == {"a", "y", "z"}
+    assert kroki("step_skipped") == {"r", "t"}
+    assert _liczby(podsumowanie) == (len(kroki("step_started")), len(agent.wywolania), [])
+    assert _ostrzega(podsumowanie, "t", "może jednak ruszyć")
+
+
+# --- ktore starty moga sie scigac z porazka (rework 3) ---------------------------------
+
+SKILLE_WYSCIGU = {
+    "planista": {"produces": ("plan.json",)},
+    "autor_drugiej": {"produces": ("druga.json",)},
+    "bez_komendy": {"needs": ("deploy",)},
+    "robotnik": {},
+}
+
+
+async def test_dwie_niezalezne_porazki_ostrzegaja_o_kroku_ktory_zalezy_od_tego_ktora_pierwsza(
+    swiat, wyslane, tmp_path,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a1: {skill: planista, fanout: 2}\n"
+        '  m1: {skill: robotnik, needs: [a1], foreach: "plan.json#x"}\n'
+        "  r1: {skill: bez_komendy, needs: [m1]}\n"
+        "  a2: {skill: autor_drugiej, fanout: 2}\n"
+        '  m2: {skill: robotnik, needs: [a2], foreach: "druga.json#x"}\n'
+        "  t: {skill: robotnik, needs: [r1, a2]}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_WYSCIGU, "standardowy",
+        agent=Pisarz(opoznienia={"a2": 0.5}))    # `a1` konczy przed `a2`
+
+    assert kroki("step_failed") == {"m1", "m2"}
+    assert kroki("step_skipped") == {"r1", "t"}
+    assert sorted(agent.kroki) == ["a1", "a1", "a2", "a2"]
+    assert _liczby(podsumowanie) == (3, 5, [])
+    assert _ostrzega(podsumowanie, "t", "może")
+
+
+async def test_ostrzega_o_kroku_ktory_rusza_gdy_tylko_jeden_z_przodkow_porazki_sie_spoznia(
+    swiat, wyslane, tmp_path,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista, fanout: 2}\n"
+        "  b: {skill: robotnik}\n"
+        '  m: {skill: robotnik, needs: [a, b], foreach: "plan.json#x"}\n'
+        "  r: {skill: bez_komendy, needs: [m]}\n"
+        "  z: {skill: robotnik, needs: [b]}\n"
+        "  t: {skill: robotnik, needs: [r, z]}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_WYSCIGU, "standardowy",
+        agent=Pisarz(opoznienia={"a": 1.0}))    # `b` i `z` koncza przed `a`
+
+    assert kroki("step_started") == {"a", "b", "z", "t"}
+    assert kroki("step_failed") == {"m"}
+    assert sorted(agent.kroki) == ["a", "a", "b", "t", "z"]
+    assert _liczby(podsumowanie) == (3, 4, [])
+    assert _ostrzega(podsumowanie, "t", "może")
+
+
+async def test_ostrzega_o_kroku_ktory_wypada_gdy_komenda_obok_trwa_dluzej_niz_droga_do_porazki(
+    swiat, wyslane, tmp_path,
+):
+    # `p` zostawia zmiane w drzewie, bez ktorej `diff` pada
+    tresc = (
+        "name: w\nsteps:\n"
+        "  p: {skill: robotnik}\n"
+        "  d1: {system: diff, needs: [p]}\n"
+        "  d2: {system: check, capability: test, needs: [p]}\n"
+        "  a: {skill: planista}\n"
+        '  c: {skill: robotnik, needs: [d1, a], foreach: "plan.json#x"}\n'
+        "  s: {skill: bez_komendy, needs: [c]}\n"
+        "  h: {skill: robotnik, needs: [d2, s]}\n")
+    skille = {**SKILLE_WYSCIGU, "planista": {"produces": ("plan.json",), "needs": ("deploy",)}}
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, skille, "standardowy",
+        projekt="stack: [python]\ncapabilities:\n  test: \"sh -c 'sleep 1; echo ok'\"\n")
+
+    assert kroki("step_failed") == {"c"}    # `diff` i komenda przeszly
+    assert kroki("step_skipped") == {"a", "s", "h"}
+    assert agent.kroki == ["p"]
+    assert _liczby(podsumowanie) == (4, 2, [])
+    assert _ostrzega(podsumowanie, "h", "może")
+
+
+async def test_ostrzega_gdy_agent_od_ktorego_porazka_zalezy_tylko_posrednio_skonczy_pierwszy(
+    swiat, wyslane, tmp_path,
+):
+    # a -> b -> m: `t` wypada tylko, gdy `a` i `b` skoncza, zanim skonczy `y`
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: robotnik}\n"
+        "  b: {skill: planista, needs: [a], fanout: 2}\n"
+        '  m: {skill: robotnik, needs: [b], foreach: "plan.json#x"}\n'
+        "  r: {skill: bez_komendy, needs: [m]}\n"
+        "  y: {skill: robotnik}\n"
+        "  t: {skill: robotnik, needs: [r, y]}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_WYSCIGU, "standardowy",
+        agent=Pisarz(opoznienia={"y": 1.0}))
+
+    assert kroki("step_failed") == {"m"}
+    assert kroki("step_skipped") == {"r", "t"}
+    assert sorted(agent.kroki) == ["a", "b", "b", "y"]
+    assert _ostrzega(podsumowanie, "t", "może")
+
+
+async def test_ostrzega_o_kroku_ktory_nie_czeka_na_mozliwa_porazke_choc_zawsze_ja_wyprzedza(
+    swiat, wyslane, tmp_path,
+):
+    # `t` czeka tylko na `a`, a porazka `m` przychodzi dopiero po `b`: ostrzezenie to przyjety nadmiar
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: robotnik}\n"
+        "  b: {skill: robotnik, needs: [a]}\n"
+        "  x: {skill: bez_listy}\n"
+        '  m: {skill: robotnik, needs: [b, x], foreach: "plan.json#x"}\n'
+        "  r: {skill: bez_komendy, needs: [m]}\n"
+        "  t: {skill: robotnik, needs: [r, a]}\n")
+    skille = {**SKILLE_WYSCIGU, "bez_listy": {"produces": ("plan.json",), "needs": ("deploy",)}}
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, skille, "standardowy")
+
+    assert kroki("step_failed") == {"m"}
+    assert sorted(agent.kroki) == ["a", "b", "t"]
+    assert _liczby(podsumowanie) == (3, 3, [])
+    assert _ostrzega(podsumowanie, "t", "może")
+
+
+# --- kryterium na grafie: krok nie czeka na mozliwa porazke (rework 4) -----------------
+
+# `f` konczy sie bledem po starcie (notatka zmiany w dwoch wariantach)
+SKILLE_KRYTERIUM = {**SKILLE_WYSCIGU, "kronikarz": SKILLE_NOTATKI["kronikarz"]}
+
+
+def _ostrzega_ze_moze_ruszyc_bez_czekania(podsumowanie: dict, krok: str, na: str) -> bool:
+    """Jedno ostrzezenie: dotyczy `krok` i jako przyczyne podaje krok `na`."""
+    return any(
+        o.startswith(f"krok {krok}: może jednak ruszyć") and f"krok {na}," in o
+        for o in podsumowanie["ostrzezenia"])
+
+
+async def test_ostrzega_o_kroku_i_jego_nastepcy_gdy_wspolny_przodek_porazki_konczy_ostatni(
+    swiat, wyslane, tmp_path,
+):
+    # `b1` i `b2` koncza przed `a`: `f` i `t` staja sie gotowe razem i `t` rusza przed porazka `f`
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: robotnik}\n"
+        "  b1: {skill: robotnik}\n"
+        "  b2: {skill: robotnik, needs: [b1]}\n"
+        "  f: {skill: kronikarz, needs: [a], fanout: 2}\n"
+        "  sk: {skill: bez_komendy, needs: [f]}\n"
+        "  t: {skill: robotnik, needs: [a, b2, sk]}\n"
+        "  d: {skill: robotnik, needs: [t]}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_KRYTERIUM, "standardowy",
+        agent=Pisarz(opoznienia={"a": 1.0}))
+
+    assert kroki("step_started") == {"a", "b1", "b2", "f", "t"}
+    assert kroki("step_failed") == {"f"}
+    assert kroki("step_skipped") == {"sk", "d"}
+    assert sorted(agent.kroki) == ["a", "b1", "b2", "t"]
+    assert _ostrzega_ze_moze_ruszyc_bez_czekania(podsumowanie, "t", "f")
+    assert _ostrzega_ze_moze_ruszyc_bez_czekania(podsumowanie, "d", "f")
+
+
+async def test_ostrzega_o_kroku_ktorego_los_zalezy_od_tego_ktora_bramka_stanie_pierwsza(
+    swiat, wyslane, tmp_path,
+):
+    # `b` konczy po `a`, wiec czlowiek dostaje najpierw bramke `g`, choc `h` stoi w pliku wyzej
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: robotnik}\n"
+        "  b: {skill: robotnik}\n"
+        "  h: {skill: robotnik, needs: [b], approval: true}\n"
+        "  g: {skill: robotnik, needs: [a], approval: true}\n"
+        "  k: {skill: bez_komendy, needs: [g]}\n"
+        "  f: {skill: kronikarz, needs: [h], fanout: 2}\n"
+        "  sk: {skill: bez_komendy, needs: [f]}\n"
+        "  t: {skill: robotnik, needs: [sk, k]}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_KRYTERIUM, "standardowy",
+        agent=Pisarz(opoznienia={"b": 1.0}), decyzja=("g", "h"))
+
+    assert kroki("step_started") == {"a", "b", "g", "h", "f", "t"}
+    assert kroki("step_failed") == {"f"}
+    assert kroki("step_skipped") == {"k", "sk"}
+    assert sorted(agent.kroki) == ["a", "b", "g", "h", "t"]
+    assert _ostrzega_ze_moze_ruszyc_bez_czekania(podsumowanie, "t", "f")
+
+
+async def test_nie_ostrzega_o_kroku_za_pominietym_ktory_czeka_tez_bezposrednio_na_porazke(
+    swiat, wyslane, tmp_path,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: robotnik}\n"
+        "  f: {skill: kronikarz, needs: [a], fanout: 2}\n"
+        "  sk: {skill: bez_komendy, needs: [f]}\n"
+        "  t: {skill: robotnik, needs: [sk, f]}\n")
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, SKILLE_KRYTERIUM, "standardowy")
+
+    assert kroki("step_started") == {"a", "f"}
+    assert kroki("step_failed") == {"f"}
+    assert kroki("step_skipped") == {"sk", "t"}
+    assert agent.kroki == ["a"]
+    assert not _ostrzega(podsumowanie, "t", "może")
+
+
+async def test_ostrzega_gdy_droga_do_porazki_wiedzie_przez_wylaczonego_autora_wejscia_kroku(
+    swiat, wyslane, tmp_path,
+):
+    # `x.md` dla `t` daje tez `q`, wiec na wylaczonego `p` ani na `f` przed nim `t` nie czeka
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista}\n"
+        '  f: {skill: kronikarz, needs: [a], foreach: "plan.json#x"}\n'
+        "  p: {skill: autor_x, needs: [f], optional: true}\n"
+        "  sk: {skill: bez_komendy, needs: [p]}\n"
+        "  q: {skill: autor_x}\n"
+        "  t: {skill: czytelnik, needs: [sk, q]}\n")
+    skille = {
+        **SKILLE_KRYTERIUM,
+        "autor_x": {"produces": ("x.md",)},
+        "czytelnik": {"consumes": ("x.md",)},
+    }
+
+    podsumowanie, agent, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, skille, "szybki",
+        agent=PisarzPozycji(opoznienia={"q": 1.0}))    # `f` pada, zanim skonczy `q`
+
+    assert kroki("step_started") == {"a", "q", "f"}
+    assert kroki("step_failed") == {"f"}
+    assert kroki("step_skipped") == {"p", "sk", "t"}
+    assert sorted(agent.kroki) == ["a", "q"]
+    assert _ostrzega(podsumowanie, "t", "może nie ruszyć", "krok f,")
+
+
+# --- ostrzezenia: polaczenie i bez powtorzen (rework) ----------------------------------
+
+
+async def test_notatka_zmiany_po_liscie_od_kroku_z_lista_to_pewny_blad_a_nie_tylko_mozliwy(
+    swiat, wyslane, tmp_path,
+):
+    tresc = (
+        "name: w\nsteps:\n"
+        "  a: {skill: planista}\n"
+        '  b: {skill: autor_drugiej, needs: [a], foreach: "plan.json#x"}\n'
+        '  c: {skill: kronikarz, needs: [b], foreach: "druga.json#x"}\n')
+    skille = {
+        "planista": {"produces": ("plan.json",)},
+        "autor_drugiej": {"produces": ("druga.json",)},
+        "kronikarz": SKILLE_NOTATKI["kronikarz"],
+    }
+
+    podsumowanie, _, kroki = await _liczby_i_przebieg(
+        swiat, tmp_path, tresc, skille, "standardowy", agent=PisarzWariantow(("p1",)))
+
+    assert kroki("step_started") == {"a", "b", "c"}
+    assert kroki("step_failed") == {"c"}
+    assert _liczby(podsumowanie) == (3, 1, ["b"])
+    assert _ostrzega(podsumowanie, "c", "notatką zmiany", "zakończy się błędem")
+
+
+async def test_o_braku_listy_dla_kroku_ostrzega_sie_tylko_raz(swiat, wyslane):
+    presety = await _podsumowanie(
+        swiat, LISTA_BEZ_CAPABILITY,
+        {"planista": {"produces": ("plan.json",), "needs": ("deploy",)}, "robotnik": {}})
+
+    o_kroku = [o for o in presety["standardowy"]["ostrzezenia"] if o.startswith("krok c:")]
+    assert len(o_kroku) == 1, o_kroku

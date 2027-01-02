@@ -1,14 +1,19 @@
-import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import type { DodanieHasla, KonfiguracjaKonta, Profil, ResetPrzyjety, TokenCsrf } from "./api";
+import { cn, Przycisk } from "./ui/Przycisk";
 
 export type Ja = Profil;
 
 const KOMUNIKAT_SIEC = "Brak połączenia z kokpitem.";
 const KOMUNIKAT_OGOLNY = "Nie udało się. Sprawdź dane i spróbuj ponownie.";
 
-const stylBlad: CSSProperties = { color: "var(--fail)" };
-const stylSzary: CSSProperties = { color: "var(--muted)" };
-const stylPole: CSSProperties = { display: "block", marginBottom: 12 };
+const ETYKIETA = "mb-1.5 block text-[13px] font-medium max-md:text-[14px]";
+// md: przy rozmiarze, bo na telefonie zostaje 16 px z tokeny.css.
+const POLE = "mb-4 block w-full md:py-[10px] md:text-[14px]";
+const LINK = "cursor-pointer border-0 bg-transparent p-0 font-sans text-[13px] text-accent max-md:text-[15px] hover:underline max-md:underline";
+const PRZYCISK_GLOWNY = "w-full max-md:min-h-[50px]";
+const KARTA = "box-border rounded-card border border-solid border-line bg-panel p-[26px] max-md:rounded-[12px] max-md:p-5";
+const NAGLOWEK = "m-0 mb-4 text-[16px] font-semibold";
 
 // Token w pamieci modulu: po przeladowaniu strony zawsze bierzemy nowy z "ja".
 let tokenCsrf: string | null = null;
@@ -204,6 +209,31 @@ async function wyslijJson(url: string, body: object): Promise<Response> {
   return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
+// Wspolny uklad ekranow goscia: naglowek, komunikaty i karta 420 px, pod nia `pod`.
+export function EkranGoscia({ komunikaty, pod, children }: { komunikaty?: ReactNode; pod?: ReactNode; children: ReactNode }) {
+  return (
+    <main className="box-border flex min-h-screen flex-col items-center justify-center p-4 font-sans">
+      <div className="w-full max-w-[420px]">
+        <div className="mb-7 text-center max-md:mb-6">
+          <h1 className="m-0 mb-1 text-[20px] font-semibold tracking-tight max-md:text-[24px] max-md:tracking-normal">Harness Cockpit</h1>
+          <p className="m-0 text-[14px] text-muted max-md:text-[15px]">Buduj i obserwuj workflow agentowe</p>
+        </div>
+        {komunikaty}
+        <div className={KARTA}>{children}</div>
+        {pod && <div className="mt-[18px] flex items-center justify-center gap-1.5 text-[13px] text-muted max-md:mt-3 max-md:text-[15px]">{pod}</div>}
+      </div>
+    </main>
+  );
+}
+
+function Blad({ tekst }: { tekst: string | null }) {
+  return tekst ? (
+    <p role="alert" className="mt-0 mb-4 text-[13px] text-fail">
+      {tekst}
+    </p>
+  ) : null;
+}
+
 function NoweHaslo({ token, poResecie }: { token: string; poResecie: () => void }) {
   const [nowe, setNowe] = useState("");
   const [blad, setBlad] = useState<string | null>(null);
@@ -226,43 +256,40 @@ function NoweHaslo({ token, poResecie }: { token: string; poResecie: () => void 
   }
 
   return (
-    <main style={{ fontFamily: "system-ui", maxWidth: 360, margin: "40px auto" }}>
-      <h1 style={{ fontSize: 20 }}>Harness Cockpit</h1>
-      <h2 style={{ fontSize: 16 }}>Nowe hasło</h2>
+    <EkranGoscia>
+      <h2 className={NAGLOWEK}>Nowe hasło</h2>
       {gotowe ? (
         <>
-          <p role="status">Hasło zmienione. Możesz się zalogować.</p>
-          <button type="button" onClick={poResecie}>
+          <p role="status" className="mt-0 mb-4 text-[14px]">Hasło zmienione. Możesz się zalogować.</p>
+          <Przycisk className={PRZYCISK_GLOWNY} onClick={poResecie}>
             Przejdź do logowania
-          </button>
+          </Przycisk>
         </>
       ) : (
         <form onSubmit={wyslij}>
-          <label htmlFor="konto-reset-nowe" style={stylPole}>
+          <label htmlFor="konto-reset-nowe" className={ETYKIETA}>
             Nowe hasło
-            <input
-              id="konto-reset-nowe"
-              type="password"
-              value={nowe}
-              onChange={(e) => setNowe(e.target.value)}
-              required
-              style={{ display: "block", width: "100%" }}
-            />
           </label>
-          {blad && (
-            <p role="alert" style={stylBlad}>
-              {blad}
-            </p>
-          )}
-          <button type="submit" disabled={zajety}>
+          <input
+            id="konto-reset-nowe"
+            type="password"
+            value={nowe}
+            onChange={(e) => setNowe(e.target.value)}
+            required
+            className={POLE}
+          />
+          <Blad tekst={blad} />
+          <Przycisk type="submit" className={PRZYCISK_GLOWNY} disabled={zajety}>
             Ustaw nowe hasło
-          </button>{" "}
-          <button type="button" onClick={poResecie}>
-            Wróć do logowania
-          </button>
+          </Przycisk>
+          <div className="mt-3 text-center text-[13px]">
+            <button type="button" className={LINK} onClick={poResecie}>
+              Wróć do logowania
+            </button>
+          </div>
         </form>
       )}
-    </main>
+    </EkranGoscia>
   );
 }
 
@@ -270,10 +297,12 @@ export function Konto({
   onZalogowano,
   tokenResetu = null,
   poResecie = () => {},
+  komunikaty,
 }: {
   onZalogowano: () => void;
   tokenResetu?: string | null;
   poResecie?: () => void;
+  komunikaty?: ReactNode;
 }) {
   const [rejestracja, setRejestracja] = useState(false);
   const [prosbaResetu, setProsbaResetu] = useState(false);
@@ -353,126 +382,144 @@ export function Konto({
 
   if (prosbaResetu) {
     return (
-      <main style={{ fontFamily: "system-ui", maxWidth: 360, margin: "40px auto" }}>
-        <h1 style={{ fontSize: 20 }}>Harness Cockpit</h1>
-        <h2 style={{ fontSize: 16 }}>Zapomniałem hasła</h2>
+      <EkranGoscia komunikaty={komunikaty}>
+        <h2 className={NAGLOWEK}>Nie pamiętam hasła</h2>
         <form onSubmit={poprosOReset}>
-          <label htmlFor="konto-reset-email" style={stylPole}>
-            E-mail
-            <input
-              id="konto-reset-email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              style={{ display: "block", width: "100%" }}
-            />
+          <label htmlFor="konto-reset-email" className={ETYKIETA}>
+            Adres e-mail
           </label>
-          {blad && (
-            <p role="alert" style={stylBlad}>
-              {blad}
-            </p>
-          )}
-          {komunikatResetu && <p role="status">{komunikatResetu}</p>}
-          <button type="submit" disabled={wysylam}>
+          <input
+            id="konto-reset-email"
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            className={POLE}
+          />
+          <Blad tekst={blad} />
+          {komunikatResetu && <p role="status" className="mt-0 mb-4 text-[14px]">{komunikatResetu}</p>}
+          <Przycisk type="submit" className={PRZYCISK_GLOWNY} disabled={wysylam}>
             Wyślij link
-          </button>{" "}
-          <button
-            type="button"
-            onClick={() => {
-              setProsbaResetu(false);
-              setBlad(null);
-              setKomunikatResetu(null);
-            }}
-          >
-            Wróć do logowania
-          </button>
+          </Przycisk>
+          <div className="mt-3 text-center text-[13px]">
+            <button
+              type="button"
+              className={LINK}
+              onClick={() => {
+                setProsbaResetu(false);
+                setBlad(null);
+                setKomunikatResetu(null);
+              }}
+            >
+              Wróć do logowania
+            </button>
+          </div>
         </form>
-      </main>
+      </EkranGoscia>
     );
   }
 
+  const przelaczTryb = (
+    <button
+      type="button"
+      className={LINK}
+      onClick={() => {
+        setRejestracja(!rejestracja);
+        setBlad(null);
+      }}
+    >
+      {rejestracja ? "Mam już konto" : "Załóż konto"}
+    </button>
+  );
+
   return (
-    <main style={{ fontFamily: "system-ui", maxWidth: 360, margin: "40px auto" }}>
-      <h1 style={{ fontSize: 20 }}>Harness Cockpit</h1>
-      <h2 style={{ fontSize: 16 }}>{rejestracja ? "Rejestracja" : "Logowanie"}</h2>
-      <form onSubmit={wyslij}>
-        <label htmlFor="konto-email" style={stylPole}>
-          E-mail
+    <EkranGoscia
+      komunikaty={komunikaty}
+      // Ta sama struktura w obu trybach: React nie montuje przycisku od nowa i fokus zostaje.
+      pod={<>{!rejestracja && "Nie masz konta? "}{przelaczTryb}</>}
+    >
+      <h2 className={rejestracja ? NAGLOWEK : "sr-only"}>{rejestracja ? "Rejestracja" : "Logowanie"}</h2>
+      {/* Siatka: "Nie pamiętam hasła" to jeden element, na komputerze przy etykiecie, na telefonie na koncu. */}
+      <div className="grid grid-cols-[minmax(0,1fr)_auto]">
+        <form onSubmit={wyslij} className="contents">
+          <label htmlFor="konto-email" className={cn(ETYKIETA, "col-span-2")}>
+            Adres e-mail
+          </label>
           <input
             id="konto-email"
             type="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
-            style={{ display: "block", width: "100%" }}
+            className={cn(POLE, "col-span-2")}
           />
-        </label>
-        <label htmlFor="konto-haslo" style={stylPole}>
-          Hasło
+          <label htmlFor="konto-haslo" className={ETYKIETA}>
+            Hasło
+          </label>
           <input
             id="konto-haslo"
             type="password"
             value={haslo}
             onChange={(e) => setHaslo(e.target.value)}
             required
-            style={{ display: "block", width: "100%" }}
+            className={cn(POLE, "col-span-2", !rejestracja && "mb-5 max-md:mb-[18px]")}
           />
-        </label>
-        {rejestracja && (
-          <label htmlFor="konto-zespol" style={stylPole}>
-            Nazwa zespołu
-            <input
-              id="konto-zespol"
-              type="text"
-              value={zespol}
-              onChange={(e) => setZespol(e.target.value)}
-              style={{ display: "block", width: "100%" }}
-            />
-          </label>
-        )}
-        {blad && (
-          <p role="alert" style={stylBlad}>
-            {blad}
-          </p>
-        )}
-        <button type="submit" disabled={wysylam}>
-          {rejestracja ? "Zarejestruj" : "Zaloguj"}
-        </button>{" "}
-        <button
-          type="button"
-          onClick={() => {
-            setRejestracja(!rejestracja);
-            setBlad(null);
-          }}
-        >
-          {rejestracja ? "Mam już konto" : "Załóż konto"}
-        </button>
-        {resetDostepny && !rejestracja && (
-          <p>
-            <button
-              type="button"
-              onClick={() => {
-                setProsbaResetu(true);
-                setBlad(null);
-              }}
+          {rejestracja && (
+            <>
+              <label htmlFor="konto-zespol" className={cn(ETYKIETA, "col-span-2")}>
+                Nazwa zespołu
+              </label>
+              <input
+                id="konto-zespol"
+                type="text"
+                value={zespol}
+                onChange={(e) => setZespol(e.target.value)}
+                className={cn(POLE, "col-span-2 mb-5")}
+              />
+            </>
+          )}
+          <div className="col-span-2">
+            <Blad tekst={blad} />
+            <Przycisk type="submit" className={PRZYCISK_GLOWNY} disabled={wysylam}>
+              {rejestracja ? "Zarejestruj" : "Zaloguj się"}
+            </Przycisk>
+          </div>
+        </form>
+        {googleDostepny && !rejestracja && (
+          <div className="col-span-2 mt-[18px] text-center max-md:mt-4">
+            <div className="mb-[18px] max-md:mb-4 flex items-center gap-3 text-[12px] text-muted max-md:text-[13px]">
+              <span className="h-px flex-1 bg-line" />
+              albo
+              <span className="h-px flex-1 bg-line" />
+            </div>
+            {/* Zwykly link: logowanie to nawigacja przegladarki, nie fetch. */}
+            <a
+              href="/api/auth/google/start"
+              className="box-border flex w-full items-center justify-center gap-[9px] rounded-control border border-solid border-control-line bg-panel px-5 py-[11px] text-[14px] font-medium text-ink no-underline hover:text-ink max-md:min-h-[50px] max-md:rounded-[8px] max-md:text-[15px]"
             >
-              Zapomniałem hasła
-            </button>
-          </p>
+              <span aria-hidden="true" className="font-mono text-muted max-md:hidden">G</span>
+              Zaloguj przez Google
+            </a>
+            <p className="mt-[11px] mb-0 text-[12px] leading-normal text-muted max-md:hidden">
+              Ten przycisk widać tylko wtedy, gdy instancja ma skonfigurowaną aplikację OAuth. Logowanie hasłem działa zawsze.
+            </p>
+          </div>
         )}
-      </form>
-      {googleDostepny && !rejestracja && (
-        <div style={{ textAlign: "center", marginTop: 16 }}>
-          <p style={stylSzary}>albo</p>
-          {/* Zwykly link: logowanie to nawigacja przegladarki, nie fetch. */}
-          <a href="/api/auth/google/start">Zaloguj przez Google</a>
-          <p style={{ ...stylSzary, fontSize: 13 }}>
-            Ten przycisk widać tylko wtedy, gdy instancja ma skonfigurowaną aplikację OAuth. Logowanie hasłem działa zawsze.
-          </p>
-        </div>
-      )}
-    </main>
+        {/* Ostatni w DOM: Tab z e-maila idzie do hasla. Na komputerze wraca do wiersza etykiety. */}
+        {resetDostepny && !rejestracja && (
+          <button
+            type="button"
+            className={cn(LINK, "mb-1.5 self-end text-[12px] md:col-start-2 md:row-start-3 max-md:col-span-2 max-md:mt-2 max-md:mb-0 max-md:text-[14px]")}
+            onClick={() => {
+              setProsbaResetu(true);
+              setBlad(null);
+            }}
+          >
+            Nie pamiętam hasła
+          </button>
+        )}
+      </div>
+    </EkranGoscia>
   );
 }
 
@@ -482,16 +529,17 @@ export function PanelKonta({ email, maHaslo, poUstawieniuHasla }: { email: strin
   const [blad, setBlad] = useState<string | null>(null);
   const [sukces, setSukces] = useState<string | null>(null);
   const [zajety, setZajety] = useState(false);
+  const [bladWylogowania, setBladWylogowania] = useState<string | null>(null);
 
   async function wyloguj(url: string) {
-    setBlad(null);
+    setBladWylogowania(null);
     try {
       const r = await fetchZSesja(url, { method: "POST" });
       // 401 wywolalo juz powrot do logowania; sukces to 204.
       if (r.status === 204) sesjaWygasla();
-      else if (r.status !== 401) setBlad(await komunikatBledu(r));
+      else if (r.status !== 401) setBladWylogowania(await komunikatBledu(r));
     } catch {
-      setBlad(KOMUNIKAT_SIEC);
+      setBladWylogowania(KOMUNIKAT_SIEC);
     }
   }
 
@@ -524,53 +572,66 @@ export function PanelKonta({ email, maHaslo, poUstawieniuHasla }: { email: strin
   }
 
   return (
-    <aside style={{ fontFamily: "system-ui", maxWidth: 720, margin: "40px auto 0" }}>
-      <p style={stylSzary}>
-        {email}{" "}
-        <button type="button" onClick={() => void wyloguj("/api/konto/wyloguj")}>
-          Wyloguj
-        </button>{" "}
-        <button type="button" onClick={() => void wyloguj("/api/konto/wyloguj-wszedzie")}>
-          Wyloguj ze wszystkich urządzeń
-        </button>
-      </p>
-      <form onSubmit={zmienHaslo}>
-        {maHaslo && (
-          <label htmlFor="konto-stare" style={{ marginRight: 12 }}>
-            Obecne hasło{" "}
-            <input
-              id="konto-stare"
-              type="password"
-              value={stare}
-              onChange={(e) => setStare(e.target.value)}
-              required
-            />
-          </label>
+    <aside className="flex max-w-[720px] flex-col gap-4 text-[14px]">
+      <div className={KARTA}>
+        <p className="mt-0 mb-4 text-muted">{email}</p>
+        <div className="flex flex-wrap gap-2.5">
+          <Przycisk wariant="drugorzedny" onClick={() => void wyloguj("/api/konto/wyloguj")}>
+            Wyloguj
+          </Przycisk>
+          <Przycisk wariant="drugorzedny" onClick={() => void wyloguj("/api/konto/wyloguj-wszedzie")}>
+            Wyloguj ze wszystkich urządzeń
+          </Przycisk>
+        </div>
+        {bladWylogowania && (
+          <p role="alert" className="mt-4 mb-0 text-fail">
+            {bladWylogowania}
+          </p>
         )}
-        <label htmlFor="konto-nowe" style={{ marginRight: 12 }}>
-          Nowe hasło{" "}
+      </div>
+      <div className={KARTA}>
+        <form onSubmit={zmienHaslo} className="max-w-[360px]">
+          {maHaslo && (
+            <>
+              <label htmlFor="konto-stare" className={ETYKIETA}>
+                Obecne hasło
+              </label>
+              <input
+                id="konto-stare"
+                type="password"
+                value={stare}
+                onChange={(e) => setStare(e.target.value)}
+                required
+                className={POLE}
+              />
+            </>
+          )}
+          <label htmlFor="konto-nowe" className={ETYKIETA}>
+            Nowe hasło
+          </label>
           <input
             id="konto-nowe"
             type="password"
             value={nowe}
             onChange={(e) => setNowe(e.target.value)}
             required
+            className={POLE}
           />
-        </label>
-        <button type="submit" disabled={zajety}>
-          {maHaslo ? "Zmień hasło" : "Ustaw hasło"}
-        </button>
-      </form>
-      {blad && (
-        <p role="alert" style={stylBlad}>
-          {blad}
-        </p>
-      )}
-      {sukces && (
-        <p role="status" style={stylSzary}>
-          {sukces}
-        </p>
-      )}
+          <Przycisk type="submit" className="max-md:w-full" disabled={zajety}>
+            {maHaslo ? "Zmień hasło" : "Ustaw hasło"}
+          </Przycisk>
+        </form>
+        {blad && (
+          <p role="alert" className="mt-4 mb-0 text-fail">
+            {blad}
+          </p>
+        )}
+        {sukces && (
+          <p role="status" className="mt-4 mb-0 text-muted">
+            {sukces}
+          </p>
+        )}
+      </div>
     </aside>
   );
 }
