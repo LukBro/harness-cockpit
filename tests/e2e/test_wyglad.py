@@ -274,8 +274,15 @@ def test_na_telefonie_przycisk_usun_stoi_w_jednym_wierszu_z_lista_roli_tej_osoby
     expect(lista).to_be_visible(timeout=LIMIT_MS)
     expect(usun).to_be_visible(timeout=LIMIT_MS)
 
-    rola, przycisk = lista.bounding_box(), usun.bounding_box()
+    # jeden odczyt: dwa osobne pomiary potrafia trafic na uklad przed i po przelaniu strony
+    rola, przycisk = wiersz.evaluate("""w => [
+        w.querySelector('select'),
+        [...w.querySelectorAll('button')].find(b => b.textContent.trim() === 'Usuń'),
+    ].map(e => { const r = e.getBoundingClientRect();
+                 return {x: r.x, y: r.y, width: r.width, height: r.height}; })""")
 
+    # ukryty element ma same zera i przeszedlby obie asercje ponizej
+    assert all(r["width"] > 0 and r["height"] > 0 for r in (rola, przycisk)), (rola, przycisk)
     srodki = [r["y"] + r["height"] / 2 for r in (rola, przycisk)]
     assert abs(srodki[0] - srodki[1]) <= 3, (rola, przycisk)
     assert przycisk["x"] >= rola["x"] + rola["width"], (rola, przycisk)
