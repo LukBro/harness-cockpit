@@ -294,13 +294,19 @@ def dodatkowe_env_kokpitu() -> dict[str, str]:
 
 
 @pytest.fixture
-def adres_kokpitu(czysta_baza, token_runnera, tmp_path, dodatkowe_env_kokpitu):
+def argv_kokpitu() -> list[str]:
+    """Polecenie startu kokpitu bez --host/--port; test nadpisuje je, by podac wlasny front (HAR-325)."""
+    return [sys.executable, "-m", "uvicorn", "cockpit.api.app:app"]
+
+
+@pytest.fixture
+def proces_kokpitu(czysta_baza, token_runnera, tmp_path, dodatkowe_env_kokpitu, argv_kokpitu):
+    """Para (adres, proces) dzialajacego kokpitu."""
     port = _wolny_port()
     adres = f"http://127.0.0.1:{port}"
     log = tmp_path / "kokpit.log"
     proc = _uruchom_w_grupie(
-        [sys.executable, "-m", "uvicorn", "cockpit.api.app:app",
-         "--host", "127.0.0.1", "--port", str(port)],
+        [*argv_kokpitu, "--host", "127.0.0.1", "--port", str(port)],
         # kokpit w e2e stoi na http: ciasteczko z flaga Secure nie wrociloby do serwera
         _srodowisko(tmp_path, COCKPIT_DATABASE_URL=czysta_baza,
                     COCKPIT_CIASTECZKO_SECURE="0", **dodatkowe_env_kokpitu), tmp_path, log,
@@ -316,9 +322,29 @@ def adres_kokpitu(czysta_baza, token_runnera, tmp_path, dodatkowe_env_kokpitu):
                 pass
             assert time.monotonic() < koniec, f"kokpit nie odpowiada: {_koniec_logu(log)}"
             time.sleep(0.1)
-        yield adres
+        yield adres, proc
     finally:
         _zabij_grupe(proc)
+
+
+@pytest.fixture
+def adres_kokpitu(proces_kokpitu) -> str:
+    return proces_kokpitu[0]
+
+
+@pytest.fixture
+def zatrzymaj_kokpit(proces_kokpitu):
+    """Wylacza serwer kokpitu w trakcie testu (brak polaczenia pewniejszy niz set_offline)."""
+    return lambda: _zabij_grupe(proces_kokpitu[1])
+
+
+@pytest.fixture(scope="session")
+def browser_context_args(browser_context_args):
+    """Service worker domyslnie zablokowany: przechwytuje zadania poza `page.route` (HAR-325).
+
+    Testy PWA wlaczaja go markerem `browser_context_args(service_workers="allow")`.
+    """
+    return {**browser_context_args, "service_workers": "block"}
 
 
 def zdejmij_podstawione_trasy_z_kontekstu(kontekst) -> None:
